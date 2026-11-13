@@ -1,33 +1,275 @@
 //! Drive the real peer loop with scripted Noise commands, without a Canton node.
 
-use std::{collections::VecDeque, sync::Mutex, time::Duration};
+use std::{
+    collections::VecDeque,
+    sync::{
+        Mutex, MutexGuard,
+        atomic::{AtomicUsize, Ordering},
+    },
+    time::{Duration, Instant},
+};
 
-use hyper::{Body, Response};
-use tokio::net::TcpListener;
+use canton_proto_rs::com::digitalasset::canton::admin::participant::v30::{
+    UploadDarRequest, UploadDarResponse,
+};
+use hyper::{Body, Response, header::HeaderValue};
+use prost::Message as _;
+use tokio::{net::TcpListener, task::JoinHandle};
 use tokio_noise::handshakes::nn_psk2::Responder;
 
 use super::add_party::AddPartyStep;
 use super::*;
-use crate::noise::{Message, NoiseKeypair, server::NoiseServer};
+use crate::{
+    noise::{CHUNK_SIZE, MAX_PAYLOAD_SIZE, Message, NoiseKeypair, server::NoiseServer},
+    server::RequestDarPayload,
+};
+
+/// The coordinator's run instance, as the accepted invitation names it.
+pub(super) const COORDINATOR_RUN: &str = "coordinator-run";
 
 /// What the scripted coordinator saw of one peer run.
-struct PeerRun {
-    result: Result,
-    polls: Vec<std::time::Instant>,
-    completions: usize,
+pub(super) struct PeerRun {
+    pub(super) result: Result,
+    pub(super) polls: Vec<Instant>,
+    pub(super) completions: usize,
     /// Failure reports the peer sent after giving up.
-    reports: Vec<DeclineInvitationPayload>,
+    pub(super) reports: Vec<DeclineInvitationPayload>,
+    /// The DARs the peer asked for with `RequestDar`, in order.
+    pub(super) dar_requests: Vec<RequestDarPayload>,
+    /// Chunks the peer read of a chunked command's payload.
+    pub(super) command_chunks: usize,
+    /// The DARs the peer uploaded to its participant, as (description, bytes).
+    pub(super) uploads: Vec<(String, Vec<u8>)>,
+}
+
+/// A scripted coordinator's side of one peer run.
+#[derive(Default)]
+pub(super) struct Script {
+    /// Answers to the peer's polls, in order. `Disconnect` once they run out.
+    pub(super) commands: Vec<Message>,
+    /// The DAR filenames of the accepted invitation.
+    pub(super) dar_filenames: Vec<String>,
+    /// The DAR hashes of the accepted invitation.
+    pub(super) dar_hashes: Vec<String>,
+    /// The payload of a chunked command, read by a `GetChunk` routed to the run.
+    pub(super) command_payload: Vec<u8>,
+    /// The run's DARs, served by index to `RequestDar`.
+    pub(super) dars: Vec<(String, Vec<u8>)>,
+    /// A real AddParty coordinator that answers the peer in place of the
+    /// script.
+    pub(super) route: Option<Arc<NoiseServer<AddPartyStep>>>,
+    /// The coordinator database that answers `AddPartyReceipt`. While it is
+    /// set, the script refuses every status update, and a poll that no route
+    /// answers gets a 503.
+    pub(super) receipt_path: Option<std::path::PathBuf>,
+}
+
+/// The scripted coordinator, shared by every connection the peer opens.
+#[derive(Default)]
+struct Coordinator {
+    commands: Mutex<VecDeque<Message>>,
+    command_payload: Vec<u8>,
+    dars: Vec<(String, Vec<u8>)>,
+    /// The DAR whose chunks an unrouted `GetChunk` reads.
+    dar_chunks: Mutex<Vec<u8>>,
+    polls: Mutex<Vec<Instant>>,
+    completions: AtomicUsize,
+    reports: Mutex<Vec<DeclineInvitationPayload>>,
+    dar_requests: Mutex<Vec<RequestDarPayload>>,
+    command_chunks: AtomicUsize,
+    route: tokio::sync::Mutex<Option<Arc<NoiseServer<AddPartyStep>>>>,
+    receipt_path: Option<std::path::PathBuf>,
+}
+
+impl Coordinator {
+    fn answer(&self, message: Message) -> Result<Message> {
+        Ok(match message.msg_type {
+            MessageType::DeclineInvitation => {
+                lock(&self.reports)?.push(serde_json::from_slice(&message.payload)?);
+                Message::new_empty(MessageType::Ack)
+            }
+            MessageType::GetNextCommand => {
+                lock(&self.polls)?.push(Instant::now());
+                lock(&self.commands)?
+                    .pop_front()
+                    .unwrap_or_else(|| Message::new_empty(MessageType::Disconnect))
+            }
+            MessageType::RequestDar => self.serve_dar(&message.payload)?,
+            // An unrouted chunk belongs to a DAR, a routed one to the command.
+            MessageType::GetChunk if message.instance.is_empty() => {
+                chunk(&lock(&self.dar_chunks)?, &message.payload)?
+            }
+            MessageType::GetChunk => {
+                self.command_chunks.fetch_add(1, Ordering::Relaxed);
+                chunk(&self.command_payload, &message.payload)?
+            }
+            // A status update waits for an ack; other reports take any reply.
+            MessageType::StatusUpdate => {
+                let attempt = self.completions.fetch_add(1, Ordering::Relaxed);
+                let refused = self.receipt_path.is_some()
+                    || (message.payload == add_party::COMPLETION_STATUS && attempt == 0);
+                Message::new_empty(if refused {
+                    MessageType::Error
+                } else {
+                    MessageType::Ack
+                })
+            }
+            _ => {
+                self.completions.fetch_add(1, Ordering::Relaxed);
+                Message::new_empty(MessageType::Wait)
+            }
+        })
+    }
+
+    /// Serve DAR `index` as the coordinator does: inline while it fits one
+    /// frame, chunked above that.
+    fn serve_dar(&self, payload: &[u8]) -> Result<Message> {
+        let request: RequestDarPayload = serde_json::from_slice(payload)?;
+        lock(&self.dar_requests)?.push(request.clone());
+        let Some((filename, dar)) = self.dars.get(request.index) else {
+            let refusal = format!("run has no DAR at index {}", request.index);
+            return Ok(Message::new(MessageType::Error, refusal.into_bytes()));
+        };
+        if request.workflow_instance != COORDINATOR_RUN || *filename != request.filename {
+            let refusal = format!("DAR {} of this run is {filename}", request.index);
+            return Ok(Message::new(MessageType::Error, refusal.into_bytes()));
+        }
+        if dar.len() <= MAX_PAYLOAD_SIZE {
+            return Ok(Message::new(MessageType::Data, dar.clone()));
+        }
+        *lock(&self.dar_chunks)? = dar.clone();
+        Ok(Message::new(
+            MessageType::ChunkedCommand,
+            chunked_meta(MessageType::Data, dar.len())?,
+        ))
+    }
+}
+
+fn lock<T>(mutex: &Mutex<T>) -> Result<MutexGuard<'_, T>> {
+    mutex
+        .lock()
+        .map_err(|_| anyhow::anyhow!("scripted coordinator lock poisoned"))
+}
+
+/// `ChunkedCommand` metadata that announces `size` bytes of `command`.
+pub(super) fn chunked_meta(command: MessageType, size: usize) -> Result<Vec<u8>> {
+    let mut meta = command.to_u16().to_be_bytes().to_vec();
+    meta.extend_from_slice(&u32::try_from(size)?.to_be_bytes());
+    meta.extend_from_slice(&u32::try_from(size.div_ceil(CHUNK_SIZE))?.to_be_bytes());
+    Ok(meta)
+}
+
+/// The chunk of `payload` that a `GetChunk` asks for, framed with its index.
+fn chunk(payload: &[u8], request: &[u8]) -> Result<Message> {
+    let index: [u8; 4] = request.get(..4).context("short GetChunk")?.try_into()?;
+    let start = usize::try_from(u32::from_be_bytes(index))? * CHUNK_SIZE;
+    let data = payload
+        .get(start..payload.len().min(start + CHUNK_SIZE))
+        .context("GetChunk past the payload")?;
+    let mut framed = index.to_vec();
+    framed.extend_from_slice(data);
+    Ok(Message::new(MessageType::Chunk, framed))
+}
+
+/// The DARs a participant received, as (description, bytes).
+type Uploads = Arc<Mutex<Vec<(String, Vec<u8>)>>>;
+
+/// A participant admin API that accepts every DAR upload and records it.
+struct Participant {
+    port: u16,
+    uploads: Uploads,
+    server: JoinHandle<()>,
+}
+
+impl Participant {
+    async fn start() -> Result<Self> {
+        let listener = TcpListener::bind("127.0.0.1:0").await?;
+        let port = listener.local_addr()?.port();
+        let uploads = Arc::new(Mutex::new(Vec::new()));
+        let recorded = uploads.clone();
+        let server = tokio::spawn(async move {
+            while let Ok((socket, _)) = listener.accept().await {
+                let recorded = recorded.clone();
+                let service = hyper::service::service_fn(move |request| {
+                    upload_dar(request, recorded.clone())
+                });
+                tokio::spawn(
+                    hyper::server::conn::Http::new()
+                        .http2_only(true)
+                        .serve_connection(socket, service),
+                );
+            }
+        });
+        Ok(Self {
+            port,
+            uploads,
+            server,
+        })
+    }
+}
+
+/// Answer one unary `PackageService/UploadDar` call with success.
+async fn upload_dar(request: hyper::Request<Body>, uploads: Uploads) -> Result<Response<Body>> {
+    // A unary gRPC body is one frame: a compression flag, a length, the message.
+    let body = hyper::body::to_bytes(request.into_body()).await?;
+    let upload = UploadDarRequest::decode(body.get(5..).unwrap_or_default())?;
+    for dar in upload.dars {
+        lock(&uploads)?.push((dar.description.unwrap_or_default(), dar.bytes));
+    }
+    let reply = UploadDarResponse::default().encode_to_vec();
+    let mut frame = vec![0];
+    frame.extend_from_slice(&u32::try_from(reply.len())?.to_be_bytes());
+    frame.extend_from_slice(&reply);
+    let (mut sender, body) = Body::channel();
+    tokio::spawn(async move {
+        if sender.send_data(frame.into()).await.is_ok() {
+            let mut trailers = hyper::HeaderMap::new();
+            trailers.insert("grpc-status", HeaderValue::from_static("0"));
+            sender.send_trailers(trailers).await.ok();
+        }
+    });
+    Ok(Response::builder()
+        .header(hyper::header::CONTENT_TYPE, "application/grpc")
+        .body(body)?)
 }
 
 /// Drive the real peer loop through `commands` from a scripted coordinator.
+async fn run_commands(kind: WorkflowKind, commands: Vec<Message>) -> Result<PeerRun> {
+    run_script(
+        kind,
+        Script {
+            commands,
+            ..Script::default()
+        },
+    )
+    .await
+}
+
+/// Drive the real peer loop through `script`, with a participant that accepts
+/// every upload.
 ///
 /// Each run opens its own database, so concurrent runs never wait on one
 /// SQLite write lock.
-async fn run_commands(kind: WorkflowKind, commands: Vec<Message>) -> Result<PeerRun> {
+pub(super) async fn run_script(kind: WorkflowKind, script: Script) -> Result<PeerRun> {
     let root = tempfile::tempdir()?;
+    let participant = Participant::start().await?;
     let mut node = NodeConfig::default().with_root_dir(root.path());
     node.node.participant_id = Some(CantonId::parse(&format!("peer::1220{}", "a".repeat(64)))?);
-    run_commands_on(node, PeerRow::in_progress(kind), commands).await
+    node.canton.admin_api_host = "127.0.0.1".into();
+    node.canton.admin_api_port = participant.port;
+    let row = PeerRow {
+        config_json: serde_json::json!({
+            "dar_filenames": script.dar_filenames,
+            "dar_hashes": script.dar_hashes,
+        })
+        .to_string(),
+        ..PeerRow::in_progress(kind)
+    };
+    let run = run_script_on(node, row, script).await;
+    participant.server.abort();
+    let mut run = run?;
+    run.uploads = lock(&participant.uploads)?.clone();
+    Ok(run)
 }
 
 /// The participant id of the scripted coordinator.
@@ -70,6 +312,18 @@ async fn run_commands_with_route(
     route: Option<Arc<NoiseServer<AddPartyStep>>>,
     receipt_path: Option<std::path::PathBuf>,
 ) -> Result<PeerRun> {
+    let script = Script {
+        commands,
+        route,
+        receipt_path,
+        ..Script::default()
+    };
+    run_script_on(node, row, script).await
+}
+
+/// Drive the real peer loop on `node` through `script`, from a peer row in
+/// the state `row`.
+async fn run_script_on(node: NodeConfig, row: PeerRow, script: Script) -> Result<PeerRun> {
     let kind = row.kind;
     let db = crate::db::connect(&node.db_path()).await?;
     crate::db::MIGRATOR.run(&db).await?;
@@ -105,33 +359,24 @@ async fn run_commands_with_route(
     .execute(&db)
     .await?;
 
-    let polls = Arc::new(Mutex::new(Vec::new()));
-    let completions = Arc::new(std::sync::atomic::AtomicUsize::new(0));
-    let reports = Arc::new(Mutex::new(Vec::new()));
-    let commands = Arc::new(Mutex::new(VecDeque::from(commands)));
-    let server_polls = polls.clone();
-    let server_completions = completions.clone();
-    let server_reports = reports.clone();
-    let route = Arc::new(tokio::sync::Mutex::new(route));
+    let state = Arc::new(Coordinator {
+        commands: Mutex::new(script.commands.into()),
+        command_payload: script.command_payload,
+        dars: script.dars,
+        route: tokio::sync::Mutex::new(script.route),
+        receipt_path: script.receipt_path,
+        ..Coordinator::default()
+    });
+    let served = state.clone();
     let server = tokio::spawn(async move {
         loop {
             let (socket, _) = listener.accept().await?;
-            let route = route.clone();
-            let receipt_path = receipt_path.clone();
-            let commands = commands.clone();
-            let polls = server_polls.clone();
-            let completions = server_completions.clone();
-            let reports = server_reports.clone();
+            let served = served.clone();
             hyper_noise::server::serve_http(
                 socket,
                 Responder::new(move |_: &[u8]| Some(psk)),
                 move |_: &[u8], request: hyper::Request<Body>| {
-                    let route = route.clone();
-                    let receipt_path = receipt_path.clone();
-                    let commands = commands.clone();
-                    let polls = polls.clone();
-                    let completions = completions.clone();
-                    let reports = reports.clone();
+                    let served = served.clone();
                     async move {
                         let bytes = hyper::body::to_bytes(request.into_body()).await?;
                         let message = Message::from_bytes(&bytes)?;
@@ -140,7 +385,7 @@ async fn run_commands_with_route(
                             return Ok::<_, anyhow::Error>(Response::new(Body::from(reply.to_bytes())));
                         }
                         if message.msg_type == MessageType::AddPartyReceipt {
-                            let reply = if let Some(path) = receipt_path.as_ref() {
+                            let reply = if let Some(path) = served.receipt_path.as_ref() {
                                 let db = crate::db::connect(path).await?;
                                 let peer = format!("peer::1220{}", "a".repeat(64));
                                 let valid = crate::server::validate_add_party_receipt(&db, Some(&peer), &message).await.is_ok();
@@ -151,66 +396,40 @@ async fn run_commands_with_route(
                             };
                             return Ok::<_, anyhow::Error>(Response::new(Body::from(reply.to_bytes())));
                         }
-                        let mut active_route = route.lock().await;
-                        if let Some(route) = active_route.as_ref() {
-                            if message.msg_type == MessageType::GetNextCommand {
-                                tokio::time::sleep(Duration::from_secs(3)).await;
-                            }
-                            let terminal = message.msg_type == MessageType::StatusUpdate
-                                && message.payload == add_party::COMPLETION_STATUS;
-                            let reply = route
-                                .handle_command(
-                                    CantonId::parse(&format!("peer::1220{}", "a".repeat(64)))?,
-                                    message,
-                                )
-                                .await?;
-                            let reply = if terminal && receipt_path.is_some() {
-                                assert_eq!(reply.msg_type, MessageType::Ack);
-                                active_route.take();
-                                Message::new_empty(MessageType::Error)
-                            } else { reply };
-                            return Ok::<_, anyhow::Error>(Response::new(Body::from(
-                                reply.to_bytes(),
-                            )));
-                        }
-                        if receipt_path.is_some() && message.msg_type == MessageType::GetNextCommand {
-                            return Ok::<_, anyhow::Error>(Response::builder()
-                                .status(503)
-                                .body(Body::empty())?);
-                        }
-                        let reply = if message.msg_type == MessageType::DeclineInvitation {
-                            reports
-                                .lock()
-                                .map_err(|_| anyhow::anyhow!("report lock poisoned"))?
-                                .push(serde_json::from_slice(&message.payload)?);
-                            Message::new_empty(MessageType::Ack)
-                        } else if message.msg_type == MessageType::GetNextCommand {
-                            polls
-                                .lock()
-                                .map_err(|_| anyhow::anyhow!("poll lock poisoned"))?
-                                .push(std::time::Instant::now());
-                            commands
-                                .lock()
-                                .map_err(|_| anyhow::anyhow!("command lock poisoned"))?
-                                .pop_front()
-                                .unwrap_or_else(|| Message::new_empty(MessageType::Disconnect))
-                        } else {
-                            let attempt =
-                                completions.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                            // A status update waits for an ack; other reports
-                            // take any reply.
-                            if message.msg_type == MessageType::StatusUpdate {
-                                if receipt_path.is_some()
-                                    || (message.payload == add_party::COMPLETION_STATUS && attempt == 0)
-                                {
+                        {
+                            let mut active_route = served.route.lock().await;
+                            if let Some(route) = active_route.as_ref() {
+                                if message.msg_type == MessageType::GetNextCommand {
+                                    tokio::time::sleep(Duration::from_secs(3)).await;
+                                }
+                                let terminal = message.msg_type == MessageType::StatusUpdate
+                                    && message.payload == add_party::COMPLETION_STATUS;
+                                let reply = route
+                                    .handle_command(
+                                        CantonId::parse(&format!("peer::1220{}", "a".repeat(64)))?,
+                                        message,
+                                    )
+                                    .await?;
+                                let reply = if terminal && served.receipt_path.is_some() {
+                                    assert_eq!(reply.msg_type, MessageType::Ack);
+                                    active_route.take();
                                     Message::new_empty(MessageType::Error)
                                 } else {
-                                    Message::new_empty(MessageType::Ack)
-                                }
-                            } else {
-                                Message::new_empty(MessageType::Wait)
+                                    reply
+                                };
+                                return Ok::<_, anyhow::Error>(Response::new(Body::from(
+                                    reply.to_bytes(),
+                                )));
                             }
-                        };
+                        }
+                        if served.receipt_path.is_some()
+                            && message.msg_type == MessageType::GetNextCommand
+                        {
+                            return Ok::<_, anyhow::Error>(
+                                Response::builder().status(503).body(Body::empty())?,
+                            );
+                        }
+                        let reply = served.answer(message)?;
                         Ok::<_, anyhow::Error>(Response::new(Body::from(reply.to_bytes())))
                     }
                 },
@@ -228,7 +447,7 @@ async fn run_commands_with_route(
             coordinator,
             db.clone(),
             instance,
-            "coordinator-run".into(),
+            COORDINATOR_RUN.into(),
             None,
         ),
     )
@@ -236,7 +455,7 @@ async fn run_commands_with_route(
     if matches!(outcome, Ok(Err(_))) {
         // The peer reports its failure from a background task.
         let reported = async {
-            while reports.lock().map_or(true, |reports| reports.is_empty()) {
+            while lock(&state.reports).map_or(true, |reports| reports.is_empty()) {
                 tokio::time::sleep(Duration::from_millis(20)).await;
             }
         };
@@ -248,31 +467,26 @@ async fn run_commands_with_route(
         result => result??,
     }
     db.close().await;
-    let polls = polls
-        .lock()
-        .map_err(|_| anyhow::anyhow!("poll lock poisoned"))?
-        .clone();
-    let reports = reports
-        .lock()
-        .map_err(|_| anyhow::anyhow!("report lock poisoned"))?
-        .clone();
     Ok(PeerRun {
         result: outcome?,
-        polls,
-        completions: completions.load(std::sync::atomic::Ordering::Relaxed),
-        reports,
+        polls: lock(&state.polls)?.clone(),
+        completions: state.completions.load(Ordering::Relaxed),
+        reports: lock(&state.reports)?.clone(),
+        dar_requests: lock(&state.dar_requests)?.clone(),
+        command_chunks: state.command_chunks.load(Ordering::Relaxed),
+        uploads: Vec::new(),
     })
 }
 
 /// Check that a peer which gave up told the coordinator, once, and why.
-fn assert_reported(run: &PeerRun, kind: WorkflowKind) {
+pub(super) fn assert_reported(run: &PeerRun, kind: WorkflowKind) {
     let [report] = run.reports.as_slice() else {
         panic!("expected one failure report, got {}", run.reports.len());
     };
     let error = run.result.as_ref().err().map(|e| format!("{e:#}"));
     assert!(report.abandoned, "the report was sent as a plain decline");
     assert_eq!(report.kind, kind);
-    assert_eq!(report.workflow_instance.as_deref(), Some("coordinator-run"));
+    assert_eq!(report.workflow_instance.as_deref(), Some(COORDINATOR_RUN));
     assert_eq!(
         report.reason, error,
         "the report must carry the peer's error"
@@ -817,7 +1031,6 @@ mod owner_keys {
         },
         version::v1::{UntypedVersionedMessage, untyped_versioned_message},
     };
-    use prost::Message as _;
 
     use super::*;
     use crate::{
