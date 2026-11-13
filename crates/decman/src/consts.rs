@@ -126,13 +126,23 @@ pub const OWNER_ONLY_KICK: &str = "owner-only-kick";
 /// a coordinator checks every invitee lists this first.
 pub const ROTATE_KEY: &str = "rotate-key";
 
+/// A peer reads each DAR of a Dars run with `RequestDar` and leaves the
+/// bundle on the coordinator. A coordinator checks every invitee lists this
+/// before it sends a run without the bundle.
+pub const PER_DAR_PULL: &str = "per-dar-pull";
+
 /// Workflow features this build supports beyond [`MIN_PEER_VERSION`]. The
 /// Health reply lists them, so a coordinator can refuse a run that a peer
 /// would refuse, before it invites anyone. Every build reports the same
 /// version until a release bumps it, so the version cannot tell them apart.
 pub const ADD_PARTY_DISCONNECT_ACK: &str = "add-party-disconnect-ack";
 
-pub const FEATURES: &[&str] = &[OWNER_ONLY_KICK, ROTATE_KEY, ADD_PARTY_DISCONNECT_ACK];
+pub const FEATURES: &[&str] = &[
+    OWNER_ONLY_KICK,
+    ROTATE_KEY,
+    ADD_PARTY_DISCONNECT_ACK,
+    PER_DAR_PULL,
+];
 
 /// Retry budget for the peer's decline notification to the coordinator.
 ///
