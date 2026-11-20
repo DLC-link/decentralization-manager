@@ -71,7 +71,7 @@ pub async fn start_contracts(
     let base = format!("{}-contracts", body.decentralized_party_id.prefix);
     let instance_name = match fresh_instance_name(&data.db, &base).await {
         Ok(name) => name,
-        Err(e) => return instance_name_error(&e),
+        Err(e) => return instance_name_error(&e).into_response(),
     };
     let mut contracts_config = workflow::ContractsConfig::new(
         body.decentralized_party_id.clone(),
@@ -112,7 +112,7 @@ pub async fn start_contracts(
     // `find_inprogress_run_for_party`).
     let _start = match claim_party_for_start(&data, &body.decentralized_party_id).await {
         Ok(claim) => claim,
-        Err(response) => return response,
+        Err(error) => return error.into_response(),
     };
 
     // Refuse to invite any peer that can't speak the concurrent-workflows wire
@@ -152,7 +152,7 @@ pub async fn start_contracts(
 
     // Register + persist atomically w.r.t. duplicates (registry insert dedups
     // before the upsert; a persist failure unregisters so nothing leaks).
-    if let Err(resp) = register_and_persist(
+    if let Err(error) = register_and_persist(
         &data,
         &instance,
         ContractsStep::WaitingForPeers,
@@ -162,7 +162,7 @@ pub async fn start_contracts(
     )
     .await
     {
-        return resp;
+        return error.into_response();
     }
 
     let config = data.config.clone();

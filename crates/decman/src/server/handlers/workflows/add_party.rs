@@ -194,7 +194,7 @@ pub async fn start_add_party(
     let base = format!("{}-add-party", decentralized_party_id.prefix);
     let instance_name = match fresh_instance_name(&data.db, &base).await {
         Ok(name) => name,
-        Err(e) => return instance_name_error(&e),
+        Err(e) => return instance_name_error(&e).into_response(),
     };
 
     let instance = WorkflowInstance::new(
@@ -217,7 +217,7 @@ pub async fn start_add_party(
     // start_kick for the rationale — topology mutations must not interleave).
     let _start = match claim_party_for_start(&data, &decentralized_party_id).await {
         Ok(claim) => claim,
-        Err(response) => return response,
+        Err(error) => return error.into_response(),
     };
 
     // Refuse to invite any peer that can't speak the concurrent-workflows wire
@@ -253,7 +253,7 @@ pub async fn start_add_party(
 
     // Register + persist atomically w.r.t. duplicates (registry insert dedups
     // before the upsert; a persist failure unregisters so nothing leaks).
-    if let Err(resp) = register_and_persist(
+    if let Err(error) = register_and_persist(
         &data,
         &instance,
         AddPartyStep::WaitingForPeers,
@@ -263,7 +263,7 @@ pub async fn start_add_party(
     )
     .await
     {
-        return resp;
+        return error.into_response();
     }
 
     let invitees_for_invites = invitees.clone();

@@ -442,7 +442,7 @@ async fn launch_dars(
     let timestamp = now_secs();
     let instance_name = match fresh_instance_name(&data.db, "dars-distribute").await {
         Ok(name) => name,
-        Err(e) => return instance_name_error(&e),
+        Err(e) => return instance_name_error(&e).into_response(),
     };
     let instance = WorkflowInstance::new(
         instance_name.clone(),
@@ -511,7 +511,7 @@ async fn launch_dars(
     }
     // Register + persist atomically w.r.t. duplicates (registry insert dedups
     // before the upsert; a persist failure unregisters so nothing leaks).
-    if let Err(resp) = register_and_persist_with_artifacts(
+    if let Err(error) = register_and_persist_with_artifacts(
         data,
         &instance,
         DarsStep::WaitingForPeers,
@@ -522,7 +522,7 @@ async fn launch_dars(
     )
     .await
     {
-        return resp;
+        return error.into_response();
     }
     drop(launching);
     // The run reads its DARs back from the database once a peer joins.

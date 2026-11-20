@@ -157,7 +157,7 @@ pub async fn start_change_threshold(
     let base = format!("{}-change-threshold", decentralized_party_id.prefix);
     let instance_name = match fresh_instance_name(&data.db, &base).await {
         Ok(name) => name,
-        Err(e) => return instance_name_error(&e),
+        Err(e) => return instance_name_error(&e).into_response(),
     };
 
     let instance = WorkflowInstance::new(
@@ -179,7 +179,7 @@ pub async fn start_change_threshold(
     // must not interleave — see start_kick).
     let _start = match claim_party_for_start(&data, &decentralized_party_id).await {
         Ok(claim) => claim,
-        Err(response) => return response,
+        Err(error) => return error.into_response(),
     };
 
     // Refuse to invite any peer that can't speak the concurrent-workflows wire
@@ -191,7 +191,7 @@ pub async fn start_change_threshold(
         });
     }
 
-    if let Err(resp) = register_and_persist(
+    if let Err(error) = register_and_persist(
         &data,
         &instance,
         ChangeThresholdStep::WaitingForPeers,
@@ -201,7 +201,7 @@ pub async fn start_change_threshold(
     )
     .await
     {
-        return resp;
+        return error.into_response();
     }
 
     let invitees_for_invites = invitees.clone();

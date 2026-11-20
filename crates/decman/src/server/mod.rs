@@ -11,6 +11,7 @@ mod assets;
 mod audit;
 mod chain_audit;
 mod dar_invitations;
+mod error;
 mod event_filters;
 mod external_parties;
 mod former_parties;
