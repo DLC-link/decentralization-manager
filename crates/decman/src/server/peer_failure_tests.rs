@@ -28,9 +28,9 @@ use crate::{
         Message, MessageType, NoiseKeypair,
         server::{ActiveWorkflow, NoiseServer},
     },
-    server::peer_status::LastSeen,
+    server::{handlers::CoordinatorRequest, peer_status::LastSeen},
     workflow::{
-        self, DarListing, DarsConfig, DarsStep, WorkflowType, bundle_of,
+        self, DarListing, DarsConfig, DarsStep, bundle_of,
         storage::{WorkflowStorage, artifact_kinds},
     },
 };
@@ -141,17 +141,9 @@ fn spawn_coordinator(
         WorkflowRole::Coordinator,
     );
     workflows.insert(instance.clone());
-    tokio::spawn(workflow::start_coordinator(
+    tokio::spawn(CoordinatorRequest::Dars(dars).start(
         coordinator.config.clone(),
         db.clone(),
-        WorkflowType::Dars,
-        None,
-        None,
-        None,
-        Some(dars),
-        None,
-        None,
-        None,
         None,
         last_seen,
         instance,

@@ -8,6 +8,7 @@ mod dars;
 mod kick;
 mod kick_signers;
 mod kick_target;
+mod launch;
 mod listing;
 mod onboarding;
 mod preflight;
@@ -30,6 +31,7 @@ pub use dars::{
     upload_dars_local,
 };
 pub use kick::{get_kick_status, start_kick};
+pub(crate) use launch::CoordinatorRequest;
 pub use listing::{dismiss_workflow, list_external_parties, list_workflows, retry_workflow};
 pub use onboarding::{get_onboarding_status, start_onboarding};
 pub(super) use preflight::claim_party_for_start;
