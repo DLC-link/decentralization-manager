@@ -456,8 +456,8 @@ pub async fn retry_workflow(
                 });
             }
         };
-        if let Err(resp) = refuse_repeated_dars(&data, &config).await {
-            return resp;
+        if let Err(error) = refuse_repeated_dars(&data, &config).await {
+            return error.into_response();
         }
         Some(launching)
     } else {

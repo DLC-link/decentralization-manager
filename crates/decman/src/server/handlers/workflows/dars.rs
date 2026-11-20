@@ -2,7 +2,7 @@
 
 use std::time::Duration;
 
-use actix_web::{HttpRequest, HttpResponse, Responder, get, http::StatusCode, post, web};
+use actix_web::{HttpRequest, HttpResponse, Responder, get, post, web};
 use base64::{Engine, engine::general_purpose::STANDARD};
 use sqlx::SqlitePool;
 
@@ -15,6 +15,7 @@ use crate::{
     noise::{MAX_CHUNKED_TOTAL_SIZE, parse_public_key},
     server::{
         AppState, dar_invitations,
+        error::ApiError,
         middleware::require_admin,
         package_inventory::fetch_dar_for_package,
         types::{
@@ -77,9 +78,7 @@ pub async fn upload_dars_local(
         }
         Err(e) => {
             tracing::error!("Failed to upload DARs to local node: {e}");
-            HttpResponse::InternalServerError().json(ErrorResponse {
-                error: format!("Failed to upload DARs: {e}"),
-            })
+            ApiError::Internal(format!("Failed to upload DARs: {e}")).into_response()
         }
     }
 }
@@ -112,12 +111,13 @@ pub async fn start_dars(
         return resp;
     }
     if body.peer_ids.is_empty() {
-        return HttpResponse::BadRequest().json(ErrorResponse {
-            error: "peer_ids must contain at least one peer".to_string(),
-        });
+        return ApiError::BadRequest("peer_ids must contain at least one peer".to_string())
+            .into_response();
     }
     let body = body.into_inner();
-    launch_dars(&data, body.dar_files, body.peer_ids).await
+    launch_dars(&data, body.dar_files, body.peer_ids)
+        .await
+        .unwrap_or_else(ApiError::into_response)
 }
 
 /// Distribute the DAR on this node that holds a package
@@ -149,34 +149,39 @@ pub async fn start_dars_for_package(
     if let Err(resp) = require_admin(&http_req, data.admin_role.as_deref()) {
         return resp;
     }
+    start_dars_for_package_run(&data, body.into_inner())
+        .await
+        .unwrap_or_else(ApiError::into_response)
+}
+
+/// Read the DAR that holds the requested package, then distribute it.
+async fn start_dars_for_package_run(
+    data: &web::Data<AppState>,
+    body: DistributePackageRequest,
+) -> std::result::Result<HttpResponse, ApiError> {
     if body.peer_ids.is_empty() {
-        return HttpResponse::BadRequest().json(ErrorResponse {
-            error: "peer_ids must contain at least one peer".to_string(),
-        });
+        return Err(ApiError::BadRequest(
+            "peer_ids must contain at least one peer".to_string(),
+        ));
     }
     let dar = match fetch_dar_for_package(&data.config, &body.package_id).await {
         Ok(Some(dar)) => dar,
         Ok(None) => {
-            return HttpResponse::NotFound().json(ErrorResponse {
-                error: format!("No DAR on this node holds package {}", body.package_id),
-            });
+            return Err(ApiError::NotFound(format!(
+                "No DAR on this node holds package {}",
+                body.package_id
+            )));
         }
         Err(e) => {
             tracing::error!(
                 "Failed to read the DAR for package {}: {e:#}",
                 body.package_id
             );
-            return HttpResponse::InternalServerError().json(ErrorResponse {
-                error: format!("Failed to read the DAR: {e}"),
-            });
+            return Err(ApiError::Internal(format!("Failed to read the DAR: {e}")));
         }
     };
-    let body = body.into_inner();
-    launch_dars(&data, vec![dar], body.peer_ids).await
+    launch_dars(data, vec![dar], body.peer_ids).await
 }
-
-/// Why a DAR set is refused: the HTTP status and the reason.
-type DarsRefusal = (StatusCode, String);
 
 /// Decode a DAR set, refusing a DAR above `dar_limit` bytes or a set whose
 /// encoded `UploadDars` bundle exceeds `run_limit` bytes.
@@ -187,18 +192,15 @@ fn decode_dars_within(
     files: Vec<DarFile>,
     dar_limit: usize,
     run_limit: usize,
-) -> std::result::Result<Vec<(String, Vec<u8>)>, DarsRefusal> {
+) -> std::result::Result<Vec<(String, Vec<u8>)>, ApiError> {
     let count = files.len();
     let mut decoded = Vec::with_capacity(count);
     for file in files {
         let data = STANDARD.decode(&file.data).map_err(|e| {
-            (
-                StatusCode::BAD_REQUEST,
-                format!(
-                    "DAR file {name} is not valid base64: {e}",
-                    name = file.filename
-                ),
-            )
+            ApiError::BadRequest(format!(
+                "DAR file {name} is not valid base64: {e}",
+                name = file.filename
+            ))
         })?;
         decoded.push((file.filename, data));
     }
@@ -210,7 +212,7 @@ fn decode_dars_within(
         return Ok(decoded);
     };
     tracing::warn!("Refused to distribute {count} DAR file(s): {error}");
-    Err((StatusCode::PAYLOAD_TOO_LARGE, error))
+    Err(ApiError::PayloadTooLarge(error))
 }
 
 /// Why the DAR set `files`, each a name and a DAR length, cannot go in one
@@ -378,15 +380,12 @@ pub(super) static DARS_LAUNCH: tokio::sync::Mutex<()> = tokio::sync::Mutex::cons
 ///
 /// A peer that has not accepted the first invitation gains nothing from a
 /// second one. Each repeat is one more run that waits on the peer.
-#[allow(clippy::result_large_err)]
 pub(super) async fn refuse_repeated_dars(
     data: &web::Data<AppState>,
     config: &workflow::DarsConfig,
-) -> std::result::Result<(), HttpResponse> {
+) -> std::result::Result<(), ApiError> {
     let runs = data.db.get_in_progress_workflow_runs().await.map_err(|e| {
-        HttpResponse::ServiceUnavailable().json(ErrorResponse {
-            error: format!("Cannot check the DAR runs in progress: {e}"),
-        })
+        ApiError::ServiceUnavailable(format!("Cannot check the DAR runs in progress: {e}"))
     })?;
     let mut repeats = Vec::new();
     for run in runs
@@ -416,13 +415,11 @@ pub(super) async fn refuse_repeated_dars(
     if repeats.is_empty() {
         return Ok(());
     }
-    Err(HttpResponse::Conflict().json(ErrorResponse {
-        error: format!(
-            "Runs in progress already send these DARs: {repeats}. Cancel those runs, or wait \
-             until they end.",
-            repeats = repeats.join("; ")
-        ),
-    }))
+    Err(ApiError::Conflict(format!(
+        "Runs in progress already send these DARs: {repeats}. Cancel those runs, or wait until \
+         they end.",
+        repeats = repeats.join("; ")
+    )))
 }
 
 /// Start a DARs distribution run: register it, invite the peers and run the
@@ -432,17 +429,14 @@ async fn launch_dars(
     data: &web::Data<AppState>,
     dar_files: Vec<DarFile>,
     peer_ids: Vec<CantonId>,
-) -> HttpResponse {
-    let files = match decode_dars_within(dar_files, MAX_CHUNKED_TOTAL_SIZE, MAX_DAR_PULL_TOTAL) {
-        Ok(files) => files,
-        Err((status, error)) => return HttpResponse::build(status).json(ErrorResponse { error }),
-    };
+) -> std::result::Result<HttpResponse, ApiError> {
+    let files = decode_dars_within(dar_files, MAX_CHUNKED_TOTAL_SIZE, MAX_DAR_PULL_TOTAL)?;
 
     // Create DARs config from request
     let timestamp = now_secs();
     let instance_name = match fresh_instance_name(&data.db, "dars-distribute").await {
         Ok(name) => name,
-        Err(e) => return instance_name_error(&e).into_response(),
+        Err(e) => return Err(instance_name_error(&e)),
     };
     let instance = WorkflowInstance::new(
         instance_name.clone(),
@@ -463,14 +457,14 @@ async fn launch_dars(
     match peers_without_invitation(&data.db, &peer_ids).await {
         Ok(missing) if missing.is_empty() => {}
         Ok(missing) => {
-            return HttpResponse::BadRequest().json(ErrorResponse {
-                error: format_peers_without_invitation(&missing),
-            });
+            return Err(ApiError::BadRequest(format_peers_without_invitation(
+                &missing,
+            )));
         }
         Err(e) => {
-            return HttpResponse::ServiceUnavailable().json(ErrorResponse {
-                error: format!("Cannot read the peer list: {e:#}"),
-            });
+            return Err(ApiError::ServiceUnavailable(format!(
+                "Cannot read the peer list: {e:#}"
+            )));
         }
     }
 
@@ -483,35 +477,29 @@ async fn launch_dars(
     let health = probe_invitee_health(&data.config, &data.db, &peer_ids).await;
     let incompatible = incompatible_versions(&health);
     if !incompatible.is_empty() {
-        return HttpResponse::Conflict().json(ErrorResponse {
-            error: format_incompatible_peers(&incompatible),
-        });
+        return Err(ApiError::Conflict(format_incompatible_peers(&incompatible)));
     }
     // An older peer refuses a large bundle only after it accepts the
     // invitation, so the run would fail on that peer.
     if older_peers_refuse_bundle(bundle.len()) {
         let lacking = lacking_feature(&health, PER_DAR_PULL);
         if !lacking.is_empty() {
-            return HttpResponse::Conflict().json(ErrorResponse {
-                error: format_peers_lacking_per_dar_pull(
-                    &lacking,
-                    bundle.len(),
-                    &too_large_alone,
-                    file_count,
-                ),
-            });
+            return Err(ApiError::Conflict(format_peers_lacking_per_dar_pull(
+                &lacking,
+                bundle.len(),
+                &too_large_alone,
+                file_count,
+            )));
         }
     }
 
     // Held from the duplicate check through the insert, so two identical
     // requests cannot both pass the check.
     let launching = DARS_LAUNCH.lock().await;
-    if let Err(resp) = refuse_repeated_dars(data, &dars_config).await {
-        return resp;
-    }
+    refuse_repeated_dars(data, &dars_config).await?;
     // Register + persist atomically w.r.t. duplicates (registry insert dedups
     // before the upsert; a persist failure unregisters so nothing leaks).
-    if let Err(error) = register_and_persist_with_artifacts(
+    register_and_persist_with_artifacts(
         data,
         &instance,
         DarsStep::WaitingForPeers,
@@ -520,10 +508,7 @@ async fn launch_dars(
         None,
         &[(artifact_kinds::DARS_BUNDLE, &bundle)],
     )
-    .await
-    {
-        return error.into_response();
-    }
+    .await?;
     drop(launching);
     // The run reads its DARs back from the database once a peer joins.
     drop(bundle);
@@ -655,11 +640,11 @@ async fn launch_dars(
     drop(status_guard);
     drop(abort_guard);
 
-    HttpResponse::Accepted().json(WorkflowResponse {
+    Ok(HttpResponse::Accepted().json(WorkflowResponse {
         status: WorkflowProgress::InProgress,
         message: "DARs distribution workflow started".to_string(),
         instance_name,
-    })
+    }))
 }
 
 /// Get the current status of the DARs distribution workflow
@@ -752,7 +737,7 @@ mod tests {
     use super::*;
     use std::sync::Arc;
 
-    use actix_web::{App, HttpMessage, test as actix_test};
+    use actix_web::{App, HttpMessage, http::StatusCode, test as actix_test};
     use anyhow::Context;
 
     use crate::{
@@ -772,8 +757,8 @@ mod tests {
         preflight::InviteeHealth,
         runs::{finish_run, insert_coordinator_run},
         test_support::{
-            admin, error_body, health_reply, in_progress_run, insert_run, pid, register_live_run,
-            state_on, status_and_body, status_of,
+            admin, health_reply, in_progress_run, insert_run, pid, register_live_run, state_on,
+            status_and_body, status_of,
         },
     };
 
@@ -790,10 +775,9 @@ mod tests {
     fn a_set_above_the_limit_states_its_size_and_excess() -> Result {
         let refusal =
             decode_dars_within(vec![dar("a.dar", 60), dar("b.dar", 60)], 100, 100).map(drop);
-        let Err((status, error)) = refusal else {
+        let Err(ApiError::PayloadTooLarge(error)) = refusal else {
             anyhow::bail!("a 150-byte bundle must be refused at limit 100");
         };
-        assert_eq!(status, StatusCode::PAYLOAD_TOO_LARGE);
         assert!(error.contains("their names take 150 bytes"), "{error}");
         assert!(
             error.contains("50 bytes over the limit of 100 bytes"),
@@ -809,10 +793,9 @@ mod tests {
     fn a_dar_over_the_dar_limit_is_named_without_advice_to_split() -> Result {
         let refusal =
             decode_dars_within(vec![dar("a.dar", 10), dar("big.dar", 120)], 100, 1000).map(drop);
-        let Err((status, error)) = refusal else {
+        let Err(ApiError::PayloadTooLarge(error)) = refusal else {
             anyhow::bail!("a DAR over the DAR limit must be refused");
         };
-        assert_eq!(status, StatusCode::PAYLOAD_TOO_LARGE);
         assert!(
             error.starts_with("big.dar is too large to distribute"),
             "{error}"
@@ -923,7 +906,7 @@ mod tests {
         let refusal =
             decode_dars_within(vec![dar("a.dar", 60), dar("b.dar", 40)], 100, 100).map(drop);
         assert!(
-            matches!(refusal, Err((StatusCode::PAYLOAD_TOO_LARGE, _))),
+            matches!(refusal, Err(ApiError::PayloadTooLarge(_))),
             "100 DAR bytes plus framing must exceed limit 100: {refusal:?}"
         );
     }
@@ -945,10 +928,11 @@ mod tests {
                 data: "not base64!".to_string(),
             },
         ];
-        let Err((status, error)) = decode_dars_within(files.to_vec(), 100, 100).map(drop) else {
+        let Err(ApiError::BadRequest(error)) =
+            decode_dars_within(files.to_vec(), 100, 100).map(drop)
+        else {
             anyhow::bail!("a DAR that is not base64 must be refused");
         };
-        assert_eq!(status, StatusCode::BAD_REQUEST);
         assert!(error.contains("broken.dar"), "{error}");
         Ok(())
     }
@@ -1856,12 +1840,10 @@ mod tests {
             peer_ids: vec![pid(3)?, pid(4)?],
         };
 
-        let Err(response) = refuse_repeated_dars(&data, &repeat).await else {
-            anyhow::bail!("a DAR already on its way to a peer must be refused");
+        let Err(ApiError::Conflict(error)) = refuse_repeated_dars(&data, &repeat).await else {
+            anyhow::bail!("a DAR already on its way to a peer must be refused with a conflict");
         };
 
-        assert_eq!(response.status(), StatusCode::CONFLICT);
-        let error = error_body(response).await?;
         assert!(
             error.contains(&format!("app.dar to {} in run dars-distribute-1", pid(3)?)),
             "{error}"
