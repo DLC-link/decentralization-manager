@@ -1,7 +1,5 @@
 //! Local DAR upload and the DAR distribution workflow.
 
-use std::time::Duration;
-
 use actix_web::{HttpRequest, HttpResponse, Responder, get, post, web};
 use base64::{Engine, engine::general_purpose::STANDARD};
 use sqlx::SqlitePool;
@@ -20,8 +18,8 @@ use crate::{
         package_inventory::fetch_dar_for_package,
         types::{
             DarsRequest, DistributePackageRequest, ErrorResponse, InvitationDelivery,
-            InvitationResendResponse, SuccessResponse, WorkflowGuard, WorkflowInstance,
-            WorkflowKind, WorkflowProgress, WorkflowResponse, WorkflowRole, WorkflowStatusResponse,
+            InvitationResendResponse, SuccessResponse, WorkflowInstance, WorkflowKind,
+            WorkflowProgress, WorkflowResponse, WorkflowRole, WorkflowStatusResponse,
         },
     },
     utils::{self, Round},
@@ -34,13 +32,13 @@ use crate::{
 };
 
 use super::{
-    launch::CoordinatorRequest,
+    launch::{CoordinatorRequest, StatusOrder, launch_coordinator},
     preflight::{
         format_incompatible_peers, incompatible_versions, lacking_feature, probe_invitee_health,
     },
     runs::{
-        fresh_instance_name, instance_name_error, kind_status, mark_run_completed, mark_run_failed,
-        now_secs, register_and_persist_with_artifacts,
+        fresh_instance_name, instance_name_error, kind_status, now_secs,
+        register_and_persist_with_artifacts,
     },
 };
 
@@ -525,108 +523,30 @@ async fn launch_dars(
         tracing::warn!("Could not record the invitation recipients of {instance_name}: {e}");
     }
 
-    let config = data.config.clone();
-    let db = data.db.clone();
-    let dars_state_clone = instance.http.clone();
-    let instance_for_coord = instance.clone();
-    let kind = instance.kind;
-    let workflows = data.workflows.clone();
-    let last_seen = data.last_seen.clone();
     *dars_state.invited_peers.write().await = peer_ids.clone();
-    let instance_for_task = instance_name.clone();
 
-    // Acquire abort_handle, status, and error locks BEFORE spawning, then
-    // flip all three together. Held simultaneously around the spawn so a
-    // concurrent /dars/cancel either runs entirely before us (status !=
-    // InProgress → 409 "no workflow in progress") or entirely after us
-    // (status InProgress AND abort_handle Some → cancel proceeds). Without
-    // this, a cancel arriving between the status flip and the abort_handle
-    // assignment would observe "InProgress + None" and bail with the
-    // spurious "still initializing" 409 — which leaves dars_state pinned
-    // to InProgress and breaks the next /dars/distribute with a stale
-    // 409. Holding `status.write()` across the spawn also blocks the
-    // spawned task's terminal status write until our InProgress flip
-    // lands, so a fast-failing task can't publish its terminal status
-    // before we publish InProgress.
-    let mut abort_guard = dars_state.abort_handle.lock().await;
-    let mut status_guard = dars_state.status.write().await;
-    let mut error_guard = dars_state.error.write().await;
-
-    let join_handle = tokio::spawn(async move {
-        let _workflow_guard = WorkflowGuard::new(workflows, instance_for_task.clone());
-
-        // Send invites to selected peers before starting coordinator workflow.
-        // A cancel waits for the sends, so its CancelInvite follows them.
-        let invite_result = {
-            let _sending = instance_for_coord.invitation_send.lock().await;
+    // Send invites to selected peers before starting coordinator workflow.
+    // A cancel waits for the sends, so its CancelInvite follows them.
+    let invites = {
+        let config = data.config.clone();
+        let db = data.db.clone();
+        let instance = instance.clone();
+        let dars_config = dars_config.clone();
+        Box::pin(async move {
+            let _sending = instance.invitation_send.lock().await;
             send_dars_invites(&config, &db, &peer_ids, &dars_config).await
-        };
-        if let Err(e) = invite_result {
-            tracing::error!("Failed to send DARs invites: {e}");
-            let mut status = dars_state_clone.status.write().await;
-            let mut error = dars_state_clone.error.write().await;
-            *status = WorkflowProgress::Failed;
-            *error = Some(format!("Failed to send invites: {e}"));
-            mark_run_failed(
-                &db,
-                kind,
-                &instance_for_task,
-                &format!("Failed to send invites: {e}"),
-            )
-            .await;
-            return;
-        }
-
-        // Give peers time to start their peer workflows
-        tokio::time::sleep(Duration::from_secs(2)).await;
-
-        let result = CoordinatorRequest::Dars(dars_config)
-            .start(config, db.clone(), None, last_seen, instance_for_coord)
-            .await;
-
-        // Update in-memory state in tight scopes — never hold the RwLock
-        // across a DB await (see kick/onboarding/contracts handlers above).
-        match result {
-            Ok(_) => {
-                // The run row is marked terminal BEFORE the in-memory status
-                // flips. The two are read by different callers — `/…/status`
-                // reads this lock, while the "already has a workflow in flight"
-                // guard scans the run rows — so flipping memory first opens a
-                // window where the API reports a run finished and refuses the
-                // next workflow for that party in the same breath. Doing the
-                // durable write first can only report a finished run as still
-                // running for an instant, which costs a poll rather than a
-                // rejected request.
-                mark_run_completed(&db, kind, &instance_for_task).await;
-                {
-                    let mut status = dars_state_clone.status.write().await;
-                    *status = WorkflowProgress::Completed;
-                }
-                tracing::info!("DARs distribution workflow completed successfully");
-            }
-            Err(e) => {
-                let msg = format!("{e}");
-                // Durable row first, in-memory status second — same ordering as the
-                // success path above, and for the same reason: a caller that reads
-                // Failed from `/…/status` and retries must not be refused by the
-                // in-flight guard, which scans the run rows.
-                mark_run_failed(&db, kind, &instance_for_task, &msg).await;
-                {
-                    let mut status = dars_state_clone.status.write().await;
-                    let mut error = dars_state_clone.error.write().await;
-                    *status = WorkflowProgress::Failed;
-                    *error = Some(msg.clone());
-                }
-                tracing::error!("DARs distribution workflow failed: {e}");
-            }
-        }
-    });
-    *abort_guard = Some(join_handle.abort_handle());
-    *status_guard = WorkflowProgress::InProgress;
-    *error_guard = None;
-    drop(error_guard);
-    drop(status_guard);
-    drop(abort_guard);
+        })
+    };
+    launch_coordinator(
+        data,
+        &instance,
+        CoordinatorRequest::Dars(dars_config),
+        None,
+        invites,
+        StatusOrder::RowFirstHoldingLocksOnInviteFailure,
+        None,
+    )
+    .await;
 
     Ok(HttpResponse::Accepted().json(WorkflowResponse {
         status: WorkflowProgress::InProgress,
@@ -723,7 +643,7 @@ async fn send_dars_invites(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::sync::Arc;
+    use std::{sync::Arc, time::Duration};
 
     use actix_web::{App, HttpMessage, http::StatusCode, test as actix_test};
     use anyhow::Context;
