@@ -15,6 +15,7 @@ use crate::{
     noise::{MessageType, client::NoiseClient},
     utils,
     workflow::{
+        signature_pairs,
         storage::{WorkflowStorage, artifact_kinds},
         topology,
     },
@@ -132,22 +133,20 @@ pub async fn send_add_party_signatures_to_coordinator(
 ) -> Result {
     let node_id = node_config.participant_id().to_string();
 
-    let dns = storage
-        .read_artifact(
-            instance_name,
-            artifact_kinds::SIGNED_ADD_PARTY_DNS,
-            Some(&node_id),
-        )
-        .await?
-        .ok_or_else(|| anyhow::anyhow!("SIGNED_ADD_PARTY_DNS artifact missing for {node_id}"))?;
-    let p2p = storage
-        .read_artifact(
-            instance_name,
-            artifact_kinds::SIGNED_ADD_PARTY_P2P,
-            Some(&node_id),
-        )
-        .await?
-        .ok_or_else(|| anyhow::anyhow!("SIGNED_ADD_PARTY_P2P artifact missing for {node_id}"))?;
+    let dns = signature_pairs::read_signed(
+        storage,
+        instance_name,
+        &node_id,
+        super::ARTIFACTS.signed_dns,
+    )
+    .await?;
+    let p2p = signature_pairs::read_signed(
+        storage,
+        instance_name,
+        &node_id,
+        super::ARTIFACTS.signed_p2p,
+    )
+    .await?;
 
     let mut payload = Vec::with_capacity(dns.len() + p2p.len());
     payload.extend_from_slice(&dns);
