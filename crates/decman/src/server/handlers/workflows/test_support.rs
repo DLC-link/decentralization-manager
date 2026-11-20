@@ -4,8 +4,10 @@
 use std::{collections::HashSet, sync::Arc};
 
 use actix_web::{
-    App, HttpMessage, HttpResponse, dev::HttpServiceFactory, http::StatusCode, test,
-    test as actix_test, web,
+    App, HttpMessage, HttpResponse,
+    dev::{HttpServiceFactory, ServiceResponse},
+    http::StatusCode,
+    test, test as actix_test, web,
 };
 use anyhow::Context;
 use canton_proto_rs::com::digitalasset::canton::crypto::v30::{SigningKeyUsage, SigningPublicKey};
@@ -463,7 +465,11 @@ pub async fn post_as(
     if let Some(principal) = principal {
         request.extensions_mut().insert(principal);
     }
-    let response = test::call_service(&app, request).await;
+    answer_of(test::call_service(&app, request).await).await
+}
+
+/// Read what a handler answered.
+pub async fn answer_of(response: ServiceResponse) -> Answer {
     let status = response.status();
     let content_type = response
         .headers()
