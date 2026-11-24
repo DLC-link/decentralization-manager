@@ -33,7 +33,8 @@ pub use dars::{
 };
 pub use kick::{get_kick_status, start_kick};
 pub(crate) use launch::{
-    CoordinatorRequest, NodeHandles, StatusOrder, TaskStart, spawn_coordinator_task,
+    CoordinatorRequest, NodeHandles, RunEnd, RunLog, StatusOrder, TaskStart, run_log,
+    spawn_coordinator_task,
 };
 pub use listing::{dismiss_workflow, list_external_parties, list_workflows, retry_workflow};
 pub use onboarding::{get_onboarding_status, start_onboarding};

@@ -28,9 +28,9 @@ use crate::{
 
 use super::{
     cancel::cancel_workflow_state,
-    invites::{InviteLabels, Recipients, send_invites},
+    invites::{InviteLabels, Recipients, invite_log, send_invites},
     kick_target::cached_confirmation_threshold,
-    launch::{CoordinatorRequest, StatusOrder, launch_coordinator},
+    launch::{CoordinatorRequest, RunEnd, StatusOrder, launch_coordinator, run_log},
     preflight::{
         claim_party_for_start, format_incompatible_peers, incompatible_versions, lacking_feature,
         probe_invitee_health,
@@ -263,8 +263,11 @@ async fn start_add_party_run(
         CoordinatorRequest::AddParty(add_party_config),
         workflow_auth,
         invites,
-        StatusOrder::RowFirst,
-        None,
+        RunEnd {
+            order: StatusOrder::RowFirst,
+            log: run_log!(),
+            after_success: None,
+        },
     )
     .await;
 
@@ -379,6 +382,7 @@ async fn send_add_party_invites(
             address: true,
             empty_key_warning: true,
         },
+        invite_log!(),
         || add_party_invite(config.participant_id(), add_party_config, invitees),
     )
     .await

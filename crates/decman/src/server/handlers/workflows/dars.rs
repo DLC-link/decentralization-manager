@@ -32,7 +32,7 @@ use crate::{
 };
 
 use super::{
-    launch::{CoordinatorRequest, StatusOrder, launch_coordinator},
+    launch::{CoordinatorRequest, RunEnd, StatusOrder, launch_coordinator, run_log},
     preflight::{
         format_incompatible_peers, incompatible_versions, lacking_feature, probe_invitee_health,
     },
@@ -543,8 +543,11 @@ async fn launch_dars(
         CoordinatorRequest::Dars(dars_config),
         None,
         invites,
-        StatusOrder::RowFirstHoldingLocksOnInviteFailure,
-        None,
+        RunEnd {
+            order: StatusOrder::RowFirstHoldingLocksOnInviteFailure,
+            log: run_log!(),
+            after_success: None,
+        },
     )
     .await;
 
