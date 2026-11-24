@@ -1,4 +1,7 @@
-use std::{sync::Arc, time::SystemTime};
+use std::{
+    sync::Arc,
+    time::{Duration, SystemTime},
+};
 
 use anyhow::Context;
 use sqlx::SqlitePool;
@@ -11,7 +14,7 @@ use crate::{
     noise::server::{ActiveWorkflow, NoiseServer},
     server::{WorkflowInstance, peer_status::LastSeen},
     utils,
-    workflow::{contracts, state::WorkflowState},
+    workflow::{CoordinatorSteps, StepFlow, contracts, run_coordinator, state::WorkflowState},
 };
 
 use super::{DarsConfig, DarsStep, load_bundle};
@@ -45,11 +48,10 @@ pub async fn start_coordinator(
         last_seen,
     )
     .await?;
-    let server = Arc::new(server);
 
     let workflow_state = server.get_workflow_state();
     // A run resumed mid-transfer must serve its DARs on the first poll. The run
-    // takes no peer requests until `run_workflow_with_handler`, so loading them
+    // takes no peer requests until `run_coordinator` starts it, so loading them
     // here means no peer is ever sent an empty `UploadDars`.
     if workflow_state.current_step().await == DarsStep::UploadDars {
         workflow_state
@@ -60,45 +62,41 @@ pub async fn start_coordinator(
 
     tracing::info!("Noise server initialized, listening for connections");
 
-    let workflow_handle = tokio::spawn(async move {
-        run_workflow(
-            workflow_state,
-            node_config,
-            db,
-            instance_name,
-            waiting_since,
-        )
-        .await
-    });
-
-    crate::workflow::run_workflow_with_handler(
-        ActiveWorkflow::Dars(server),
-        instance,
-        workflow_handle,
-    )
-    .await
+    let steps = DarsSteps {
+        node_config,
+        db,
+        instance_name,
+        waiting_since,
+    };
+    run_coordinator(server, ActiveWorkflow::Dars, instance, async { Ok(steps) }).await
 }
 
-async fn run_workflow(
-    workflow_state: Arc<WorkflowState<DarsStep>>,
+/// The DARs coordinator's work at each step.
+struct DarsSteps {
     node_config: NodeConfig,
     db: SqlitePool,
     instance_name: String,
+    /// When the run began to wait for its peers, in Unix seconds.
     waiting_since: i64,
-) -> Result {
-    loop {
-        let current_step = workflow_state.current_step().await;
+}
 
+impl CoordinatorSteps<DarsStep> for DarsSteps {
+    async fn run_step(
+        &mut self,
+        workflow_state: &WorkflowState<DarsStep>,
+        current_step: DarsStep,
+    ) -> Result<StepFlow> {
         match current_step {
             DarsStep::WaitingForPeers => {
-                check_join_deadline(&workflow_state, waiting_since, unix_now()).await?;
-                tokio::time::sleep(tokio::time::Duration::from_secs(1)).await;
+                check_join_deadline(workflow_state, self.waiting_since, unix_now()).await?;
+                Ok(StepFlow::Idle)
             }
             DarsStep::LoadDars => {
                 workflow_state
-                    .set_command_payload(load_bundle(&db, &instance_name).await?)
+                    .set_command_payload(load_bundle(&self.db, &self.instance_name).await?)
                     .await;
                 workflow_state.advance_step_if(DarsStep::LoadDars).await;
+                Ok(StepFlow::Continue)
             }
             DarsStep::UploadDars => {
                 // While peers are downloading, this node ONLY serves chunks
@@ -106,31 +104,28 @@ async fn run_workflow(
                 // upload is deferred to `Complete` so its CPU/IO doesn't
                 // contend with — and stall — the chunk transfer to peers on
                 // CPU-limited nodes.
-                tokio::time::sleep(tokio::time::Duration::from_secs(1)).await;
+                Ok(StepFlow::Idle)
             }
             DarsStep::Complete => {
                 // All peers have finished downloading (the step only advances
                 // here once every peer completed UploadDars), so there's no
                 // chunk-serving load left to compete with. Upload our own DARs
-                // now. (Reached once, then we break — re-runs only on a resume,
-                // where re-uploading is idempotent.)
+                // now. (Reached once, then the run ends — re-runs only on a
+                // resume, where re-uploading is idempotent.)
                 workflow_state.clear_command_payload().await;
                 tracing::info!("Coordinator executing: Upload DARs");
-                let bundle = load_bundle(&db, &instance_name).await?;
+                let bundle = load_bundle(&self.db, &self.instance_name).await?;
                 let dar_files = if bundle.is_empty() {
                     Vec::new()
                 } else {
                     utils::decode_files(&bundle)?
                 };
-                contracts::upload_dars_from_bytes(&node_config, dar_files).await?;
+                contracts::upload_dars_from_bytes(&self.node_config, dar_files).await?;
                 tracing::info!("DARs upload workflow complete!");
-                tokio::time::sleep(tokio::time::Duration::from_secs(5)).await;
-                break;
+                Ok(StepFlow::Finish(Duration::from_secs(5)))
             }
         }
     }
-
-    Ok(())
 }
 
 /// When the run began to wait for its peers, in Unix seconds.
