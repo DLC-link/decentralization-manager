@@ -1778,6 +1778,7 @@ dependencies = [
  "clap",
  "common",
  "decman-common",
+ "decman-dapp",
  "decman-lib",
  "decman-wallet",
  "dotenvy",
