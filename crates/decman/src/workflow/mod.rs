@@ -26,9 +26,11 @@ pub mod validation;
 pub use add_party::{AddPartyConfig, AddPartyStep};
 pub use change_threshold::{ChangeThresholdConfig, ChangeThresholdStep};
 pub use contracts::{ContractsConfig, ContractsStep};
-pub(crate) use coordinator::start_coordinator;
 pub use coordinator::{CoordinatorResult, run_workflow_with_handler};
-pub(crate) use coordinator::{ensure_run_in_progress, write_topology};
+pub(crate) use coordinator::{
+    CoordinatorSteps, StepFlow, ensure_run_in_progress, run_coordinator, start_coordinator,
+    write_topology,
+};
 pub use dars::{DarListing, DarsConfig, DarsStep, bundle_of};
 pub use kick::{KickConfig, KickStep};
 pub use onboarding::{OnboardingConfig, OnboardingStep};
