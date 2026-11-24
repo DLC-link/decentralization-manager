@@ -10,6 +10,7 @@ use crate::{
     config::NodeConfig,
     db::schema::{Commitable, SchemaRead, SchemaWrite},
     server::{PeerJob, WorkflowProgress},
+    utils::now_secs,
     workflow,
 };
 
@@ -26,10 +27,7 @@ pub(super) async fn finalize_peer_run(
     success: bool,
     error_msg: Option<String>,
 ) {
-    let now = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_secs() as i64)
-        .unwrap_or(0);
+    let now = now_secs();
     let mut tx = match db.begin_transaction().await {
         Ok(t) => t,
         Err(e) => {

@@ -21,6 +21,7 @@ use crate::{
             WorkflowProgress, WorkflowRole, WorkflowRun,
         },
     },
+    utils::now_secs,
     workflow::{
         AddPartyStep, ChangeThresholdStep, ContractsStep, DarsStep, KickStep, OnboardingStep,
         RotateKeyStep, dars::peer::fetch_dar_from_coordinator, state::WorkflowStep,
@@ -44,10 +45,7 @@ async fn persist_handled_invitation(
     outcome: InvitationOutcome,
 ) {
     let id = &invitation.id;
-    let handled_at = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_secs() as i64)
-        .unwrap_or(0);
+    let handled_at = now_secs();
     let mut tx = match data.db.begin_transaction().await {
         Ok(tx) => tx,
         Err(e) => {
@@ -140,10 +138,7 @@ pub(crate) async fn insert_peer_run(
     invitation: &PendingInvitation,
 ) -> Option<String> {
     let kind: WorkflowKind = invitation.invitation_type.into();
-    let now = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_secs() as i64)
-        .unwrap_or(0);
+    let now = now_secs();
     let pubkey_short =
         &invitation.coordinator_pubkey[..invitation.coordinator_pubkey.len().min(16)];
     let run_suffix = match invitation.workflow_instance.as_deref() {

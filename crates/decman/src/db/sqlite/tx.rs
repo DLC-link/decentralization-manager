@@ -18,6 +18,7 @@ use crate::{
         InvitationOutcome, PendingInvitation, WorkflowKind, WorkflowProgress, WorkflowRole,
         WorkflowRun,
     },
+    utils::now_secs,
 };
 
 use super::write::{owner_key_refusal, write_invitation};
@@ -1103,10 +1104,7 @@ impl Commitable for sqlx::Transaction<'static, sqlx::Sqlite> {
         payload: &[u8],
     ) -> Result {
         let encrypted = crypto::encrypt_bytes(payload)?;
-        let now = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map(|d| d.as_secs() as i64)
-            .unwrap_or(0);
+        let now = now_secs();
 
         sqlx::query(
             r"
@@ -1134,10 +1132,7 @@ impl Commitable for sqlx::Transaction<'static, sqlx::Sqlite> {
         payload: &[u8],
     ) -> Result {
         let encrypted = crypto::encrypt_bytes(payload)?;
-        let now = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map(|d| d.as_secs() as i64)
-            .unwrap_or(0);
+        let now = now_secs();
 
         sqlx::query(
             r"

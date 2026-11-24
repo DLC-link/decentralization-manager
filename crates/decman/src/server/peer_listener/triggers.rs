@@ -15,6 +15,7 @@ use crate::{
         PendingInvitation, RotateKeyInvitePayload, WorkflowProgress, WorkflowRegistry,
         WorkflowRole, refire_peer, state::PeerChunkCache, workflow_exclusion,
     },
+    utils::now_secs,
 };
 use common::api::ContractDeploymentIntent;
 
@@ -187,10 +188,7 @@ impl WorkflowTriggers {
             invitation_type,
             coordinator_pubkey: coordinator_pubkey.to_string(),
             coordinator_name: None,
-            received_at: std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .map(|d| d.as_secs() as i64)
-                .unwrap_or(0),
+            received_at: now_secs(),
             prefix,
             participants,
             dar_filenames,
@@ -366,10 +364,7 @@ impl WorkflowTriggers {
                 return;
             }
         };
-        let now = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map(|d| d.as_secs() as i64)
-            .unwrap_or(0);
+        let now = now_secs();
         for run in runs.into_iter().filter(|r| {
             r.role == WorkflowRole::Peer
                 && r.coordinator_pubkey.as_deref() == Some(coordinator_pubkey)
@@ -426,10 +421,7 @@ impl WorkflowTriggers {
                 return;
             }
         };
-        let now = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map(|d| d.as_secs() as i64)
-            .unwrap_or(0);
+        let now = now_secs();
         for run in runs.into_iter().filter(|r| {
             r.role == WorkflowRole::Peer
                 && r.status == WorkflowProgress::Failed

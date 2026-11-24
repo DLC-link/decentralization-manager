@@ -19,6 +19,7 @@ use crate::{
         },
         peer_status::LastSeen,
     },
+    utils::now_secs,
 };
 
 /// On boot, re-spawn any InProgress workflow runs that were interrupted by the
@@ -226,10 +227,7 @@ async fn set_run_status(
     status: WorkflowProgress,
     error: Option<String>,
 ) -> Result {
-    let now = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_secs() as i64)
-        .unwrap_or(0);
+    let now = now_secs();
     let mut tx = db.begin_transaction().await?;
     tx.set_workflow_run_status(instance_name, status, error.as_deref(), now)
         .await?;

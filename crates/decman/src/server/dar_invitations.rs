@@ -24,6 +24,7 @@ use crate::{
         InvitationStatusReply, PendingInvitation, WorkflowInstance, WorkflowKind, WorkflowProgress,
         WorkflowRegistry, WorkflowRole, WorkflowRun,
     },
+    utils::now_secs,
     workflow::{DarsConfig, DarsStep, dars::recipients, state::WorkflowStep},
 };
 
@@ -153,7 +154,7 @@ impl Sender {
             ),
         }
         if let Err(e) =
-            recipients::record_attempt(db, instance_name, peer_id, outcome, unix_now()).await
+            recipients::record_attempt(db, instance_name, peer_id, outcome, now_secs()).await
         {
             tracing::warn!(
                 "Could not record the DARs invite to {peer_id} for {instance_name}: {e}"
@@ -379,7 +380,7 @@ pub(crate) async fn resend(
             InvitationResendOutcome::Answered
         } else {
             let status = sender.query(peer, &query).await;
-            recipients::record_acceptance(db, instance_name, peer, status, unix_now())
+            recipients::record_acceptance(db, instance_name, peer, status, now_secs())
                 .await
                 .map_err(internal)?;
             if status.is_final() {
@@ -473,7 +474,7 @@ async fn try_reconcile_run(
         instance_name,
         &run.expected_peers,
         crate::server::InvitationDelivery::Unknown,
-        unix_now(),
+        now_secs(),
     )
     .await?;
     let records = records_by_peer(db, instance_name).await?;
@@ -490,7 +491,7 @@ async fn try_reconcile_run(
             continue;
         }
         let status = sender.query(peer, &query).await;
-        recipients::record_acceptance(db, instance_name, peer, status, unix_now()).await?;
+        recipients::record_acceptance(db, instance_name, peer, status, now_secs()).await?;
         match status {
             InvitationAcceptance::Absent => {
                 // The cancel path takes the same lock, so a run still in
@@ -548,12 +549,6 @@ async fn joined_peers(
         Some(active) => active.connected_peers().await,
         None => Default::default(),
     }
-}
-
-fn unix_now() -> i64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_or(0, |d| i64::try_from(d.as_secs()).unwrap_or(i64::MAX))
 }
 
 #[cfg(test)]

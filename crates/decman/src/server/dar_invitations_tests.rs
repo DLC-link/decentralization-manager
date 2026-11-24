@@ -354,7 +354,7 @@ async fn a_failed_delivery_is_resent_after_a_coordinator_restart(db: SqlitePool)
     let closed_port = closed.local_addr()?.port();
     drop(closed);
     insert_peer(&db, &node.as_peer(closed_port)).await?;
-    insert_coordinator_run(&db, &node.id(), "inprogress", unix_now()).await?;
+    insert_coordinator_run(&db, &node.id(), "inprogress", now_secs()).await?;
     recipients::seed(&db, RUN, &[node.id()], InvitationDelivery::NotSent, 1).await?;
 
     assert!(matches!(
@@ -391,7 +391,7 @@ async fn a_pending_invitation_survives_both_restarts_without_a_resend(db: Sqlite
     let node = Node::new("receiver", 'b').await?;
     let receiver = Receiver::start(&node, &coordinator).await?;
     insert_peer(&db, &node.as_peer(receiver.port)).await?;
-    insert_coordinator_run(&db, &node.id(), "inprogress", unix_now()).await?;
+    insert_coordinator_run(&db, &node.id(), "inprogress", now_secs()).await?;
     assert_eq!(
         send_invite(&db, &coordinator, &node.id()).await?,
         Delivery::Delivered
@@ -420,7 +420,7 @@ async fn a_pending_invitation_survives_both_restarts_without_a_resend(db: Sqlite
 async fn an_accepted_run_with_pruned_history_is_not_resent(db: SqlitePool) -> Result {
     let coordinator = Node::new("coordinator", 'c').await?;
     let node = Node::new("receiver", 'b').await?;
-    let created_at = unix_now();
+    let created_at = now_secs();
     {
         let receiver_db = open_db(&node.db_path()).await?;
         insert_peer_run(&receiver_db, &coordinator, "inprogress").await?;
@@ -450,7 +450,7 @@ async fn an_accepted_run_with_pruned_history_is_not_resent(db: SqlitePool) -> Re
 async fn pruned_history_without_proof_stays_unknown(db: SqlitePool) -> Result {
     let coordinator = Node::new("coordinator", 'c').await?;
     let node = Node::new("receiver", 'b').await?;
-    let created_at = unix_now();
+    let created_at = now_secs();
     {
         let receiver_db = open_db(&node.db_path()).await?;
         prune_history(&receiver_db, created_at + 60).await?;
@@ -482,7 +482,7 @@ async fn an_unreachable_receiver_stays_unknown(db: SqlitePool) -> Result {
     let closed_port = closed.local_addr()?.port();
     drop(closed);
     insert_peer(&db, &node.as_peer(closed_port)).await?;
-    insert_coordinator_run(&db, &node.id(), "inprogress", unix_now()).await?;
+    insert_coordinator_run(&db, &node.id(), "inprogress", now_secs()).await?;
 
     let (workflows, instance) = start_coordinator();
     reconcile_run(&db, &coordinator.config, &workflows, &instance).await;
@@ -513,7 +513,7 @@ async fn a_declined_invitation_is_not_resent(db: SqlitePool) -> Result {
     let node = Node::new("receiver", 'b').await?;
     let receiver = Receiver::start(&node, &coordinator).await?;
     insert_peer(&db, &node.as_peer(receiver.port)).await?;
-    insert_coordinator_run(&db, &node.id(), "inprogress", unix_now()).await?;
+    insert_coordinator_run(&db, &node.id(), "inprogress", now_secs()).await?;
     assert_eq!(
         send_invite(&db, &coordinator, &node.id()).await?,
         Delivery::Delivered
@@ -544,7 +544,7 @@ async fn repeated_resends_keep_one_invitation(db: SqlitePool) -> Result {
     let node = Node::new("receiver", 'b').await?;
     let receiver = Receiver::start(&node, &coordinator).await?;
     insert_peer(&db, &node.as_peer(receiver.port)).await?;
-    insert_coordinator_run(&db, &node.id(), "inprogress", unix_now()).await?;
+    insert_coordinator_run(&db, &node.id(), "inprogress", now_secs()).await?;
     let (workflows, _instance) = start_coordinator();
 
     for expected in [
@@ -577,7 +577,7 @@ async fn a_resend_after_acceptance_keeps_the_acceptance(db: SqlitePool) -> Resul
     let node = Node::new("receiver", 'b').await?;
     let receiver = Receiver::start(&node, &coordinator).await?;
     insert_peer(&db, &node.as_peer(receiver.port)).await?;
-    insert_coordinator_run(&db, &node.id(), "inprogress", unix_now()).await?;
+    insert_coordinator_run(&db, &node.id(), "inprogress", now_secs()).await?;
     assert_eq!(
         send_invite(&db, &coordinator, &node.id()).await?,
         Delivery::Delivered
@@ -609,7 +609,7 @@ async fn a_handled_invitation_never_becomes_pending_again(db: SqlitePool) -> Res
     let node = Node::new("receiver", 'b').await?;
     let receiver = Receiver::start(&node, &coordinator).await?;
     insert_peer(&db, &node.as_peer(receiver.port)).await?;
-    insert_coordinator_run(&db, &node.id(), "inprogress", unix_now()).await?;
+    insert_coordinator_run(&db, &node.id(), "inprogress", now_secs()).await?;
     assert_eq!(
         send_invite(&db, &coordinator, &node.id()).await?,
         Delivery::Delivered
@@ -640,7 +640,7 @@ async fn a_resend_behind_a_cancel_sends_nothing(db: SqlitePool) -> Result {
     let node = Node::new("receiver", 'b').await?;
     let receiver = Receiver::start(&node, &coordinator).await?;
     insert_peer(&db, &node.as_peer(receiver.port)).await?;
-    insert_coordinator_run(&db, &node.id(), "inprogress", unix_now()).await?;
+    insert_coordinator_run(&db, &node.id(), "inprogress", now_secs()).await?;
     let (workflows, instance) = start_coordinator();
 
     let cancelling = instance.invitation_send.lock().await;
@@ -671,7 +671,7 @@ async fn a_resend_needs_an_active_run(db: SqlitePool) -> Result {
     let coordinator = Node::new("coordinator", 'c').await?;
     let node = Node::new("receiver", 'b').await?;
     insert_peer(&db, &node.as_peer(1)).await?;
-    insert_coordinator_run(&db, &node.id(), "inprogress", unix_now()).await?;
+    insert_coordinator_run(&db, &node.id(), "inprogress", now_secs()).await?;
 
     let refusal = resend(&db, &coordinator.config, &WorkflowRegistry::new(), RUN).await;
     assert!(matches!(refusal, Err(ResendRefusal::Conflict(_))));
@@ -695,7 +695,7 @@ async fn a_cancelled_peer_run_reports_cancelled(db: SqlitePool) -> Result {
     let query = InvitationStatusQuery {
         kind: WorkflowKind::Dars,
         workflow_instance: RUN.into(),
-        created_at: unix_now(),
+        created_at: now_secs(),
     };
     let status = receiver_status(&db, &coordinator.keys.public_key_hex(), &query, false).await?;
     assert_eq!(status, InvitationAcceptance::Cancelled);
@@ -731,8 +731,8 @@ fn absence_query(created_at: i64) -> InvitationStatusQuery {
 #[sqlx::test(migrations = "./migrations")]
 async fn an_upgraded_receiver_proves_absence_only_after_the_upgrade(db: SqlitePool) -> Result {
     let upgraded_at = complete_after(&db).await?;
-    assert!(upgraded_at >= unix_now() - 60);
-    let before = receiver_status(&db, "coordinator", &absence_query(unix_now()), false).await?;
+    assert!(upgraded_at >= now_secs() - 60);
+    let before = receiver_status(&db, "coordinator", &absence_query(now_secs()), false).await?;
     assert_eq!(before, InvitationAcceptance::Unknown);
     let after = upgraded_at + ABSENCE_CLOCK_MARGIN_SECS + 1;
     let after = receiver_status(&db, "coordinator", &absence_query(after), false).await?;
@@ -745,7 +745,7 @@ async fn an_upgraded_receiver_proves_absence_only_after_the_upgrade(db: SqlitePo
 #[sqlx::test(migrations = "./migrations")]
 async fn a_prune_moves_the_history_floor(db: SqlitePool) -> Result {
     trust_history(&db).await?;
-    let handled_at = unix_now() + 3_600;
+    let handled_at = now_secs() + 3_600;
     prune_history(&db, handled_at).await?;
     assert_eq!(complete_after(&db).await?, handled_at);
     let mut tx = db.begin_transaction().await?;
@@ -754,7 +754,7 @@ async fn a_prune_moves_the_history_floor(db: SqlitePool) -> Result {
     Commitable::commit(tx).await?;
     assert_eq!(complete_after(&db).await?, handled_at);
 
-    let lost = receiver_status(&db, "coordinator", &absence_query(unix_now()), false).await?;
+    let lost = receiver_status(&db, "coordinator", &absence_query(now_secs()), false).await?;
     assert_eq!(lost, InvitationAcceptance::Unknown);
     let later = handled_at + ABSENCE_CLOCK_MARGIN_SECS + 1;
     let later = receiver_status(&db, "coordinator", &absence_query(later), false).await?;
@@ -769,8 +769,8 @@ async fn manual_resend_recovers_an_unknown_recipient(db: SqlitePool) -> Result {
     let node = Node::new("receiver", 'b').await?;
     let receiver = Receiver::start(&node, &coordinator).await?;
     insert_peer(&db, &node.as_peer(receiver.port)).await?;
-    insert_coordinator_run(&db, &node.id(), "inprogress", unix_now()).await?;
-    prune_history(&receiver.db, unix_now() + 60).await?;
+    insert_coordinator_run(&db, &node.id(), "inprogress", now_secs()).await?;
+    prune_history(&receiver.db, now_secs() + 60).await?;
     let (workflows, instance) = start_coordinator();
     reconcile_run(&db, &coordinator.config, &workflows, &instance).await;
     assert_eq!(
@@ -799,7 +799,7 @@ async fn status_query_requires_the_authenticated_coordinator(db: SqlitePool) -> 
     let payload = serde_json::to_vec(&InvitationStatusQuery {
         kind: WorkflowKind::Dars,
         workflow_instance: RUN.into(),
-        created_at: unix_now(),
+        created_at: now_secs(),
     })?;
     let pending = RwLock::new(Vec::new());
     for (sender, expected) in [
@@ -824,7 +824,7 @@ async fn a_status_query_for_another_kind_is_unknown(db: SqlitePool) -> Result {
     let query = |kind| InvitationStatusQuery {
         kind,
         workflow_instance: RUN.into(),
-        created_at: unix_now(),
+        created_at: now_secs(),
     };
     let pending = RwLock::new(Vec::new());
     let sender = coordinator.keys.public_key_hex();
@@ -848,7 +848,7 @@ async fn a_manual_resend_finds_a_lost_decline(db: SqlitePool) -> Result {
     let node = Node::new("receiver", 'b').await?;
     let receiver = Receiver::start(&node, &coordinator).await?;
     insert_peer(&db, &node.as_peer(receiver.port)).await?;
-    insert_coordinator_run(&db, &node.id(), "inprogress", unix_now()).await?;
+    insert_coordinator_run(&db, &node.id(), "inprogress", now_secs()).await?;
     assert_eq!(
         send_invite(&db, &coordinator, &node.id()).await?,
         Delivery::Delivered
@@ -893,7 +893,7 @@ async fn a_manual_resend_finds_a_cancelled_peer_run(db: SqlitePool) -> Result {
     }
     let receiver = Receiver::start(&node, &coordinator).await?;
     insert_peer(&db, &node.as_peer(receiver.port)).await?;
-    insert_coordinator_run(&db, &node.id(), "inprogress", unix_now()).await?;
+    insert_coordinator_run(&db, &node.id(), "inprogress", now_secs()).await?;
     recipients::record_attempt(&db, RUN, &node.id(), Ok(()), 1).await?;
 
     let (workflows, _instance) = start_coordinator();
@@ -921,7 +921,7 @@ async fn a_manual_resend_reports_a_failed_delivery(db: SqlitePool) -> Result {
     let closed_port = closed.local_addr()?.port();
     drop(closed);
     insert_peer(&db, &node.as_peer(closed_port)).await?;
-    insert_coordinator_run(&db, &node.id(), "inprogress", unix_now()).await?;
+    insert_coordinator_run(&db, &node.id(), "inprogress", now_secs()).await?;
     let (workflows, _instance) = start_coordinator();
 
     let response = resend_ok(&db, &coordinator, &workflows).await?;
@@ -945,7 +945,7 @@ async fn a_decline_waits_for_an_invitation_send(db: SqlitePool) -> Result {
     let coordinator = Node::new("coordinator", 'c').await?;
     let node = Node::new("receiver", 'b').await?;
     insert_peer(&db, &node.as_peer(1)).await?;
-    insert_coordinator_run(&db, &node.id(), "inprogress", unix_now()).await?;
+    insert_coordinator_run(&db, &node.id(), "inprogress", now_secs()).await?;
     recipients::record_attempt(&db, RUN, &node.id(), Ok(()), 1).await?;
     let (workflows, instance) = start_coordinator();
     let server = crate::noise::server::NoiseServer::new(
@@ -1144,7 +1144,7 @@ async fn a_dar_peer_run_blocks_its_invitation(db: SqlitePool) -> Result {
     let node = Node::new("receiver", 'b').await?;
     let receiver = Receiver::start(&node, &coordinator).await?;
     insert_peer(&db, &node.as_peer(receiver.port)).await?;
-    insert_coordinator_run(&db, &node.id(), "inprogress", unix_now()).await?;
+    insert_coordinator_run(&db, &node.id(), "inprogress", now_secs()).await?;
     insert_peer_run(&receiver.db, &coordinator, "inprogress").await?;
 
     assert_eq!(
@@ -1166,7 +1166,7 @@ async fn a_peer_run_of_another_kind_does_not_block_a_dar_invitation(db: SqlitePo
     let node = Node::new("receiver", 'b').await?;
     let receiver = Receiver::start(&node, &coordinator).await?;
     insert_peer(&db, &node.as_peer(receiver.port)).await?;
-    insert_coordinator_run(&db, &node.id(), "inprogress", unix_now()).await?;
+    insert_coordinator_run(&db, &node.id(), "inprogress", now_secs()).await?;
     insert_peer_run_of(&receiver.db, &coordinator, WorkflowKind::Onboarding, RUN).await?;
 
     assert_eq!(

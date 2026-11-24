@@ -22,7 +22,7 @@ use crate::{
             WorkflowProgress, WorkflowResponse, WorkflowRole, WorkflowStatusResponse,
         },
     },
-    utils::{self, Round},
+    utils::{self, Round, now_secs},
     workflow::{
         self, DarsStep,
         contracts::DarFile,
@@ -37,8 +37,7 @@ use super::{
         format_incompatible_peers, incompatible_versions, lacking_feature, probe_invitee_health,
     },
     runs::{
-        fresh_instance_name, instance_name_error, kind_status, now_secs,
-        register_and_persist_with_artifacts,
+        fresh_instance_name, instance_name_error, kind_status, register_and_persist_with_artifacts,
     },
 };
 
