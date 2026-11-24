@@ -1887,6 +1887,7 @@ dependencies = [
  "decman-common",
  "hex",
  "insta",
+ "prost",
  "prost-types",
  "serde",
  "sha2 0.11.1",
