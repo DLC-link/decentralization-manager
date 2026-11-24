@@ -2,11 +2,11 @@
 //!
 //! `with_every_handler!` names each handler that `start_server` mounts, in its
 //! order. `start_server` cannot run in a test, so one test reads every mount
-//! call in `startup.rs`. Each must be a `.service(handlers::…)` call for one of
-//! those handlers, in the same order, or one of the non-API mounts that
-//! `OTHER_MOUNTS` names. The test also checks that the source wraps the app in
-//! `AuthMiddleware` exactly once. The other tests mount the handlers on an app
-//! of their own and check that:
+//! call in `startup.rs` and `routes.rs`. Each must be a
+//! `.service(handlers::…)` call for one of those handlers, in the same order,
+//! or one of the non-API mounts that `OTHER_MOUNTS` names. The test also
+//! checks that the source wraps the app in `AuthMiddleware` exactly once. The
+//! other tests mount the handlers on an app of their own and check that:
 //! - each route keeps the method and path that `ROUTES` lists;
 //! - the router hands each route to a handler;
 //! - each route is an admin, a tenant or an open route, and only one;
@@ -882,7 +882,8 @@ const OTHER_MOUNTS: [&str; 3] = [
 /// `start_server` mounts the handlers that these tests mount, in the same
 /// order, and nothing else but `OTHER_MOUNTS`, each once. It wraps the app in
 /// the auth middleware once. `start_server` cannot run without a node, so the
-/// test reads `startup.rs`, without its comments and its test module.
+/// test reads `startup.rs` and `routes.rs`, without their comments and their
+/// test modules.
 #[test]
 fn start_server_mounts_the_handlers_these_tests_check() {
     const MOUNT_CALLS: [&str; 5] = [
@@ -892,11 +893,14 @@ fn start_server_mounts_the_handlers_these_tests_check() {
         ".default_service(",
         "web::scope(",
     ];
-    let source = include_str!("startup.rs");
-    let code: Vec<&str> = source
-        .split_once("\n#[cfg(test)]\nmod tests {")
-        .map_or(source, |(code, _)| code)
-        .lines()
+    let code: Vec<&str> = [include_str!("startup.rs"), include_str!("routes.rs")]
+        .into_iter()
+        .flat_map(|source| {
+            source
+                .split_once("\n#[cfg(test)]\nmod tests {")
+                .map_or(source, |(code, _)| code)
+                .lines()
+        })
         .map(str::trim)
         .filter(|line| !line.starts_with("//"))
         .collect();
@@ -907,7 +911,10 @@ fn start_server_mounts_the_handlers_these_tests_check() {
         if !MOUNT_CALLS.iter().any(|call| line.contains(call)) {
             continue;
         }
+        // The route list opens with `app.service(handlers::healthz)`.
         if let Some(name) = line
+            .strip_prefix("app")
+            .unwrap_or(line)
             .strip_prefix(".service(handlers::")
             .and_then(|rest| rest.strip_suffix(')'))
             .filter(|name| name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_'))
@@ -916,7 +923,7 @@ fn start_server_mounts_the_handlers_these_tests_check() {
         } else {
             assert!(
                 OTHER_MOUNTS.contains(&line),
-                "startup.rs mounts something these tests do not check: {line}"
+                "the server mounts something these tests do not check: {line}"
             );
             others.push(line);
         }
