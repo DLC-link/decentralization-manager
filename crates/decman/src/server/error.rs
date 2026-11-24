@@ -21,6 +21,9 @@ pub(crate) enum ApiError {
     /// 413: the request carries more than the node can pass on.
     #[error("{0}")]
     PayloadTooLarge(String),
+    /// 422: the node lacks the setup the request needs.
+    #[error("{0}")]
+    UnprocessableEntity(String),
     /// 500: the node failed.
     #[error("{0}")]
     Internal(String),
@@ -41,6 +44,9 @@ impl ApiError {
             Self::Conflict(error) => HttpResponse::Conflict().json(ErrorResponse { error }),
             Self::PayloadTooLarge(error) => {
                 HttpResponse::PayloadTooLarge().json(ErrorResponse { error })
+            }
+            Self::UnprocessableEntity(error) => {
+                HttpResponse::UnprocessableEntity().json(ErrorResponse { error })
             }
             Self::Internal(error) => {
                 HttpResponse::InternalServerError().json(ErrorResponse { error })
@@ -73,6 +79,10 @@ mod tests {
             (
                 ApiError::PayloadTooLarge("too big".into()),
                 StatusCode::PAYLOAD_TOO_LARGE,
+            ),
+            (
+                ApiError::UnprocessableEntity("no setup".into()),
+                StatusCode::UNPROCESSABLE_ENTITY,
             ),
             (
                 ApiError::Internal("broke".into()),
