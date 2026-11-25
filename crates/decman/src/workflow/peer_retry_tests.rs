@@ -77,6 +77,8 @@ struct Coordinator {
     reports: Mutex<Vec<DeclineInvitationPayload>>,
     dar_requests: Mutex<Vec<RequestDarPayload>>,
     command_chunks: AtomicUsize,
+    /// How long each `RequestDar` answer waits after the DAR is cached.
+    dar_hold: Duration,
     route: tokio::sync::Mutex<Option<Arc<NoiseServer<AddPartyStep>>>>,
     receipt_path: Option<std::path::PathBuf>,
 }
@@ -233,6 +235,143 @@ async fn upload_dar(request: hyper::Request<Body>, uploads: Uploads) -> Result<R
         .body(body)?)
 }
 
+/// Give `node` a Noise key unless it has one, and serve `state` as a
+/// coordinator that knows that key. Returns the peer entry that names the
+/// coordinator.
+async fn serve(node: &NodeConfig, state: Arc<Coordinator>) -> Result<(Peer, JoinHandle<Result>)> {
+    tokio::fs::create_dir_all(node.data_dir()).await?;
+    // A test that stands up the node's own peers saves the node's key first,
+    // so that those peers can derive its pre-shared key.
+    let keys = crate::noise::load_or_generate_keypair(node.key_file_path()).await?;
+
+    let coordinator_keys = NoiseKeypair::generate();
+    let psk = *coordinator_keys.derive_psk(&keys.public_key);
+    let listener = TcpListener::bind("127.0.0.1:0").await?;
+    let coordinator = Peer {
+        participant_id: CantonId::parse(COORDINATOR)?,
+        name: "Scripted coordinator".into(),
+        address: "127.0.0.1".into(),
+        port: listener.local_addr()?.port(),
+        public_key: coordinator_keys.public_key_hex(),
+        party: None,
+    };
+    let server = tokio::spawn(async move {
+        loop {
+            let (socket, _) = listener.accept().await?;
+            let served = state.clone();
+            hyper_noise::server::serve_http(
+                socket,
+                Responder::new(move |_: &[u8]| Some(psk)),
+                move |_: &[u8], request: hyper::Request<Body>| {
+                    let served = served.clone();
+                    async move {
+                        let bytes = hyper::body::to_bytes(request.into_body()).await?;
+                        let message = Message::from_bytes(&bytes)?;
+                        if message.msg_type == MessageType::Health {
+                            let reply = Message::new(MessageType::HealthResponse, serde_json::to_vec(&serde_json::json!({"participant_id":"test", "in_workflow":false, "workflow":null, "version":"1.17.1", "features":[crate::consts::ADD_PARTY_DISCONNECT_ACK]}))?);
+                            return Ok::<_, anyhow::Error>(Response::new(Body::from(reply.to_bytes())));
+                        }
+                        if message.msg_type == MessageType::AddPartyReceipt {
+                            let reply = if let Some(path) = served.receipt_path.as_ref() {
+                                let db = crate::db::connect(path).await?;
+                                let peer = format!("peer::1220{}", "a".repeat(64));
+                                let valid = crate::server::validate_add_party_receipt(&db, Some(&peer), &message).await.is_ok();
+                                db.close().await;
+                                Message::new_empty(if valid { MessageType::Ack } else { MessageType::Error })
+                            } else {
+                                Message::new_empty(MessageType::Error)
+                            };
+                            return Ok::<_, anyhow::Error>(Response::new(Body::from(reply.to_bytes())));
+                        }
+                        {
+                            let mut active_route = served.route.lock().await;
+                            if let Some(route) = active_route.as_ref() {
+                                if message.msg_type == MessageType::GetNextCommand {
+                                    tokio::time::sleep(Duration::from_secs(3)).await;
+                                }
+                                let terminal = message.msg_type == MessageType::StatusUpdate
+                                    && message.payload == add_party::COMPLETION_STATUS;
+                                let reply = route
+                                    .handle_command(
+                                        CantonId::parse(&format!("peer::1220{}", "a".repeat(64)))?,
+                                        message,
+                                    )
+                                    .await?;
+                                let reply = if terminal && served.receipt_path.is_some() {
+                                    assert_eq!(reply.msg_type, MessageType::Ack);
+                                    active_route.take();
+                                    Message::new_empty(MessageType::Error)
+                                } else {
+                                    reply
+                                };
+                                return Ok::<_, anyhow::Error>(Response::new(Body::from(
+                                    reply.to_bytes(),
+                                )));
+                            }
+                        }
+                        if served.receipt_path.is_some()
+                            && message.msg_type == MessageType::GetNextCommand
+                        {
+                            return Ok::<_, anyhow::Error>(
+                                Response::builder().status(503).body(Body::empty())?,
+                            );
+                        }
+                        let dar_request = message.msg_type == MessageType::RequestDar;
+                        let reply = served.answer(message)?;
+                        if dar_request {
+                            tokio::time::sleep(served.dar_hold).await;
+                        }
+                        Ok::<_, anyhow::Error>(Response::new(Body::from(reply.to_bytes())))
+                    }
+                },
+                Some(Duration::from_secs(5)),
+            )
+            .await?;
+        }
+        #[allow(unreachable_code)]
+        Ok::<(), anyhow::Error>(())
+    });
+    Ok((coordinator, server))
+}
+
+/// A peer node and a scripted coordinator that serves DARs, for tests that
+/// fetch DARs without the peer loop.
+pub(super) struct DarServer {
+    pub(super) node: NodeConfig,
+    pub(super) coordinator: Peer,
+    server: JoinHandle<Result>,
+    _root: tempfile::TempDir,
+}
+
+impl DarServer {
+    /// Serve `dars` by index. Each `RequestDar` answer waits `hold` after
+    /// the coordinator cached the DAR, so a second request can replace the
+    /// cache before the first reads its chunks.
+    pub(super) async fn start(dars: Vec<(String, Vec<u8>)>, hold: Duration) -> Result<Self> {
+        let root = tempfile::tempdir()?;
+        let mut node = NodeConfig::default().with_root_dir(root.path());
+        node.node.participant_id = Some(CantonId::parse(&format!("peer::1220{}", "a".repeat(64)))?);
+        let state = Arc::new(Coordinator {
+            dars,
+            dar_hold: hold,
+            ..Coordinator::default()
+        });
+        let (coordinator, server) = serve(&node, state).await?;
+        Ok(Self {
+            node,
+            coordinator,
+            server,
+            _root: root,
+        })
+    }
+}
+
+impl Drop for DarServer {
+    fn drop(&mut self) {
+        self.server.abort();
+    }
+}
+
 /// Drive the real peer loop through `commands` from a scripted coordinator.
 async fn run_commands(kind: WorkflowKind, commands: Vec<Message>) -> Result<PeerRun> {
     run_script(
@@ -327,22 +466,15 @@ async fn run_script_on(node: NodeConfig, row: PeerRow, script: Script) -> Result
     let kind = row.kind;
     let db = crate::db::connect(&node.db_path()).await?;
     crate::db::MIGRATOR.run(&db).await?;
-    tokio::fs::create_dir_all(node.data_dir()).await?;
-    // A test that stands up the node's own peers saves the node's key first,
-    // so that those peers can derive its pre-shared key.
-    let keys = crate::noise::load_or_generate_keypair(node.key_file_path()).await?;
-
-    let coordinator_keys = NoiseKeypair::generate();
-    let psk = *coordinator_keys.derive_psk(&keys.public_key);
-    let listener = TcpListener::bind("127.0.0.1:0").await?;
-    let coordinator = Peer {
-        participant_id: CantonId::parse(COORDINATOR)?,
-        name: "Scripted coordinator".into(),
-        address: "127.0.0.1".into(),
-        port: listener.local_addr()?.port(),
-        public_key: coordinator_keys.public_key_hex(),
-        party: None,
-    };
+    let state = Arc::new(Coordinator {
+        commands: Mutex::new(script.commands.into()),
+        command_payload: script.command_payload,
+        dars: script.dars,
+        route: tokio::sync::Mutex::new(script.route),
+        receipt_path: script.receipt_path,
+        ..Coordinator::default()
+    });
+    let (coordinator, server) = serve(&node, state.clone()).await?;
     let instance = uuid::Uuid::new_v4().to_string();
     sqlx::query(
         "INSERT INTO workflow_runs
@@ -359,87 +491,6 @@ async fn run_script_on(node: NodeConfig, row: PeerRow, script: Script) -> Result
     .execute(&db)
     .await?;
 
-    let state = Arc::new(Coordinator {
-        commands: Mutex::new(script.commands.into()),
-        command_payload: script.command_payload,
-        dars: script.dars,
-        route: tokio::sync::Mutex::new(script.route),
-        receipt_path: script.receipt_path,
-        ..Coordinator::default()
-    });
-    let served = state.clone();
-    let server = tokio::spawn(async move {
-        loop {
-            let (socket, _) = listener.accept().await?;
-            let served = served.clone();
-            hyper_noise::server::serve_http(
-                socket,
-                Responder::new(move |_: &[u8]| Some(psk)),
-                move |_: &[u8], request: hyper::Request<Body>| {
-                    let served = served.clone();
-                    async move {
-                        let bytes = hyper::body::to_bytes(request.into_body()).await?;
-                        let message = Message::from_bytes(&bytes)?;
-                        if message.msg_type == MessageType::Health {
-                            let reply = Message::new(MessageType::HealthResponse, serde_json::to_vec(&serde_json::json!({"participant_id":"test", "in_workflow":false, "workflow":null, "version":"1.17.1", "features":[crate::consts::ADD_PARTY_DISCONNECT_ACK]}))?);
-                            return Ok::<_, anyhow::Error>(Response::new(Body::from(reply.to_bytes())));
-                        }
-                        if message.msg_type == MessageType::AddPartyReceipt {
-                            let reply = if let Some(path) = served.receipt_path.as_ref() {
-                                let db = crate::db::connect(path).await?;
-                                let peer = format!("peer::1220{}", "a".repeat(64));
-                                let valid = crate::server::validate_add_party_receipt(&db, Some(&peer), &message).await.is_ok();
-                                db.close().await;
-                                Message::new_empty(if valid { MessageType::Ack } else { MessageType::Error })
-                            } else {
-                                Message::new_empty(MessageType::Error)
-                            };
-                            return Ok::<_, anyhow::Error>(Response::new(Body::from(reply.to_bytes())));
-                        }
-                        {
-                            let mut active_route = served.route.lock().await;
-                            if let Some(route) = active_route.as_ref() {
-                                if message.msg_type == MessageType::GetNextCommand {
-                                    tokio::time::sleep(Duration::from_secs(3)).await;
-                                }
-                                let terminal = message.msg_type == MessageType::StatusUpdate
-                                    && message.payload == add_party::COMPLETION_STATUS;
-                                let reply = route
-                                    .handle_command(
-                                        CantonId::parse(&format!("peer::1220{}", "a".repeat(64)))?,
-                                        message,
-                                    )
-                                    .await?;
-                                let reply = if terminal && served.receipt_path.is_some() {
-                                    assert_eq!(reply.msg_type, MessageType::Ack);
-                                    active_route.take();
-                                    Message::new_empty(MessageType::Error)
-                                } else {
-                                    reply
-                                };
-                                return Ok::<_, anyhow::Error>(Response::new(Body::from(
-                                    reply.to_bytes(),
-                                )));
-                            }
-                        }
-                        if served.receipt_path.is_some()
-                            && message.msg_type == MessageType::GetNextCommand
-                        {
-                            return Ok::<_, anyhow::Error>(
-                                Response::builder().status(503).body(Body::empty())?,
-                            );
-                        }
-                        let reply = served.answer(message)?;
-                        Ok::<_, anyhow::Error>(Response::new(Body::from(reply.to_bytes())))
-                    }
-                },
-                Some(Duration::from_secs(5)),
-            )
-            .await?;
-        }
-        #[allow(unreachable_code)]
-        Ok::<(), anyhow::Error>(())
-    });
     let outcome = tokio::time::timeout(
         Duration::from_secs(30),
         start_peer(
