@@ -32,6 +32,7 @@ updates:
   - package-ecosystem: npm
     directories:
       - /crates/decman/frontend
+      - /crates/decman-dapp/frontend
       - /e2e
     multi-ecosystem-group: weekly
     patterns: ["*"]
