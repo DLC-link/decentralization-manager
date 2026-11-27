@@ -45,8 +45,8 @@
 mod relay;
 
 pub use relay::{
-    import_onboarding_ready, import_window_owner, publish_add_hosts, release_import_window_owner,
-    stage_add_hosts,
+    import_onboarding_ready, import_window_owner, pending_proposals, publish_add_hosts,
+    release_import_window_owner, stage_add_hosts,
 };
 
 use anyhow::Context;

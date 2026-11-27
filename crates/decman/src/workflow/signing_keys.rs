@@ -171,6 +171,43 @@ pub async fn own_namespace_key(
     Ok(None)
 }
 
+/// The namespaces in `owners` that this node can sign for: its own
+/// participant namespace, and any namespace whose root key is in its vault.
+///
+/// Every vault key counts, whatever usage it declares. A key whose
+/// fingerprint is a namespace is that namespace's root key.
+///
+/// # Errors
+///
+/// Errors when the vault cannot be listed.
+pub async fn namespaces_held(config: &NodeConfig, owners: &[String]) -> Result<Vec<String>> {
+    let own_namespace = config.participant_id().namespace.to_hex();
+    let mut vault_client = VaultServiceClient::new(config.admin_channel().await?);
+    let response = vault_client
+        .list_my_keys(tonic::Request::new(ListMyKeysRequest {
+            filters: None,
+            base_request: None,
+        }))
+        .await?
+        .into_inner();
+
+    let mut vault = BTreeSet::new();
+    for meta in response.private_keys_metadata {
+        if let Some(private_key_metadata::PublicKeyWithName::V30(named)) = meta.public_key_with_name
+            && let Some(pk) = named.public_key
+            && let Some(public_key::Key::SigningPublicKey(signing_key)) = pk.key
+        {
+            vault.insert(utils::compute_fingerprint(&signing_key).to_string());
+        }
+    }
+
+    Ok(owners
+        .iter()
+        .filter(|owner| **owner == own_namespace || vault.contains(owner.as_str()))
+        .cloned()
+        .collect())
+}
+
 /// This node's own Daml signing-key fingerprint for a party: from its
 /// long-lived identity row, then the one vault key named for the party, then —
 /// for any `candidates` the caller already holds — the one whose private half
@@ -1461,6 +1498,59 @@ mod own_key_from_the_vault {
         let found = own_signing_key_fingerprint(&node.config, &db, &party()?, &[]).await?;
 
         assert_eq!(found, Some(own.fingerprint()));
+        Ok(())
+    }
+}
+
+/// `namespaces_held` against a fake participant vault.
+#[cfg(test)]
+mod namespaces_held_from_the_vault {
+    use super::*;
+    use crate::signing::{
+        custody::SoftwareKeys,
+        fake_admin_api::{FakeAdminApi, VaultKey},
+    };
+
+    fn stranger() -> String {
+        format!("1220{}", "ee".repeat(32))
+    }
+
+    /// A root key in the vault would let this node sign as that owner, whatever
+    /// the key is named or used for.
+    #[tokio::test]
+    async fn a_vault_key_holds_its_namespace() -> Result {
+        let owner = VaultKey::software("anything", 9);
+        let fake = FakeAdminApi::start(vec![owner.clone()]).await?;
+        let node = fake.node(SoftwareKeys::Allowed, false).await?;
+        let owners = vec![stranger(), owner.fingerprint().to_string()];
+
+        let held = namespaces_held(&node.config, &owners).await?;
+
+        assert_eq!(held, vec![owner.fingerprint().to_string()]);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn the_participant_namespace_is_held() -> Result {
+        let fake = FakeAdminApi::start(Vec::new()).await?;
+        let node = fake.node(SoftwareKeys::Allowed, false).await?;
+        let own = node.config.participant_id().namespace.to_hex();
+        let owners = vec![own.clone(), stranger()];
+
+        let held = namespaces_held(&node.config, &owners).await?;
+
+        assert_eq!(held, vec![own]);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn owners_without_a_key_here_are_not_held() -> Result {
+        let fake = FakeAdminApi::start(vec![VaultKey::software("unrelated", 3)]).await?;
+        let node = fake.node(SoftwareKeys::Allowed, false).await?;
+
+        let held = namespaces_held(&node.config, &[stranger()]).await?;
+
+        assert!(held.is_empty(), "{held:?}");
         Ok(())
     }
 }

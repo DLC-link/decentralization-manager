@@ -23,7 +23,7 @@ use canton_proto_rs::com::digitalasset::canton::{
         AddTransactionsRequest, AuthorizeRequest, AuthorizeResponse, BaseQuery, BaseResult,
         ForceFlag, ListAllRequest, ListDecentralizedNamespaceDefinitionRequest,
         ListPartyToKeyMappingRequest, ListPartyToParticipantRequest, SignTransactionsRequest,
-        SignTransactionsResponse, StoreId, Synchronizer, base_query,
+        SignTransactionsResponse, StoreId, Synchronizer, authorize_request, base_query,
         list_party_to_key_mapping_response::result::Item as PartyToKeyItem,
         list_party_to_participant_response::{self, result::Item as P2pItem},
         store_id, synchronizer,
@@ -329,6 +329,97 @@ pub async fn fetch_p2p_history(
         .into_iter()
         .map(|(_, valid_from, mapping)| (valid_from, mapping))
         .collect())
+}
+
+/// A pending `PartyToParticipant` proposal, as `ListPartyToParticipant`
+/// reports it. The listing carries no transaction bytes.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ListedProposal {
+    pub mapping: PartyToParticipant,
+    pub serial: u32,
+    /// Canton's hash of the proposed transaction.
+    pub transaction_hash: Vec<u8>,
+    /// The fingerprints of the keys whose signatures the proposal carries.
+    pub signed_by: Vec<String>,
+}
+
+/// Every `PartyToParticipant` proposal pending in the synchronizer store that
+/// names `participant` as a host.
+///
+/// Canton applies the participant filter in memory after it reads the store,
+/// so the cost grows with the number of pending proposals.
+///
+/// # Errors
+/// Returns an error if the topology read fails, or a row holds a serial out
+/// of range or a `v31` mapping that has no `v30` form.
+pub async fn list_hosting_proposals(
+    config: &NodeConfig,
+    synchronizer_id: &str,
+    participant: &str,
+) -> Result<Vec<ListedProposal>> {
+    let mut client = TopologyManagerReadServiceClient::new(config.admin_channel().await?)
+        .max_decoding_message_size(utils::MAX_GRPC_MESSAGE_SIZE);
+    let mut query = head_state_query(synchronizer_id);
+    query.proposals = true;
+    let response = client
+        .list_party_to_participant(tonic::Request::new(ListPartyToParticipantRequest {
+            base_query: Some(query),
+            filter_party: String::new(),
+            filter_participant: participant.to_string(),
+        }))
+        .await?
+        .into_inner();
+
+    let mut proposals = Vec::new();
+    for (context, mapping) in p2p_rows(response.results)? {
+        // Without its hash a proposal cannot be read back or authorized.
+        let Some(context) = context.filter(|c| !c.transaction_hash.is_empty()) else {
+            continue;
+        };
+        if context.operation != enums::TopologyChangeOp::AddReplace as i32 {
+            continue;
+        }
+        proposals.push(ListedProposal {
+            mapping,
+            serial: u32::try_from(context.serial)?,
+            transaction_hash: context.transaction_hash,
+            signed_by: context.signed_by_fingerprints,
+        });
+    }
+    Ok(proposals)
+}
+
+/// Add this participant's signature to the proposal pending in the
+/// synchronizer store under `transaction_hash`.
+///
+/// Canton signs the transaction it holds, with whichever of this node's keys
+/// can authorize it, and distributes the signature. The proposal stays
+/// pending until every required signature is present.
+///
+/// # Errors
+/// Returns an error if Canton holds no such proposal or refuses to sign it.
+pub async fn authorize_by_hash(
+    config: &NodeConfig,
+    synchronizer_id: &str,
+    transaction_hash: &[u8],
+    label: &str,
+) -> Result<Option<SignedTopologyTransaction>> {
+    let response = authorize_with_topology_retry(
+        config,
+        AuthorizeRequest {
+            r#type: Some(authorize_request::Type::TransactionHash(hex::encode(
+                transaction_hash,
+            ))),
+            must_fully_authorize: false,
+            force_changes: vec![],
+            signed_by: vec![],
+            store: Some(synchronizer_store_id(synchronizer_id)),
+            wait_to_become_effective: None,
+        },
+        label,
+    )
+    .await?;
+    Ok(response.transaction)
 }
 
 /// An [`AddTransactionsRequest`] submitting a single signed transaction to the
@@ -795,6 +886,38 @@ pub async fn fetch_signed_party_to_participant(
     synchronizer_id: &str,
     party_id: &CantonId,
 ) -> Result<SignedTopologyTransaction> {
+    signed_party_to_participant_head(config, synchronizer_id, party_id)
+        .await?
+        .map(|(signed, _)| signed)
+        .ok_or_else(|| {
+            anyhow::anyhow!(
+                "No PartyToParticipant transaction for {party_id} in the synchronizer head state"
+            )
+        })
+}
+
+/// The `PartyToParticipant` transaction in force for `party_id`, or `None`
+/// when the synchronizer holds none.
+///
+/// # Errors
+/// Returns an error if the topology read fails.
+pub async fn party_to_participant_head(
+    config: &NodeConfig,
+    synchronizer_id: &str,
+    party_id: &CantonId,
+) -> Result<Option<TopologyTransaction>> {
+    Ok(
+        signed_party_to_participant_head(config, synchronizer_id, party_id)
+            .await?
+            .map(|(_, transaction)| transaction),
+    )
+}
+
+async fn signed_party_to_participant_head(
+    config: &NodeConfig,
+    synchronizer_id: &str,
+    party_id: &CantonId,
+) -> Result<Option<(SignedTopologyTransaction, TopologyTransaction)>> {
     let party = party_id.to_string();
     signed_head_for(
         config,
@@ -807,13 +930,7 @@ pub async fn fetch_signed_party_to_participant(
             )
         },
     )
-    .await?
-    .map(|(signed, _)| signed)
-    .ok_or_else(|| {
-        anyhow::anyhow!(
-            "No PartyToParticipant transaction for {party} in the synchronizer head state"
-        )
-    })
+    .await
 }
 
 /// The first add-or-replace transaction in the synchronizer head state under
@@ -1050,6 +1167,39 @@ pub async fn fetch_namespace_definition_at_head_in(
     store: StoreId,
     namespace_hex: &str,
 ) -> Result<(u32, DecentralizedNamespaceDefinition)> {
+    find_namespace_definition_at_head_in(config, store, namespace_hex)
+        .await?
+        .ok_or_else(|| {
+            anyhow::anyhow!(
+                "Namespace {namespace_hex} has no add-or-replace definition in the head state"
+            )
+        })
+}
+
+/// [`fetch_namespace_definition_at_head`], or `None` when the namespace has no
+/// add-or-replace definition in force.
+///
+/// # Errors
+///
+/// Errors if the topology read fails or the serial is out of range.
+pub async fn find_namespace_definition_at_head(
+    config: &NodeConfig,
+    synchronizer_id: &str,
+    namespace_hex: &str,
+) -> Result<Option<(u32, DecentralizedNamespaceDefinition)>> {
+    find_namespace_definition_at_head_in(
+        config,
+        synchronizer_store_id(synchronizer_id),
+        namespace_hex,
+    )
+    .await
+}
+
+async fn find_namespace_definition_at_head_in(
+    config: &NodeConfig,
+    store: StoreId,
+    namespace_hex: &str,
+) -> Result<Option<(u32, DecentralizedNamespaceDefinition)>> {
     let mut topology_read_client =
         TopologyManagerReadServiceClient::new(config.admin_channel().await?);
 
@@ -1063,7 +1213,7 @@ pub async fn fetch_namespace_definition_at_head_in(
         .await?
         .into_inner();
 
-    let (serial, definition) = response
+    response
         .results
         .into_iter()
         .find_map(|r| {
@@ -1075,12 +1225,8 @@ pub async fn fetch_namespace_definition_at_head_in(
             (definition.decentralized_namespace == namespace_hex)
                 .then_some((context.serial, definition))
         })
-        .ok_or_else(|| {
-            anyhow::anyhow!(
-                "Namespace {namespace_hex} has no add-or-replace definition in the head state"
-            )
-        })?;
-    Ok((u32::try_from(serial)?, definition))
+        .map(|(serial, definition)| Ok((u32::try_from(serial)?, definition)))
+        .transpose()
 }
 
 /// Fetch the current `DecentralizedNamespaceDefinition` from the synchronizer
@@ -2021,6 +2167,240 @@ mod tests {
         .await?;
 
         assert_eq!(fake.authorized().len(), 2);
+        Ok(())
+    }
+}
+
+/// The hosting-proposal reads and the hash authorize, against a fake
+/// participant.
+#[cfg(test)]
+mod hosting_proposal_calls {
+    use canton_proto_rs::com::digitalasset::canton::{
+        crypto::v30::Signature,
+        protocol::v30::{
+            MultiTransactionSignatures, TopologyMapping, enums::ParticipantPermission,
+            party_to_participant::HostingParticipant,
+        },
+        version::v1::{UntypedVersionedMessage, untyped_versioned_message},
+    };
+    use prost::Message as _;
+
+    use super::*;
+    use crate::{
+        signing::{
+            custody::SoftwareKeys,
+            fake_admin_api::{FakeAdminApi, TestNode},
+            key_store::topology_transaction_hash,
+        },
+        workflow::external_party::add_hosts::pending_proposals,
+    };
+
+    const SYNCHRONIZER: &str =
+        "global-domain::1220cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc::34-0";
+
+    fn namespace() -> String {
+        format!("1220{}", "dd".repeat(32))
+    }
+
+    fn party() -> String {
+        format!("dapp-party::{}", namespace())
+    }
+
+    fn host(uid: &str) -> HostingParticipant {
+        HostingParticipant {
+            participant_uid: uid.to_string(),
+            permission: ParticipantPermission::Confirmation as i32,
+            onboarding: None,
+        }
+    }
+
+    fn mapping(hosts: &[&str]) -> PartyToParticipant {
+        PartyToParticipant {
+            party: party(),
+            threshold: 1,
+            participants: hosts.iter().map(|uid| host(uid)).collect(),
+            party_signing_keys: None,
+        }
+    }
+
+    fn proposal(mapping: PartyToParticipant, signed_by: &[&str]) -> SignedTopologyTransaction {
+        let transaction = TopologyTransaction {
+            operation: enums::TopologyChangeOp::AddReplace as i32,
+            serial: 1,
+            mapping: Some(TopologyMapping {
+                mapping: Some(topology_mapping::Mapping::PartyToParticipant(mapping)),
+            }),
+        };
+        SignedTopologyTransaction {
+            transaction: UntypedVersionedMessage {
+                wrapper: Some(untyped_versioned_message::Wrapper::Data(
+                    transaction.encode_to_vec(),
+                )),
+                version: 30,
+            }
+            .encode_to_vec(),
+            signatures: signed_by
+                .iter()
+                .map(|fingerprint| Signature {
+                    signed_by: fingerprint.to_string(),
+                    ..Default::default()
+                })
+                .collect(),
+            proposal: true,
+            multi_transaction_signatures: vec![],
+        }
+    }
+
+    async fn node(fake: &FakeAdminApi) -> anyhow::Result<TestNode> {
+        fake.node(SoftwareKeys::Allowed, false).await
+    }
+
+    #[tokio::test]
+    async fn lists_only_the_proposals_that_name_this_participant() -> Result {
+        let fake = FakeAdminApi::start(Vec::new()).await?;
+        let node = node(&fake).await?;
+        let here = FakeAdminApi::participant_id();
+        let naming = proposal(mapping(&[here, "other::1220ee"]), &["1220e1", "1220e2"]);
+        fake.propose(naming.clone());
+        fake.propose(proposal(mapping(&["other::1220ee"]), &["1220e1"]));
+
+        let listed = list_hosting_proposals(&node.config, SYNCHRONIZER, here).await?;
+
+        assert_eq!(
+            listed,
+            vec![ListedProposal {
+                mapping: mapping(&[here, "other::1220ee"]),
+                serial: 1,
+                transaction_hash: topology_transaction_hash(&naming.transaction),
+                signed_by: vec!["1220e1".to_string(), "1220e2".to_string()],
+            }]
+        );
+        Ok(())
+    }
+
+    /// The hash form signs what the store holds. Nothing else is sent, so the
+    /// node cannot sign bytes that differ from the proposal it checked.
+    #[tokio::test]
+    async fn authorizes_a_pending_proposal_by_its_hash() -> Result {
+        let fake = FakeAdminApi::start(Vec::new()).await?;
+        let node = node(&fake).await?;
+        let pending = proposal(mapping(&[FakeAdminApi::participant_id()]), &["1220e1"]);
+        let hash = topology_transaction_hash(&pending.transaction);
+        fake.propose(pending.clone());
+
+        let signed = authorize_by_hash(&node.config, SYNCHRONIZER, &hash, "test").await?;
+
+        let Some(signed) = signed else {
+            panic!("Canton answers with the signed proposal");
+        };
+        assert_eq!(signed.transaction, pending.transaction);
+        let requests = fake.authorized();
+        assert_eq!(requests.len(), 1);
+        assert_eq!(
+            requests[0].r#type,
+            Some(authorize_request::Type::TransactionHash(hex::encode(&hash)))
+        );
+        assert!(!requests[0].must_fully_authorize);
+        assert!(requests[0].signed_by.is_empty());
+        assert_eq!(requests[0].store, Some(synchronizer_store_id(SYNCHRONIZER)));
+        assert_eq!(fake.proposals()[0].signatures.len(), 2);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn an_unknown_hash_is_an_error() -> Result {
+        let fake = FakeAdminApi::start(Vec::new()).await?;
+        let node = node(&fake).await?;
+
+        let result = authorize_by_hash(&node.config, SYNCHRONIZER, &[0x12, 0x20], "test").await;
+
+        assert!(result.is_err(), "{result:?}");
+        Ok(())
+    }
+
+    /// Owners may sign a whole onboarding bundle with one signature. Such a
+    /// proposal carries no single-transaction signature, and must still be
+    /// read.
+    #[tokio::test]
+    async fn pending_proposals_keep_multi_hash_signatures() -> Result {
+        let fake = FakeAdminApi::start(Vec::new()).await?;
+        let node = node(&fake).await?;
+        let mut bundled = proposal(mapping(&[FakeAdminApi::participant_id()]), &[]);
+        bundled
+            .multi_transaction_signatures
+            .push(MultiTransactionSignatures {
+                transaction_hashes: vec![topology_transaction_hash(&bundled.transaction)],
+                signatures: vec![Signature {
+                    signed_by: "1220e1".to_string(),
+                    ..Default::default()
+                }],
+            });
+        fake.propose(bundled.clone());
+
+        let pending = pending_proposals(&node.config, &namespace()).await?;
+
+        assert_eq!(pending, vec![bundled]);
+        assert!(pending_proposals(&node.config, "1220ff").await?.is_empty());
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn the_head_readers_answer_none_until_a_mapping_is_in_force() -> Result {
+        let fake = FakeAdminApi::start(Vec::new()).await?;
+        let node = node(&fake).await?;
+        let party_id = CantonId::parse(&party())?;
+
+        assert_eq!(
+            party_to_participant_head(&node.config, SYNCHRONIZER, &party_id).await?,
+            None
+        );
+        assert_eq!(
+            find_namespace_definition_at_head(&node.config, SYNCHRONIZER, &namespace()).await?,
+            None
+        );
+
+        let definition = DecentralizedNamespaceDefinition {
+            decentralized_namespace: namespace(),
+            threshold: 1,
+            owners: vec!["1220e1".to_string()],
+        };
+        fake.publish_namespace(2, definition.clone());
+        fake.publish_p2p(1, mapping(&[FakeAdminApi::participant_id()]));
+
+        let head = party_to_participant_head(&node.config, SYNCHRONIZER, &party_id).await?;
+        assert_eq!(head.map(|transaction| transaction.serial), Some(1));
+        assert_eq!(
+            find_namespace_definition_at_head(&node.config, SYNCHRONIZER, &namespace()).await?,
+            Some((2, definition))
+        );
+        Ok(())
+    }
+
+    /// As the last authorizer, this participant's signature puts the mapping
+    /// in force.
+    #[tokio::test]
+    async fn the_last_signature_puts_the_mapping_in_force() -> Result {
+        let fake = FakeAdminApi::start(Vec::new()).await?;
+        fake.sign_last();
+        let node = node(&fake).await?;
+        let pending = proposal(mapping(&[FakeAdminApi::participant_id()]), &["1220e1"]);
+        fake.propose(pending.clone());
+
+        authorize_by_hash(
+            &node.config,
+            SYNCHRONIZER,
+            &topology_transaction_hash(&pending.transaction),
+            "test",
+        )
+        .await?;
+
+        assert!(fake.proposals().is_empty());
+        let party_id = CantonId::parse(&party())?;
+        assert!(
+            party_to_participant_head(&node.config, SYNCHRONIZER, &party_id)
+                .await?
+                .is_some()
+        );
         Ok(())
     }
 }
