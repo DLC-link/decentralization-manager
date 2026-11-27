@@ -214,6 +214,11 @@ The database file path can be overridden with the `--db` CLI flag.
 | `DECPM_CANTON_ADMIN_TLS_CLIENT_CERT` | PEM client certificate, for an Admin API that requires mTLS | _(none)_ |
 | `DECPM_CANTON_ADMIN_TLS_CLIENT_KEY` | PEM client key matching `DECPM_CANTON_ADMIN_TLS_CLIENT_CERT` | _(none)_ |
 | `DECPM_CANTON_ADMIN_TLS_DOMAIN` | Name to validate the Admin API certificate against, when it differs from the host being dialed | _(the configured host)_ |
+| `DECPM_CANTON_ADMIN_AUTH_URL` | OIDC discovery URL of the IdP that issues Admin API tokens, `<authority>/.well-known/openid-configuration` (see [Admin API authentication](#admin-api-authentication)) | _(none: no token)_ |
+| `DECPM_CANTON_ADMIN_AUTH_CLIENT_ID` | OAuth2 client that DecMan logs in as for the Admin API | _(none)_ |
+| `DECPM_CANTON_ADMIN_AUTH_CLIENT_SECRET` | Secret of that client | _(none)_ |
+| `DECPM_CANTON_ADMIN_AUTH_AUDIENCE` | Token audience. Must match the participant's `adminApi.auth.targetAudience` | _(none)_ |
+| `DECPM_CANTON_ADMIN_AUTH_SCOPE` | Space-separated scopes, for an IdP that needs them | _(none)_ |
 | `DECPM_CANTON_LEDGER_TLS` | Speak TLS to the Canton Ledger API | `false` |
 | `DECPM_CANTON_LEDGER_TLS_CA_CERT` | Ledger API equivalent of `DECPM_CANTON_ADMIN_TLS_CA_CERT` | _(platform trust store)_ |
 | `DECPM_CANTON_LEDGER_TLS_CLIENT_CERT` | Ledger API equivalent of `DECPM_CANTON_ADMIN_TLS_CLIENT_CERT` | _(none)_ |
@@ -282,6 +287,55 @@ gets its connection closed on the first bytes. The connect error names the
 variable to change in either direction, so `transport error` /
 `BrokenPipe` on every Canton call is worth reading in full before digging
 further.
+
+### Admin API authentication
+
+From Splice 0.10.3, a participant can require a JWT on its Admin API.
+Splice 0.11.0 turns this check on by default. DecMan uses the Admin API for
+topology, party hosting, DAR uploads and keys. Once the check is on, every
+Admin API call without a token fails with `UNAUTHENTICATED`.
+
+DecMan gets its token with the OAuth2 client-credentials grant. It sends the
+token on every Admin API call and gets a new one before the old one expires.
+It takes the same four values as the Splice validator app's
+`splice-app-validator-participant-admin-api-auth` secret:
+
+```bash
+DECPM_CANTON_ADMIN_AUTH_URL=https://<idp>/.well-known/openid-configuration
+DECPM_CANTON_ADMIN_AUTH_CLIENT_ID=<client id>
+DECPM_CANTON_ADMIN_AUTH_CLIENT_SECRET=<client secret>
+DECPM_CANTON_ADMIN_AUTH_AUDIENCE=<the participant's adminApi.auth.targetAudience>
+```
+
+Set all four or none. DecMan refuses to start when only some are set.
+
+The participant checks three things on each call. The IdP behind
+`adminApi.auth.jwksUrl` must have signed the token. The token's `aud` must
+include `adminApi.auth.targetAudience`. The token's `sub` must be
+`adminApi.auth.user` or one of `adminApi.auth.additionalUsers`.
+
+To set DecMan up:
+
+1. Create an OAuth2 client for DecMan in the IdP behind `adminApi.auth.jwksUrl`.
+   - **Auth0**: create a Machine to Machine application. Give it access to
+     the API whose identifier is the participant's `targetAudience`.
+   - **Keycloak**: create a confidential client and turn on its service
+     account. Add an Audience mapper that puts the participant's
+     `targetAudience` in the access token.
+2. Add the client's user to `adminApi.auth.additionalUsers` in the
+   `splice-participant` Helm values. The user is the token's `sub` claim.
+   For Auth0 it is `<client id>@clients`. For Keycloak it is the ID of the
+   client's service-account user.
+3. Set the four variables on DecMan and restart it. DecMan logs the `sub`
+   and `aud` of its first token. Check them against step 2.
+4. Turn the check on in the participant, if it is not on already.
+
+Do steps 1 to 3 before step 4. A DecMan without a token cannot use the
+Admin API once the check is on.
+
+Splice's own validator app needs a client too. The
+[Splice validator docs](https://docs.canton.network/global-synchronizer/deployment/validator-kubernetes#configuring-authentication)
+cover that client and the participant's Helm values.
 
 ### Insecure mode (local development without an IdP)
 
