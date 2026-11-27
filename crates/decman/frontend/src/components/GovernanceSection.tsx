@@ -2635,7 +2635,7 @@ export const GovernanceSection = ({
                   }
                   MenuProps={{ disableScrollLock: true }}
                 >
-                  {getActionTypeOptions(network).filter((opt) => {
+                  {getActionTypeOptions().filter((opt) => {
                     // For governance-core, only show self-management actions
                     const selfActions = ["governance_add_member", "governance_remove_member", "governance_set_threshold", "governance_set_timeout", "governance_set_disclosure_observers"];
                     return selfActions.includes(opt.value);

@@ -92,18 +92,15 @@ const menuEntries = async () => {
 
 // GovernanceSection is large, so give each render room on a loaded CI runner.
 describe("governance dialog menus", { timeout: 20_000 }, () => {
-  it.each<Network | undefined>(["devnet", "testnet", "mainnet", undefined])(
-    "offers only the five self actions on network %s",
-    async (network) => {
-      renderDialog({ network });
+  it("offers only the five self actions", async () => {
+    renderDialog({ network: "devnet" });
 
-      expect(screen.getByRole("heading", { name: "Governance Actions" })).toBeTruthy();
-      // The form opens on a self action, never on a utility action.
-      expect((await typeSelect()).textContent).toBe("Add Governance Member");
-      // No utility, credential or DevNet action form can be chosen.
-      expect(await menuEntries()).toEqual(SELF_ACTIONS);
-    },
-  );
+    expect(screen.getByRole("heading", { name: "Governance Actions" })).toBeTruthy();
+    // The form opens on a self action, never on a utility action.
+    expect((await typeSelect()).textContent).toBe("Add Governance Member");
+    // No utility, credential or DevNet action form can be chosen.
+    expect(await menuEntries()).toEqual(SELF_ACTIONS);
+  });
 
   it("shows no proposal form in the actions view", async () => {
     renderDialog({});

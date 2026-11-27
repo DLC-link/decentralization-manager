@@ -1,14 +1,14 @@
-import type { ActionType, DomainGovernanceAction, Network } from "./types";
+import type { ActionType, DomainGovernanceAction } from "./types";
 
 export interface ActionTypeOption {
   value: ActionType["type"];
   label: string;
-  hidden?: boolean;
 }
 
 // Action types — ordered per GOVERNANCE_CLIENT_MIGRATION.md launch sequence.
-// Hidden entries are kept for type safety and display of existing actions.
-export const getActionTypeOptions = (network?: Network): ActionTypeOption[] => [
+// The list keeps every type it had, so existing actions of those types
+// display with a label. The action menu offers only the self-management types.
+export const getActionTypeOptions = (): ActionTypeOption[] => [
   // Step 1: Utility Registry Onboarding
   {
     value: "utility_create_provider_request",
@@ -20,47 +20,38 @@ export const getActionTypeOptions = (network?: Network): ActionTypeOption[] => [
   {
     value: "dev_net_feature_app",
     label: "DevNet: Feature App",
-    hidden: network !== "devnet",
   },
   {
     value: "utility_accept_holder_service_request",
     label: "Accept Holder Service",
-    hidden: true,
   },
   {
     value: "governance_add_member",
     label: "Add Governance Member",
-    hidden: true,
   },
   {
     value: "governance_remove_member",
     label: "Remove Governance Member",
-    hidden: true,
   },
   {
     value: "governance_set_threshold",
     label: "Set Governance Threshold",
-    hidden: true,
   },
   {
     value: "governance_set_timeout",
     label: "Set Governance Timeout",
-    hidden: true,
   },
   {
     value: "governance_set_disclosure_observers",
     label: "Set Disclosure Observers",
-    hidden: true,
   },
   {
     value: "governance_cancel_action",
     label: "Cancel Governance Action",
-    hidden: true,
   },
   {
     value: "credential_offer_free",
     label: "Credential: Offer Free",
-    hidden: true,
   },
   {
     value: "credential_accept_free",
