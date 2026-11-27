@@ -205,6 +205,7 @@ start_nodes() {
         DECPM_TEST_REWARD_ASSIGN_FAILURE_FILE="$DEV_DIR/participant-$i/reward-assign-failure" \
         DECPM_REWARD_AUTOMATION_INTERVAL_SECS="${DECPM_REWARD_AUTOMATION_INTERVAL_SECS:-15}" \
         DECPM_EXTERNAL_PARTIES_TTL_SECS="${DECPM_EXTERNAL_PARTIES_TTL_SECS:-15}" \
+        DECPM_HOSTING_APPROVAL_INTERVAL_SECS="${DECPM_HOSTING_APPROVAL_INTERVAL_SECS:-5}" \
         DECPM_ALLOW_SOFTWARE_PARTY_KEYS="${software_keys[$idx]}" \
         DECPM_TEST_ROTATE_KEY_REPLACE_FILE="$DEV_DIR/participant-$i/rotate-key-replace" \
         "$BINARY" -d "$DEV_DIR/participant-$i" serve \

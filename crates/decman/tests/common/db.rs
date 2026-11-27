@@ -652,3 +652,25 @@ pub async fn list_undismissed_terminal_runs(
     pool.close().await;
     Ok(rows)
 }
+
+/// One hosting decision a node recorded: what it decided, who decided it, and
+/// why the signature failed, if it did.
+pub type HostingDecision = (String, String, Option<String>);
+
+/// The hosting decisions a node recorded for `party_id`, oldest first.
+pub async fn hosting_decisions(
+    db_path: &Path,
+    party_id: &str,
+) -> anyhow::Result<Vec<HostingDecision>> {
+    let pool = open(db_path).await?;
+    let rows = sqlx::query_as(
+        "SELECT decision, decided_by, error FROM hosting_decisions \
+         WHERE party_id = ?1 ORDER BY id",
+    )
+    .bind(party_id)
+    .fetch_all(&pool)
+    .await
+    .context("hosting_decisions")?;
+    pool.close().await;
+    Ok(rows)
+}
