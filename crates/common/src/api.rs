@@ -535,6 +535,153 @@ pub struct ExternalPartiesResponse {
 // Hosting approval DTOs
 // ============================================================================
 
+/// How this node answers a hosting proposal that names its participant.
+#[derive(Clone, Copy, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+#[cfg_attr(feature = "typegen", derive(ts_rs::TS))]
+#[serde(rename_all = "lowercase")]
+pub enum HostingApprovalMode {
+    /// The node reads no proposals. The default.
+    #[default]
+    Off,
+    /// Every valid proposal waits for an operator.
+    Manual,
+    /// The node signs every valid proposal that passes the policy.
+    Automatic,
+}
+
+impl HostingApprovalMode {
+    /// Lowercase label, matching the serde wire representation.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Off => "off",
+            Self::Manual => "manual",
+            Self::Automatic => "automatic",
+        }
+    }
+
+    /// The mode a label names, if any.
+    pub fn parse(label: &str) -> Option<Self> {
+        [Self::Off, Self::Manual, Self::Automatic]
+            .into_iter()
+            .find(|mode| mode.as_str() == label)
+    }
+}
+
+/// What automatic mode does with a valid proposal that fails the policy.
+#[derive(Clone, Copy, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+#[cfg_attr(feature = "typegen", derive(ts_rs::TS))]
+#[serde(rename_all = "lowercase")]
+pub enum OnPolicyFail {
+    /// The proposal waits for an operator. The default.
+    #[default]
+    Manual,
+    /// The proposal is recorded and never signed.
+    Ignore,
+}
+
+impl OnPolicyFail {
+    /// Lowercase label, matching the serde wire representation.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Manual => "manual",
+            Self::Ignore => "ignore",
+        }
+    }
+
+    /// The setting a label names, if any.
+    pub fn parse(label: &str) -> Option<Self> {
+        [Self::Manual, Self::Ignore]
+            .into_iter()
+            .find(|setting| setting.as_str() == label)
+    }
+}
+
+/// The operator's hosting-approval mode and policy. A proposal passes the
+/// policy when it passes every rule that is set.
+#[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+#[cfg_attr(feature = "typegen", derive(ts_rs::TS), ts(optional_fields))]
+pub struct HostingApprovalConfig {
+    pub mode: HostingApprovalMode,
+    pub on_policy_fail: OnPolicyFail,
+    /// Every owner of the party's namespace must be in this list. Empty means
+    /// the rule is not set.
+    #[serde(default)]
+    pub allowed_owners: Vec<String>,
+    /// Every other host of the party must be in this list. Empty means the
+    /// rule is not set.
+    #[serde(default)]
+    pub allowed_cohosts: Vec<String>,
+    /// The party must have at least this many hosts.
+    #[serde(default)]
+    pub min_hosts: Option<u32>,
+    /// This node must host fewer approved parties than this.
+    #[serde(default)]
+    pub max_parties: Option<u32>,
+    /// This node approves fewer than this many proposals automatically in
+    /// any 24 hours.
+    #[serde(default)]
+    pub max_approvals_per_day: Option<u32>,
+}
+
+/// Where a hosting request stands on this node.
+#[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+#[cfg_attr(feature = "typegen", derive(ts_rs::TS))]
+#[serde(rename_all = "lowercase")]
+pub enum HostingRequestState {
+    /// The structure is valid, and more owner signatures are needed.
+    Waiting,
+    /// Valid, and waiting for an operator.
+    Queued,
+    /// This node signed it, and the party is not active here yet.
+    Approved,
+    /// The party is active on this node.
+    Active,
+    /// An operator declined it. This node never signs it.
+    Declined,
+    /// It failed the policy in automatic mode, which ignores such proposals.
+    Ignored,
+    /// It failed a structure check. This node never signs it.
+    Invalid,
+    /// The proposal left the store before this node signed it.
+    Superseded,
+}
+
+impl HostingRequestState {
+    pub const ALL: [Self; 8] = [
+        Self::Waiting,
+        Self::Queued,
+        Self::Approved,
+        Self::Active,
+        Self::Declined,
+        Self::Ignored,
+        Self::Invalid,
+        Self::Superseded,
+    ];
+
+    /// Lowercase label, matching the serde wire representation.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Waiting => "waiting",
+            Self::Queued => "queued",
+            Self::Approved => "approved",
+            Self::Active => "active",
+            Self::Declined => "declined",
+            Self::Ignored => "ignored",
+            Self::Invalid => "invalid",
+            Self::Superseded => "superseded",
+        }
+    }
+
+    /// The state a label names, if any.
+    pub fn parse(label: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|state| state.as_str() == label)
+    }
+}
+
 /// What a hosting proposal asks of this node, decoded for the operator.
 #[derive(Clone, Debug, Default, Deserialize, Serialize)]
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
@@ -2243,6 +2390,52 @@ mod tests {
 
     fn party(prefix: &str) -> Result<CantonId> {
         CantonId::parse(&format!("{prefix}::1220{}", "ab".repeat(32)))
+    }
+
+    /// The database stores these labels, so each must parse back to itself
+    /// and match the wire form.
+    #[test]
+    fn hosting_approval_labels_round_trip() -> Result<()> {
+        for mode in [
+            HostingApprovalMode::Off,
+            HostingApprovalMode::Manual,
+            HostingApprovalMode::Automatic,
+        ] {
+            assert_eq!(HostingApprovalMode::parse(mode.as_str()), Some(mode));
+            assert_eq!(
+                serde_json::to_string(&mode)?,
+                format!("\"{}\"", mode.as_str())
+            );
+        }
+        for setting in [OnPolicyFail::Manual, OnPolicyFail::Ignore] {
+            assert_eq!(OnPolicyFail::parse(setting.as_str()), Some(setting));
+            assert_eq!(
+                serde_json::to_string(&setting)?,
+                format!("\"{}\"", setting.as_str())
+            );
+        }
+        for state in HostingRequestState::ALL {
+            assert_eq!(HostingRequestState::parse(state.as_str()), Some(state));
+            assert_eq!(
+                serde_json::to_string(&state)?,
+                format!("\"{}\"", state.as_str())
+            );
+        }
+        assert_eq!(HostingApprovalMode::parse("always"), None);
+        assert_eq!(HostingRequestState::parse("signed"), None);
+        Ok(())
+    }
+
+    /// A saved config may omit every rule; each then reads as not set.
+    #[test]
+    fn a_hosting_approval_config_with_no_rules_parses() -> Result<()> {
+        let config: HostingApprovalConfig =
+            serde_json::from_str(r#"{"mode":"automatic","on_policy_fail":"ignore"}"#)?;
+        assert_eq!(config.mode, HostingApprovalMode::Automatic);
+        assert_eq!(config.on_policy_fail, OnPolicyFail::Ignore);
+        assert!(config.allowed_owners.is_empty());
+        assert_eq!(config.min_hosts, None);
+        Ok(())
     }
 
     /// The response DTOs are deserialized by the integration-test harness and
