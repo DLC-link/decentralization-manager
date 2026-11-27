@@ -740,6 +740,70 @@ contracts to them. See
 [Decentralizing an existing party](DECENTRALIZING_AN_EXISTING_PARTY.md) and
 [crates/decman-wallet/README.md](../crates/decman-wallet/README.md).
 
+### Hosting Approval
+
+The owners of a party can ask a DecMan node to host it without calling the
+node. They build the serial-1 `PartyToParticipant`, sign it, and submit it
+through their own participants. The synchronizer then delivers the proposal to
+this node's store.
+
+**Steps:**
+
+| # | Step | Description |
+|---|------|-------------|
+| 1 | read | A background task lists the `PartyToParticipant` proposals that name this participant. In off mode it reads nothing |
+| 2 | select | It keeps a proposal for a party that this participant does not host yet |
+| 3 | check | It runs the structure checks on the stored bytes of the exact transaction it would sign |
+| 4 | decide | Manual mode queues a valid proposal. Automatic mode signs it when it passes the policy, and queues or ignores it otherwise |
+| 5 | authorize | The node authorizes the proposal by its transaction hash, and Canton adds the participant's signature |
+| 6 | follow | The task reads the mapping again until the party is active on this participant |
+
+The task runs every `DECPM_HOSTING_APPROVAL_INTERVAL_SECS` seconds. The
+operator sets the mode and the policy in the Configuration tab.
+
+**Structure checks:**
+
+- The transaction adds a serial-1 `PartyToParticipant`, and no mapping is in
+  force for the party.
+- Every host has Confirmation permission. No host carries an onboarding marker
+  or appears twice.
+- The confirmation threshold lies between 1 and the number of hosts. A
+  threshold equal to the number of hosts adds a warning to the request.
+- The party has at least one signing key. No key appears twice, and each key
+  has Protocol usage.
+- The signing threshold lies between 1 and the number of signing keys.
+- Enough owners have signed. A decentralized namespace needs its threshold of
+  owners, and a single-key namespace needs its one key.
+- A signature over several transaction hashes counts when it covers this
+  hash.
+- This node holds no key of an owner. Canton picks the keys for a hash
+  authorize, so such a key would also sign as that owner.
+
+A proposal without enough owner signatures waits, and the task checks it again
+on every pass. A failed check is final for that transaction hash. Only root
+keys of the owners count in this release.
+
+**Policy:** automatic mode applies the rules that the operator sets. The rules
+are allowed owners, allowed co-hosts, minimum hosts, largest number of
+parties, and approvals per day. A proposal passes when it passes every rule
+that is set. With no rule set, automatic mode signs every valid proposal. A
+proposal that fails a rule waits for an operator, or the node ignores it.
+
+**Records:** each proposal has one row, keyed by its transaction hash. Every
+decision goes to an append-only log with its time, mode, rule, hash and
+author. A decline is final, so the node never signs that hash. The owners must
+then propose again.
+
+**Stop hosting:** the operator ends the hosting with the existing unhost
+action. For a decentralized party, the node lifts its refusal only on the
+operator route. It also requires a signed hosting request, and no owner key on
+this node. The tenant route and governance parties keep the refusal.
+
+**Endpoints:** `GET` and `PUT /hosting-approval/config`, `GET
+/hosting-requests?state=`, and `POST /hosting-requests/{hash}/approve` or
+`/decline`. They sit behind the operator JWT, and every write needs the admin
+role.
+
 ## Governance System
 
 The governance system provides multi-party approval workflows built on Daml smart contracts. It uses a **modular, interface-based architecture** where a single `GovernanceRules` contract handles consensus logic (threshold validation, confirmation lifecycle) while domain-specific actions are defined as separate templates implementing the `GovernableAction` interface.
