@@ -89,6 +89,8 @@ describe("PartyDetail New Proposal button", { timeout: 20_000 }, () => {
     expect(screen.queryByRole("heading", { name: "Deploy Contracts" })).toBeNull();
   });
 
+  // This pins today's target. The button reads New Proposal, but a party
+  // without a rules contract must deploy contracts first.
   it("opens the contract deployment when the party has no rules contract", async () => {
     renderDetail(ownedParty([]));
 

@@ -120,7 +120,8 @@ describe("governance dialog menus", { timeout: 20_000 }, () => {
   });
 
   // The full list, so a mint, burn or provision_provider_service entry, or
-  // any other change to the menu, fails here.
+  // any other change to the menu, fails here. A PR that adds a proposal type
+  // adds its entry here too.
   it("lists the same proposal types, with no mint, burn or provision entry", async () => {
     renderDialog({ view: "proposals" });
 
