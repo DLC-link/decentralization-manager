@@ -66,7 +66,7 @@ pub async fn upload_dars_from_bytes(
 
 /// Upload a single DAR file by bytes
 async fn upload_dar_bytes(
-    client: &mut PackageServiceClient<tonic::transport::Channel>,
+    client: &mut PackageServiceClient<crate::auth::admin_api::AdminChannel>,
     filename: &str,
     dar_data: Vec<u8>,
 ) -> Result {

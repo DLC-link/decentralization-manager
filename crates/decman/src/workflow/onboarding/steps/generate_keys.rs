@@ -154,7 +154,7 @@ pub async fn generate_keys(
 /// `pub(crate)` so the add-party workflow's new-member key generation reuses
 /// the exact same idempotent path instead of duplicating it.
 pub(crate) async fn get_or_create_signing_key(
-    vault_client: &mut VaultServiceClient<tonic::transport::Channel>,
+    vault_client: &mut VaultServiceClient<crate::auth::admin_api::AdminChannel>,
     name: &str,
     usage: SigningKeyUsage,
 ) -> Result<(SigningPublicKey, bool)> {

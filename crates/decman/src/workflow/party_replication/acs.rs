@@ -674,7 +674,7 @@ pub(crate) async fn manual_connect_enabled(config: &NodeConfig) -> Result<bool> 
 }
 
 async fn registered_connection(
-    connectivity: &mut SynchronizerConnectivityServiceClient<tonic::transport::Channel>,
+    connectivity: &mut SynchronizerConnectivityServiceClient<crate::auth::admin_api::AdminChannel>,
     alias: &str,
 ) -> Result<SynchronizerConnectionConfig> {
     connectivity

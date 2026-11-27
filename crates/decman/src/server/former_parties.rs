@@ -18,6 +18,7 @@ use std::{
     time::Duration,
 };
 
+use crate::auth::admin_api::AdminChannel;
 use canton_proto_rs::com::digitalasset::canton::{
     admin::participant::v30::{
         ReconnectSynchronizerRequest,
@@ -31,7 +32,6 @@ use canton_proto_rs::com::digitalasset::canton::{
 };
 use futures::{StreamExt, TryStreamExt};
 use sqlx::SqlitePool;
-use tonic::transport::Channel;
 
 use crate::{
     canton_id::CantonId,
@@ -275,7 +275,7 @@ async fn read_held_contracts(
 
 /// Whether this participant hosts `party` in its head state.
 pub(crate) async fn hosts(
-    mut client: TopologyManagerReadServiceClient<Channel>,
+    mut client: TopologyManagerReadServiceClient<AdminChannel>,
     synchronizer_id: &str,
     participant_uid: &str,
     party: String,

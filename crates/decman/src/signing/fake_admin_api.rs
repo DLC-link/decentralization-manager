@@ -15,6 +15,9 @@
 //! service records each `Authorize` call and returns the proposed transaction
 //! unsigned, and it returns each transaction sent to `SignTransactions` as it
 //! came. That is what a participant that holds none of the keys would do.
+//!
+//! It records the `authorization` header of every call, so a test can show
+//! which token DecMan sent.
 
 use std::{
     convert::Infallible,
@@ -196,6 +199,8 @@ struct Vault {
     exported: Vec<Fingerprint>,
     topology: Topology,
     authorized: Vec<AuthorizeRequest>,
+    /// The `authorization` header of each call, `None` when it had none.
+    authorization_headers: Vec<Option<String>>,
 }
 
 /// The synchronizer's head state: each mapping in force, with its serial.
@@ -497,6 +502,7 @@ impl FakeAdminApi {
             exported: Vec::new(),
             topology: Topology::default(),
             authorized: Vec::new(),
+            authorization_headers: Vec::new(),
         }));
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
         let port = listener.local_addr()?.port();
@@ -557,6 +563,11 @@ impl FakeAdminApi {
     /// Each `Authorize` request DecMan sent, in order.
     pub fn authorized(&self) -> Vec<AuthorizeRequest> {
         lock(&self.vault).authorized.clone()
+    }
+
+    /// The `authorization` header of each call, in order.
+    pub fn authorization_headers(&self) -> Vec<Option<String>> {
+        lock(&self.vault).authorization_headers.clone()
     }
 
     /// A node whose participant is this fake, following `rule` for party keys
@@ -648,6 +659,12 @@ where
 
 async fn dispatch(vault: Shared, request: http::Request<Body>) -> http::Response<Body> {
     let path = request.uri().path().to_string();
+    let authorization = request
+        .headers()
+        .get(http::header::AUTHORIZATION)
+        .and_then(|value| value.to_str().ok())
+        .map(str::to_string);
+    lock(&vault).authorization_headers.push(authorization);
     match path.rsplit_once('/').map(|(_, method)| method) {
         Some("ListMyKeys") => {
             unary(request, move |r: ListMyKeysRequest| {

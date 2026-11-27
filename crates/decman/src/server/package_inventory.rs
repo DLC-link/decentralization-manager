@@ -3,6 +3,7 @@ use std::{
     time::{SystemTime, UNIX_EPOCH},
 };
 
+use crate::auth::admin_api::AdminChannel;
 use anyhow::{Context, Result};
 use base64::{Engine, engine::general_purpose::STANDARD};
 use canton_proto_rs::com::digitalasset::canton::{
@@ -19,7 +20,6 @@ use canton_proto_rs::com::digitalasset::canton::{
 use chrono::{DateTime, Utc};
 use prost_types::Timestamp;
 use serde_json::Value;
-use tonic::transport::Channel;
 
 use common::canton_id::CantonId;
 
@@ -338,7 +338,7 @@ fn dar_filename(dar: &DarDescription) -> String {
 /// the synchronizer id and open an admin channel once per peer. This holds both
 /// so a caller pays that cost once.
 pub(crate) struct TopologyReader {
-    client: TopologyManagerReadServiceClient<Channel>,
+    client: TopologyManagerReadServiceClient<AdminChannel>,
     synchronizer_id: String,
 }
 

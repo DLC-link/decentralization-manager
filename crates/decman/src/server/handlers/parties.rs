@@ -1719,7 +1719,7 @@ const MAX_HOSTED_PARTIES: i32 = 5_000;
 /// participant filter, which is the question discovery actually asks, and
 /// answers with full party IDs the exact-filter path can use.
 async fn discover_hosted_party_ids(
-    aggregation_client: &mut TopologyAggregationServiceClient<tonic::transport::Channel>,
+    aggregation_client: &mut TopologyAggregationServiceClient<crate::auth::admin_api::AdminChannel>,
     synchronizer_id: &str,
     participant_id: &str,
     prefix_filter: Option<&str>,
@@ -1835,7 +1835,7 @@ fn parties_in_namespaces(
 
 /// This node's namespace signing-key fingerprints, from the local vault.
 async fn my_namespace_fingerprints(
-    vault_client: &mut VaultServiceClient<tonic::transport::Channel>,
+    vault_client: &mut VaultServiceClient<crate::auth::admin_api::AdminChannel>,
 ) -> Result<HashSet<String>> {
     let response = bounded_read(
         "list_my_keys",
@@ -1870,7 +1870,7 @@ async fn my_namespace_fingerprints(
 /// party is only selectable by an in-memory participant filter, while a
 /// namespace is a store-level predicate.
 async fn owned_decentralized_namespaces(
-    topology_client: &mut TopologyManagerReadServiceClient<tonic::transport::Channel>,
+    topology_client: &mut TopologyManagerReadServiceClient<crate::auth::admin_api::AdminChannel>,
     synchronizer_id: &str,
     my_fingerprints: &HashSet<String>,
     namespace_serials: &mut HashMap<String, i64>,

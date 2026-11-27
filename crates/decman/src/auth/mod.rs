@@ -1,3 +1,4 @@
+pub mod admin_api;
 mod validators;
 
 pub(crate) mod mock;
