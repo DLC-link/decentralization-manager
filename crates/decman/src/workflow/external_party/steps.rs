@@ -23,7 +23,7 @@ use canton_proto_rs::com::digitalasset::canton::{
         SigningKeyUsage, SigningKeysWithThreshold, SigningPublicKey,
     },
     protocol::v30::{
-        PartyToParticipant, SignedTopologyTransaction, TopologyMapping,
+        PartyToParticipant, SignedTopologyTransaction, TopologyMapping, TopologyTransaction,
         enums::{ParticipantPermission, TopologyChangeOp},
         party_to_participant::HostingParticipant,
         topology_mapping,
@@ -129,88 +129,16 @@ fn validate_onboarding_topology(
             format!("topology transaction {index} is not a TopologyTransaction")
         })?;
 
-        if transaction.operation != TopologyChangeOp::AddReplace as i32 {
-            anyhow::bail!(
-                "topology transaction {index} must be an ADD_REPLACE, got operation {op}",
-                op = transaction.operation
-            );
-        }
-        // Onboarding creates a party; it never replaces an existing mapping. A
-        // higher serial here would be an attempt to rewrite topology that already
-        // exists — including some other party's.
-        if transaction.serial != 1 {
-            anyhow::bail!(
-                "topology transaction {index} must have serial 1 for onboarding, got {serial}",
-                serial = transaction.serial
-            );
-        }
-
-        let Some(TopologyMapping {
-            mapping: Some(topology_mapping::Mapping::PartyToParticipant(p2p)),
-        }) = transaction.mapping
-        else {
-            anyhow::bail!(
-                "topology transaction {index} must carry a PartyToParticipant mapping; this \
-                 endpoint onboards external parties and authorizes nothing else"
-            );
-        };
-
-        if p2p.party != bundle.party_id {
-            anyhow::bail!(
-                "topology transaction {index} is for party {found}, not {expected} (the party \
-                 derived from the submitted public key)",
-                found = p2p.party,
-                expected = bundle.party_id
-            );
-        }
-
-        let mut uids = Vec::with_capacity(p2p.participants.len());
-        for participant in &p2p.participants {
-            // Submission permission would let the party submit through this node
-            // directly. External parties sign their own submissions and never need
-            // it, so anything but Confirmation is refused.
-            if participant.permission != ParticipantPermission::Confirmation as i32 {
-                anyhow::bail!(
-                    "topology transaction {index} gives {uid} permission {perm}; every hosting \
-                     participant must be Confirmation",
-                    uid = participant.participant_uid,
-                    perm = participant.permission
-                );
-            }
-            if participant.onboarding.is_some() {
-                anyhow::bail!(
-                    "topology transaction {index} carries onboarding details for {uid}, which \
-                     this endpoint does not submit",
-                    uid = participant.participant_uid
-                );
-            }
-            uids.push(participant.participant_uid.clone());
-        }
-
-        let mut sorted = uids.clone();
-        sorted.sort();
-        sorted.dedup();
-        if sorted.len() != uids.len() {
-            anyhow::bail!("topology transaction {index} lists a hosting participant twice");
-        }
-        if !uids.contains(&this_participant) {
-            anyhow::bail!(
-                "topology transaction {index} does not name this participant \
-                 ({this_participant}); a host only authorizes topology that hosts it"
-            );
-        }
-
-        // Same rule the request path enforces: at least one confirmation, and never
-        // all of them, so a host can still exit later.
-        let max_threshold = uids.len().saturating_sub(1) as u32;
-        if p2p.threshold < 1 || p2p.threshold > max_threshold {
-            anyhow::bail!(
-                "topology transaction {index} has confirmation threshold {t}, which must be \
-                 between 1 and {max_threshold} (one less than the {n} hosting participants)",
-                t = p2p.threshold,
-                n = uids.len()
-            );
-        }
+        let p2p = check_onboarding_mapping(
+            &OnboardingParty {
+                this_participant: &this_participant,
+                party_id: &bundle.party_id,
+                party_source: "the party derived from the submitted public key",
+            },
+            &format!("topology transaction {index}"),
+            &transaction,
+            ThresholdCap::BelowHosts,
+        )?;
 
         // The party must be authorized by the key whose fingerprint *is* its
         // namespace, and by nothing else. An extra key here would let its holder
@@ -247,15 +175,12 @@ fn validate_onboarding_topology(
         // The floor still matters: without `Protocol` the party could never
         // authorize a transaction, and without `Namespace` it could not authorize
         // its own topology.
-        for required in [SigningKeyUsage::Namespace, SigningKeyUsage::Protocol] {
-            if !key.usage.contains(&(required as i32)) {
-                anyhow::bail!(
-                    "topology transaction {index} declares usage {usage:?} on the party's signing \
-                     key, which is missing {required:?}",
-                    usage = key.usage
-                );
-            }
-        }
+        check_key_usage(
+            &format!("topology transaction {index}"),
+            "the party's signing key",
+            key,
+            &[SigningKeyUsage::Namespace, SigningKeyUsage::Protocol],
+        )?;
 
         // Everything above checked a field at a time; this refuses anything the
         // mapping might carry that the checks above do not know about, so a future
@@ -272,7 +197,7 @@ fn validate_onboarding_topology(
                 threshold: 1,
             }),
         };
-        if p2p != expected {
+        if *p2p != expected {
             anyhow::bail!(
                 "topology transaction {index} carries fields beyond a plain external-party \
                  PartyToParticipant and will not be authorized"
@@ -281,6 +206,167 @@ fn validate_onboarding_topology(
     }
 
     Ok(())
+}
+
+/// Refuse a party signing key that lacks one of the `required` usages.
+/// `label` names the transaction and `key_label` the key in a refusal.
+///
+/// Usage is a floor, not an exact match: Canton adds usages of its own.
+///
+/// # Errors
+/// Returns the reason the key is refused.
+pub(crate) fn check_key_usage(
+    label: &str,
+    key_label: &str,
+    key: &SigningPublicKey,
+    required: &[SigningKeyUsage],
+) -> Result<()> {
+    for &required in required {
+        if !key.usage.contains(&(required as i32)) {
+            anyhow::bail!(
+                "{label} declares usage {usage:?} on {key_label}, which is missing {required:?}",
+                usage = key.usage
+            );
+        }
+    }
+    Ok(())
+}
+
+/// The party a serial-1 onboarding must create, and the participant checking it.
+pub(crate) struct OnboardingParty<'a> {
+    pub this_participant: &'a str,
+    pub party_id: &'a str,
+    /// Where `party_id` came from, for the refusal that names it.
+    pub party_source: &'a str,
+}
+
+/// The highest confirmation threshold an onboarding may set.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ThresholdCap {
+    /// One less than the hosts, so a host can still leave on its own key.
+    BelowHosts,
+    /// Every host, which is Canton's own limit.
+    #[cfg_attr(
+        not(test),
+        expect(dead_code, reason = "the hosting approval checks are its first caller")
+    )]
+    AllHosts,
+}
+
+impl ThresholdCap {
+    fn max(self, hosts: usize) -> u32 {
+        let hosts = u32::try_from(hosts).unwrap_or(u32::MAX);
+        match self {
+            Self::BelowHosts => hosts.saturating_sub(1),
+            Self::AllHosts => hosts,
+        }
+    }
+
+    fn describe(self, hosts: usize) -> String {
+        match self {
+            Self::BelowHosts => format!("one less than the {hosts} hosting participants"),
+            Self::AllHosts => "the number of hosting participants".to_string(),
+        }
+    }
+}
+
+/// The rules every serial-1 `PartyToParticipant` meets before this node signs
+/// it, whoever holds the party's keys. `label` names the transaction in a
+/// refusal, and `cap` bounds the confirmation threshold.
+///
+/// The party's signing keys are not checked here: a single-key party and a
+/// decentralized party have different rules for them.
+///
+/// # Errors
+/// Returns the reason the transaction is refused.
+pub(crate) fn check_onboarding_mapping<'t>(
+    party: &OnboardingParty<'_>,
+    label: &str,
+    transaction: &'t TopologyTransaction,
+    cap: ThresholdCap,
+) -> Result<&'t PartyToParticipant> {
+    if transaction.operation != TopologyChangeOp::AddReplace as i32 {
+        anyhow::bail!(
+            "{label} must be an ADD_REPLACE, got operation {op}",
+            op = transaction.operation
+        );
+    }
+    // Onboarding creates a party; it never replaces an existing mapping. A
+    // higher serial here would be an attempt to rewrite topology that already
+    // exists — including some other party's.
+    if transaction.serial != 1 {
+        anyhow::bail!(
+            "{label} must have serial 1 for onboarding, got {serial}",
+            serial = transaction.serial
+        );
+    }
+
+    let Some(TopologyMapping {
+        mapping: Some(topology_mapping::Mapping::PartyToParticipant(p2p)),
+    }) = &transaction.mapping
+    else {
+        anyhow::bail!(
+            "{label} must carry a PartyToParticipant mapping; this node onboards external \
+             parties here and authorizes nothing else"
+        );
+    };
+
+    if p2p.party != party.party_id {
+        anyhow::bail!(
+            "{label} is for party {found}, not {expected} ({source})",
+            found = p2p.party,
+            expected = party.party_id,
+            source = party.party_source
+        );
+    }
+
+    let mut uids = Vec::with_capacity(p2p.participants.len());
+    for participant in &p2p.participants {
+        // Submission permission would let the party submit through this node
+        // directly. External parties sign their own submissions and never need
+        // it, so anything but Confirmation is refused.
+        if participant.permission != ParticipantPermission::Confirmation as i32 {
+            anyhow::bail!(
+                "{label} gives {uid} permission {perm}; every hosting participant must be \
+                 Confirmation",
+                uid = participant.participant_uid,
+                perm = participant.permission
+            );
+        }
+        if participant.onboarding.is_some() {
+            anyhow::bail!(
+                "{label} carries onboarding details for {uid}, which a new party does not need",
+                uid = participant.participant_uid
+            );
+        }
+        uids.push(participant.participant_uid.as_str());
+    }
+
+    let mut sorted = uids.clone();
+    sorted.sort_unstable();
+    sorted.dedup();
+    if sorted.len() != uids.len() {
+        anyhow::bail!("{label} lists a hosting participant twice");
+    }
+    if !uids.contains(&party.this_participant) {
+        anyhow::bail!(
+            "{label} does not name this participant ({this_participant}); a host only \
+             authorizes topology that hosts it",
+            this_participant = party.this_participant
+        );
+    }
+
+    let max_threshold = cap.max(uids.len());
+    if p2p.threshold < 1 || p2p.threshold > max_threshold {
+        anyhow::bail!(
+            "{label} has confirmation threshold {t}, which must be between 1 and \
+             {max_threshold} ({bound})",
+            t = p2p.threshold,
+            bound = cap.describe(uids.len())
+        );
+    }
+
+    Ok(p2p)
 }
 
 /// The party's one signing key, as it appears in `PartyToParticipant`.
@@ -759,9 +845,8 @@ pub async fn list_hosted_external_parties(config: &NodeConfig) -> Result<Vec<Hos
 
 #[cfg(test)]
 mod tests {
-    use canton_proto_rs::com::digitalasset::canton::{
-        protocol::v30::TopologyTransaction,
-        version::v1::{UntypedVersionedMessage, untyped_versioned_message},
+    use canton_proto_rs::com::digitalasset::canton::version::v1::{
+        UntypedVersionedMessage, untyped_versioned_message,
     };
     use prost::Message as _;
 
@@ -1136,6 +1221,115 @@ mod tests {
         if validate_onboarding_topology(&test_config(), &bundle).is_ok() {
             panic!("garbage bytes must be refused");
         }
+    }
+
+    fn onboarding(mapping: PartyToParticipant) -> TopologyTransaction {
+        TopologyTransaction {
+            operation: TopologyChangeOp::AddReplace as i32,
+            serial: 1,
+            mapping: Some(TopologyMapping {
+                mapping: Some(topology_mapping::Mapping::PartyToParticipant(mapping)),
+            }),
+        }
+    }
+
+    fn check_threshold(threshold: u32, cap: ThresholdCap) -> Result<()> {
+        let this_participant = participant(1).to_string();
+        let party_id = test_party_id();
+        let mut mapping = valid_mapping();
+        mapping.threshold = threshold;
+        check_onboarding_mapping(
+            &OnboardingParty {
+                this_participant: &this_participant,
+                party_id: &party_id,
+                party_source: "the test",
+            },
+            "the proposal",
+            &onboarding(mapping),
+            cap,
+        )
+        .map(|_| ())
+    }
+
+    /// The tenant path keeps one host free to leave on its own key.
+    #[test]
+    fn the_below_hosts_cap_stops_one_short_of_the_hosts() {
+        for threshold in [1, 2] {
+            if let Err(e) = check_threshold(threshold, ThresholdCap::BelowHosts) {
+                panic!("threshold {threshold} of 3 hosts must pass: {e}");
+            }
+        }
+        for threshold in [0, 3] {
+            let Err(e) = check_threshold(threshold, ThresholdCap::BelowHosts) else {
+                panic!("threshold {threshold} of 3 hosts must be refused");
+            };
+            assert!(e.to_string().contains("one less than the 3"), "{e}");
+        }
+    }
+
+    /// Canton's own limit: every host may be required to confirm.
+    #[test]
+    fn the_all_hosts_cap_allows_every_host() {
+        for threshold in [1, 2, 3] {
+            if let Err(e) = check_threshold(threshold, ThresholdCap::AllHosts) {
+                panic!("threshold {threshold} of 3 hosts must pass: {e}");
+            }
+        }
+        for threshold in [0, 4] {
+            let Err(e) = check_threshold(threshold, ThresholdCap::AllHosts) else {
+                panic!("threshold {threshold} of 3 hosts must be refused");
+            };
+            assert!(
+                e.to_string().contains("number of hosting participants"),
+                "{e}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_shared_check_names_the_transaction_in_a_refusal() {
+        let this_participant = participant(1).to_string();
+        let party_id = test_party_id();
+        let mut mapping = valid_mapping();
+        mapping.participants[1] = hosting(&participant(2), ParticipantPermission::Submission);
+        let Err(e) = check_onboarding_mapping(
+            &OnboardingParty {
+                this_participant: &this_participant,
+                party_id: &party_id,
+                party_source: "the test",
+            },
+            "the proposal",
+            &onboarding(mapping),
+            ThresholdCap::AllHosts,
+        ) else {
+            panic!("Submission permission must be refused under either cap");
+        };
+        assert!(e.to_string().starts_with("the proposal gives"), "{e}");
+    }
+
+    #[test]
+    fn key_usage_is_a_floor() {
+        let mut key = party_signing_key(&PUBLIC_KEY);
+        key.usage.push(SigningKeyUsage::ProofOfOwnership as i32);
+        if let Err(e) = check_key_usage(
+            "the proposal",
+            "the key",
+            &key,
+            &[SigningKeyUsage::Protocol],
+        ) {
+            panic!("an extra usage must not refuse the key: {e}");
+        }
+
+        key.usage = vec![SigningKeyUsage::Namespace as i32];
+        let Err(e) = check_key_usage(
+            "the proposal",
+            "the key",
+            &key,
+            &[SigningKeyUsage::Protocol],
+        ) else {
+            panic!("a key without Protocol usage must be refused");
+        };
+        assert!(e.to_string().contains("missing Protocol"), "{e}");
     }
 
     #[test]
