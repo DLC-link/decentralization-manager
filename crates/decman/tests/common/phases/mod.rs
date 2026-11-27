@@ -6,6 +6,7 @@ pub mod add_party_missing_dar;
 pub mod add_party_rehost_disconnect_first;
 pub mod cancel_cascades;
 pub mod cancel_stuck_contracts;
+pub mod canton_admin_auth;
 pub mod canton_admin_tls;
 pub mod change_threshold;
 pub mod check_peer_dars;

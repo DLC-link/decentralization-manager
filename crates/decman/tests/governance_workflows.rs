@@ -111,6 +111,10 @@ async fn governance_workflows_e2e() -> anyhow::Result<()> {
     // terminator — this is the point in the suite where P3 is idle. It puts
     // P3 back on the plaintext port before returning.
     phases::canton_admin_tls::run(&mut f).await?;
+    // DecMan against a Canton Admin API that requires a bearer token. Same
+    // spot and same reason as the TLS phase: it restarts the idle P3 behind
+    // an auth gate, then puts it back on the plain port.
+    phases::canton_admin_auth::run(&mut f).await?;
     // Decentrally-hosted external-party onboarding, wallet-driven via the
     // /v0/tenant/* API: the key is generated + each transaction hash signed client-side
     // and the wallet calls /onboard on each host itself, hosting it across
