@@ -1354,17 +1354,13 @@ fn build_contracts_request(form: &DeployForm) -> Result<Value, String> {
     }))
 }
 
-/// The governance type for a party's rules contract, or `None` when the party
-/// has no governance rules contract. Mirrors the web frontend's classification.
-fn party_governance_type(party: &DecentralizedParty) -> Option<&'static str> {
-    party.contracts.iter().find_map(|contract| {
-        let template = contract.template_id.as_str();
-        if template == "Governance.Rules:GovernanceRules" {
-            Some("core_self")
-        } else {
-            None
-        }
-    })
+/// Whether the party has a governance rules contract. Mirrors the web
+/// frontend's check.
+fn has_governance_rules(party: &DecentralizedParty) -> bool {
+    party
+        .contracts
+        .iter()
+        .any(|contract| contract.template_id == "Governance.Rules:GovernanceRules")
 }
 
 /// The select option value one step forward / back from `current`.
@@ -2684,7 +2680,7 @@ impl App {
         let Some(party) = self.detail.as_ref() else {
             return;
         };
-        if party_governance_type(party).is_some() {
+        if has_governance_rules(party) {
             self.overlay = Overlay::Message(
                 "This party already has governance contracts deployed.".to_owned(),
             );
@@ -2850,7 +2846,7 @@ impl App {
         let Some(party) = self.detail.as_ref() else {
             return;
         };
-        if party_governance_type(party).is_none() {
+        if !has_governance_rules(party) {
             self.overlay =
                 Overlay::Message("This party has no governance rules contract.".to_owned());
             return;
@@ -3587,30 +3583,24 @@ mod tests {
     }
 
     /// The governance overlay, and so the composer, opens only for a party
-    /// this classifies. It never yields anything but core_self, which is why
-    /// the composer offers only the self-management actions.
+    /// with the core rules template. Such a party is always core_self, which
+    /// is why the composer offers only the self-management actions.
     #[test]
-    fn party_governance_type_is_core_self_or_none() {
+    fn governance_overlay_needs_the_core_rules_template() {
         let rules = "Governance.Rules:GovernanceRules";
-        assert_eq!(
-            party_governance_type(&party_with_templates(&[rules])),
-            Some("core_self")
-        );
-        assert_eq!(
-            party_governance_type(&party_with_templates(&[
-                "CBTC.Governance:CBTCGovernanceRules",
-                rules
-            ])),
-            Some("core_self")
-        );
+        assert!(has_governance_rules(&party_with_templates(&[rules])));
+        assert!(has_governance_rules(&party_with_templates(&[
+            "CBTC.Governance:CBTCGovernanceRules",
+            rules
+        ])));
         for other in [
             "CBTC.Governance:CBTCGovernanceRules",
             "Governance:GovernanceRules",
             "Utility.Registry.App.V0.Service.AllocationFactory:AllocationFactory",
         ] {
-            assert_eq!(party_governance_type(&party_with_templates(&[other])), None);
+            assert!(!has_governance_rules(&party_with_templates(&[other])));
         }
-        assert_eq!(party_governance_type(&party_with_templates(&[])), None);
+        assert!(!has_governance_rules(&party_with_templates(&[])));
     }
 
     #[test]
