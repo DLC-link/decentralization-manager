@@ -710,6 +710,45 @@ pub struct HostingRequestDetails {
     pub warning: Option<String>,
 }
 
+/// Response of `GET` and `PUT /hosting-approval/config`.
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+#[cfg_attr(feature = "typegen", derive(ts_rs::TS), ts(optional_fields))]
+pub struct HostingApprovalConfigResponse {
+    pub config: HostingApprovalConfig,
+    /// Unix seconds of the last change. `None` until an operator saves.
+    pub updated_at: Option<i64>,
+    /// Who made the last change.
+    pub updated_by: Option<String>,
+}
+
+/// One hosting proposal that names this participant, and where it stands.
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+#[cfg_attr(feature = "typegen", derive(ts_rs::TS), ts(optional_fields))]
+pub struct HostingRequest {
+    /// The hash of the proposed transaction, in hex.
+    pub transaction_hash: String,
+    pub party_id: String,
+    pub state: HostingRequestState,
+    /// Why the request is in its state.
+    pub check_result: String,
+    /// Unix seconds when this node first saw the proposal.
+    pub first_seen_at: i64,
+    /// Unix seconds of the last change of state.
+    pub updated_at: i64,
+    pub details: HostingRequestDetails,
+}
+
+/// Response of `GET /hosting-requests`.
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+#[cfg_attr(feature = "typegen", derive(ts_rs::TS), ts(optional_fields))]
+pub struct HostingRequestsResponse {
+    /// The requests, newest first.
+    pub requests: Vec<HostingRequest>,
+}
+
 // ============================================================================
 // Tenant API DTOs (wallet-facing `/v0/tenant/*`)
 //

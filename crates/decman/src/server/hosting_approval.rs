@@ -8,6 +8,9 @@
 //!
 //! A request moves out of `waiting` once, through a conditional update, so a
 //! restart or an operator acting at the same moment cannot sign it twice.
+//!
+//! The operator's approve and decline actions live here too, so the task and
+//! the endpoints share one set of state moves.
 
 use std::{collections::HashSet, sync::LazyLock, time::Duration};
 
@@ -473,6 +476,204 @@ pub(crate) async fn record_decision(db: &SqlitePool, decision: &NewDecision<'_>)
     Ok(())
 }
 
+/// The rule a decision by an operator records.
+const OPERATOR_RULE: &str = "manual";
+
+/// Why an operator action did not go through.
+#[derive(Debug, thiserror::Error)]
+pub(crate) enum ActionError {
+    /// No request has this hash (404).
+    #[error("no hosting request has hash {0}")]
+    NotFound(String),
+    /// The request is not in a state the action applies to (409).
+    #[error("{0}")]
+    Conflict(String),
+    /// The proposal fails a structure check now (422).
+    #[error("{0}")]
+    Refused(String),
+    /// A read, a write or the signature failed (500).
+    #[error("{0:#}")]
+    Internal(#[source] anyhow::Error),
+}
+
+impl From<anyhow::Error> for ActionError {
+    fn from(error: anyhow::Error) -> Self {
+        Self::Internal(error)
+    }
+}
+
+async fn existing(db: &SqlitePool, hash: &str) -> Result<HostingRequestRow, ActionError> {
+    db::get_request(db, hash)
+        .await?
+        .ok_or_else(|| ActionError::NotFound(hash.to_string()))
+}
+
+async fn operator_decision(
+    db: &SqlitePool,
+    row: &HostingRequestRow,
+    decision: Decision,
+    decided_by: &str,
+    error: Option<&str>,
+) -> Result {
+    let mode = db::read_settings(db).await?.config.mode;
+    record_decision(
+        db,
+        &NewDecision {
+            decided_at: db::now_secs(),
+            transaction_hash: &row.transaction_hash,
+            party_id: &row.party_id,
+            mode,
+            decision,
+            rule: OPERATOR_RULE,
+            decided_by,
+            error,
+        },
+    )
+    .await
+}
+
+/// Sign a queued request for an operator.
+///
+/// The proposal is read from the store again and every structure check runs
+/// on it, so the node signs only what it checked just now. The request is
+/// claimed before the signature, so the task cannot act on it as well.
+///
+/// # Errors
+/// See [`ActionError`].
+pub(crate) async fn approve(
+    config: &NodeConfig,
+    db: &SqlitePool,
+    hash: &str,
+    decided_by: &str,
+) -> Result<HostingRequestRow, ActionError> {
+    let row = existing(db, hash).await?;
+    if row.state != State::Queued {
+        return Err(ActionError::Conflict(format!(
+            "The request is {state}; only a queued request can be approved",
+            state = row.state.as_str()
+        )));
+    }
+    let synchronizer_id = utils::get_synchronizer_id(config).await?;
+    let me = config.participant_id().to_string();
+    let listed = topology::list_hosting_proposals(config, &synchronizer_id, &me).await?;
+    let Some(proposal) = listed
+        .iter()
+        .find(|proposal| hex::encode(&proposal.transaction_hash) == hash)
+    else {
+        db::transition(
+            db,
+            hash,
+            &[State::Queued],
+            State::Superseded,
+            "The proposal left the store before this node signed it.",
+            None,
+        )
+        .await?;
+        return Err(ActionError::Conflict(
+            "The proposal is no longer pending in this node's store".to_string(),
+        ));
+    };
+    let Some(checked) = inspect(config, &synchronizer_id, &me, proposal).await? else {
+        return Err(ActionError::Conflict(
+            "This node already hosts the party".to_string(),
+        ));
+    };
+    match checked.outcome {
+        Outcome::Valid => {}
+        Outcome::Waiting(reason) => return Err(ActionError::Refused(reason)),
+        Outcome::Invalid(reason) => {
+            db::transition(
+                db,
+                hash,
+                &[State::Queued],
+                State::Invalid,
+                &reason,
+                Some(&checked.details),
+            )
+            .await?;
+            return Err(ActionError::Refused(reason));
+        }
+    }
+    let claimed = db::transition(
+        db,
+        hash,
+        &[State::Queued],
+        State::Approved,
+        &format!("Approved by {decided_by}. Signed."),
+        Some(&checked.details),
+    )
+    .await?;
+    if !claimed {
+        return Err(ActionError::Conflict(
+            "The request changed while this node checked it".to_string(),
+        ));
+    }
+    if let Err(error) = topology::authorize_by_hash(
+        config,
+        &synchronizer_id,
+        &proposal.transaction_hash,
+        "hosting approval",
+    )
+    .await
+    {
+        let message = format!("{error:#}");
+        db::transition(
+            db,
+            hash,
+            &[State::Approved],
+            State::Queued,
+            &format!("The signature failed: {message}"),
+            None,
+        )
+        .await?;
+        operator_decision(db, &row, Decision::Approve, decided_by, Some(&message)).await?;
+        return Err(ActionError::Internal(error));
+    }
+    operator_decision(db, &row, Decision::Approve, decided_by, None).await?;
+    tracing::info!(
+        party_id = %row.party_id,
+        transaction_hash = %hash,
+        decided_by,
+        "hosting approval: an operator signed a proposal"
+    );
+    existing(db, hash).await
+}
+
+/// Decline a request for an operator. This node never signs its hash.
+///
+/// # Errors
+/// See [`ActionError`].
+pub(crate) async fn decline(
+    db: &SqlitePool,
+    hash: &str,
+    decided_by: &str,
+) -> Result<HostingRequestRow, ActionError> {
+    let row = existing(db, hash).await?;
+    let declined = db::transition(
+        db,
+        hash,
+        &[State::Waiting, State::Queued, State::Ignored],
+        State::Declined,
+        &format!("Declined by {decided_by}. This node never signs this proposal."),
+        None,
+    )
+    .await?;
+    if !declined {
+        return Err(ActionError::Conflict(format!(
+            "The request is {state}; it can no longer be declined",
+            state = row.state.as_str()
+        )));
+    }
+    operator_decision(db, &row, Decision::Decline, decided_by, None).await?;
+    tracing::info!(
+        party_id = %row.party_id,
+        transaction_hash = %hash,
+        decided_by,
+        "hosting approval: an operator declined a proposal"
+    );
+    existing(db, hash).await
+}
+
 #[cfg(test)]
 mod tests {
     use canton_proto_rs::com::digitalasset::canton::{
@@ -900,6 +1101,118 @@ mod tests {
             state_of(&db, &hash_of(&pending)).await?,
             Some(State::Superseded)
         );
+        Ok(())
+    }
+
+    /// Queue the owners' proposal in manual mode, and return its hash.
+    async fn queued(fake: &FakeAdminApi, node: &TestNode, db: &SqlitePool) -> Result<String> {
+        let pending = owners_signed();
+        fake.propose(pending.clone());
+        set_mode(db, HostingApprovalMode::Manual).await?;
+        pass(&node.config, db).await?;
+        Ok(hash_of(&pending))
+    }
+
+    #[sqlx::test(migrator = "MIGRATOR")]
+    async fn an_operator_approval_signs_a_queued_request(db: SqlitePool) -> Result {
+        let (fake, node) = participant(Vec::new()).await?;
+        let hash = queued(&fake, &node, &db).await?;
+
+        let Ok(row) = approve(&node.config, &db, &hash, "admin@example.com").await else {
+            panic!("a valid queued request must be signed");
+        };
+
+        assert_eq!(row.state, State::Approved);
+        assert_eq!(hash_authorizations(&fake), 1);
+        let decisions = db::decisions_for(&db, &hash).await?;
+        assert_eq!(decisions[0].decision, "approve");
+        assert_eq!(decisions[0].decided_by, "admin@example.com");
+        assert_eq!(decisions[0].mode, "manual");
+        assert_eq!(decisions[0].rule, OPERATOR_RULE);
+        Ok(())
+    }
+
+    /// The checks run again at approval: a mapping that went in force since
+    /// the request was queued makes the proposal invalid.
+    #[sqlx::test(migrator = "MIGRATOR")]
+    async fn an_operator_approval_runs_the_checks_again(db: SqlitePool) -> Result {
+        let (fake, node) = participant(Vec::new()).await?;
+        let hash = queued(&fake, &node, &db).await?;
+        let mut elsewhere = mapping();
+        elsewhere.participants.remove(0);
+        elsewhere.threshold = 1;
+        fake.publish_p2p(1, elsewhere);
+
+        let result = approve(&node.config, &db, &hash, "admin@example.com").await;
+
+        assert!(matches!(result, Err(ActionError::Refused(_))), "{result:?}");
+        assert_eq!(hash_authorizations(&fake), 0);
+        assert_eq!(state_of(&db, &hash).await?, Some(State::Invalid));
+        Ok(())
+    }
+
+    #[sqlx::test(migrator = "MIGRATOR")]
+    async fn an_approval_after_a_decline_is_a_conflict(db: SqlitePool) -> Result {
+        let (fake, node) = participant(Vec::new()).await?;
+        let hash = queued(&fake, &node, &db).await?;
+
+        let declined = decline(&db, &hash, "admin@example.com").await;
+        let approved = approve(&node.config, &db, &hash, "admin@example.com").await;
+
+        assert!(matches!(declined, Ok(ref row) if row.state == State::Declined));
+        assert!(
+            matches!(approved, Err(ActionError::Conflict(_))),
+            "{approved:?}"
+        );
+        assert_eq!(hash_authorizations(&fake), 0);
+        let decisions = db::decisions_for(&db, &hash).await?;
+        assert_eq!(decisions[0].decision, "decline");
+        assert_eq!(decisions[0].decided_by, "admin@example.com");
+        Ok(())
+    }
+
+    #[sqlx::test(migrator = "MIGRATOR")]
+    async fn an_approval_of_a_proposal_that_left_is_a_conflict(db: SqlitePool) -> Result {
+        let (fake, node) = participant(Vec::new()).await?;
+        let hash = queued(&fake, &node, &db).await?;
+        fake.withdraw_proposals();
+
+        let result = approve(&node.config, &db, &hash, "admin@example.com").await;
+
+        assert!(
+            matches!(result, Err(ActionError::Conflict(_))),
+            "{result:?}"
+        );
+        assert_eq!(state_of(&db, &hash).await?, Some(State::Superseded));
+        Ok(())
+    }
+
+    #[sqlx::test(migrator = "MIGRATOR")]
+    async fn a_signed_request_cannot_be_declined(db: SqlitePool) -> Result {
+        let (fake, node) = participant(Vec::new()).await?;
+        let hash = queued(&fake, &node, &db).await?;
+        approve(&node.config, &db, &hash, "admin@example.com")
+            .await
+            .map_err(anyhow::Error::from)?;
+
+        let result = decline(&db, &hash, "admin@example.com").await;
+
+        assert!(
+            matches!(result, Err(ActionError::Conflict(_))),
+            "{result:?}"
+        );
+        Ok(())
+    }
+
+    #[sqlx::test(migrator = "MIGRATOR")]
+    async fn an_unknown_hash_is_not_found(db: SqlitePool) -> Result {
+        let (_fake, node) = participant(Vec::new()).await?;
+
+        let approved = approve(&node.config, &db, "1220ff", "admin@example.com").await;
+        let declined = decline(&db, "1220ff", "admin@example.com").await;
+
+        assert!(matches!(approved, Err(ActionError::NotFound(_))));
+        assert!(matches!(declined, Err(ActionError::NotFound(_))));
         Ok(())
     }
 
