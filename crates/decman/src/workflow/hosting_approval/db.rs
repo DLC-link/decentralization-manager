@@ -298,6 +298,26 @@ pub async fn transition(
     Ok(query.execute(db).await?.rows_affected() == 1)
 }
 
+/// How many requests are in each state.
+///
+/// # Errors
+/// Returns an error if the read fails.
+pub async fn count_by_state(db: &SqlitePool) -> Result<Vec<(HostingRequestState, u64)>> {
+    let rows: Vec<(String, i64)> =
+        sqlx::query_as("SELECT state, COUNT(*) FROM hosting_requests GROUP BY state")
+            .fetch_all(db)
+            .await?;
+    Ok(rows
+        .into_iter()
+        .filter_map(|(state, count)| {
+            Some((
+                HostingRequestState::parse(&state)?,
+                u64::try_from(count).ok()?,
+            ))
+        })
+        .collect())
+}
+
 /// How many parties this node approved or hosts through hosting approval.
 ///
 /// # Errors
@@ -631,6 +651,25 @@ mod tests {
         assert_eq!(
             row.map(|r| r.details.owner_signatures),
             Some(vec!["1220e1".to_string()])
+        );
+        Ok(())
+    }
+
+    #[sqlx::test(migrator = "MIGRATOR")]
+    async fn requests_are_counted_by_state(db: SqlitePool) -> Result {
+        seed(&db, "1220a1", "p::1220dd", HostingRequestState::Queued).await?;
+        seed(&db, "1220a2", "q::1220dd", HostingRequestState::Queued).await?;
+        seed(&db, "1220a3", "r::1220dd", HostingRequestState::Active).await?;
+
+        let mut counts = count_by_state(&db).await?;
+        counts.sort_by_key(|(state, _)| state.as_str());
+
+        assert_eq!(
+            counts,
+            vec![
+                (HostingRequestState::Active, 1),
+                (HostingRequestState::Queued, 2)
+            ]
         );
         Ok(())
     }

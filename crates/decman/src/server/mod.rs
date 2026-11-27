@@ -15,6 +15,7 @@ mod external_parties;
 mod former_parties;
 mod governance_poller;
 mod handlers;
+mod hosting_approval;
 pub(crate) mod ledger_paging;
 mod middleware;
 mod node_health;
@@ -1366,6 +1367,15 @@ pub async fn start_server(
         },
     );
 
+    let hosting_approval_state = app_state.clone();
+    spawn_supervised(
+        "hosting approval",
+        "hosting proposals that name this participant go unanswered until this node restarts",
+        async move {
+            hosting_approval::run_hosting_approval(hosting_approval_state).await;
+        },
+    );
+
     // Single peer-job listener: drains the queue and spawns one
     // `workflow::start_peer` per accepted / retried / resumed invite, so this
     // node can be a peer in many concurrent workflows at once.
@@ -1439,6 +1449,7 @@ pub async fn start_server(
     peer_status::register_metrics();
     handlers::register_governance_metrics();
     governance_poller::register_metrics();
+    hosting_approval::register_metrics();
 
     // Separate from the API server, whose ingress forwards every path. 0 disables it.
     let metrics_port = config.metrics_port;

@@ -215,6 +215,8 @@ struct Vault {
     authorize_arrivals: tokio::sync::watch::Sender<usize>,
     /// This participant's signature is the last one a proposal needs.
     last_authorizer: bool,
+    /// The name of each method DecMan called, in order.
+    calls: Vec<String>,
 }
 
 /// The synchronizer's head state: each mapping in force, with its serial.
@@ -670,6 +672,7 @@ impl FakeAdminApi {
             authorize_held: tokio::sync::watch::Sender::new(false),
             authorize_arrivals: tokio::sync::watch::Sender::new(0),
             last_authorizer: false,
+            calls: Vec::new(),
         }));
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
         let port = listener.local_addr()?.port();
@@ -815,6 +818,16 @@ impl FakeAdminApi {
         lock(&self.vault).topology.proposals.clone()
     }
 
+    /// Take every pending proposal out of the store.
+    pub fn withdraw_proposals(&self) {
+        lock(&self.vault).topology.proposals.clear();
+    }
+
+    /// The name of each method DecMan called, in order.
+    pub fn calls(&self) -> Vec<String> {
+        lock(&self.vault).calls.clone()
+    }
+
     /// Make this participant the last authorizer every proposal needs.
     pub fn sign_last(&self) {
         lock(&self.vault).last_authorizer = true;
@@ -914,6 +927,9 @@ where
 
 async fn dispatch(vault: Shared, request: http::Request<Body>) -> http::Response<Body> {
     let path = request.uri().path().to_string();
+    if let Some((_, method)) = path.rsplit_once('/') {
+        lock(&vault).calls.push(method.to_string());
+    }
     match path.rsplit_once('/').map(|(_, method)| method) {
         Some("ListMyKeys") => {
             unary(request, move |r: ListMyKeysRequest| {
