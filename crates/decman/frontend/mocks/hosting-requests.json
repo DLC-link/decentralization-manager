@@ -1,0 +1,91 @@
+{
+  "requests": [
+    {
+      "transaction_hash": "1220f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1",
+      "party_id": "dapp-treasury::1220dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+      "state": "queued",
+      "check_result": "Passed the structure checks. Waiting for an operator.",
+      "first_seen_at": 1790000000,
+      "updated_at": 1790000060,
+      "details": {
+        "party_id": "dapp-treasury::1220dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+        "serial": 1,
+        "owners": [
+          "1220e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1",
+          "1220e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2",
+          "1220e3e3e3e3e3e3e3e3e3e3e3e3e3e3e3e3e3e3e3e3e3e3e3e3e3e3e3e3e3e3e3e3"
+        ],
+        "owner_threshold": 2,
+        "owner_signatures": [
+          "1220e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1",
+          "1220e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2"
+        ],
+        "hosts": [
+          {
+            "participant_uid": "validator-1::12201111111111111111111111111111111111111111111111111111111111111111",
+            "permission": "confirmation"
+          },
+          {
+            "participant_uid": "validator-2::12202222222222222222222222222222222222222222222222222222222222222222",
+            "permission": "confirmation"
+          },
+          {
+            "participant_uid": "validator-3::12203333333333333333333333333333333333333333333333333333333333333333",
+            "permission": "confirmation"
+          }
+        ],
+        "confirmation_threshold": 2,
+        "signing_keys": [
+          "1220a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1",
+          "1220a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2",
+          "1220a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3"
+        ],
+        "signing_threshold": 2,
+        "warning": null
+      }
+    },
+    {
+      "transaction_hash": "1220f2f2f2f2f2f2f2f2f2f2f2f2f2f2f2f2f2f2f2f2f2f2f2f2f2f2f2f2f2f2f2f2",
+      "party_id": "dapp-treasury::1220dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+      "state": "waiting",
+      "check_result": "1 of the 2 owner signatures the namespace needs are present",
+      "first_seen_at": 1790000000,
+      "updated_at": 1790000060,
+      "details": {
+        "party_id": "dapp-treasury::1220dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+        "serial": 1,
+        "owners": [
+          "1220e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1",
+          "1220e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2",
+          "1220e3e3e3e3e3e3e3e3e3e3e3e3e3e3e3e3e3e3e3e3e3e3e3e3e3e3e3e3e3e3e3e3"
+        ],
+        "owner_threshold": 2,
+        "owner_signatures": [
+          "1220e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1"
+        ],
+        "hosts": [
+          {
+            "participant_uid": "validator-1::12201111111111111111111111111111111111111111111111111111111111111111",
+            "permission": "confirmation"
+          },
+          {
+            "participant_uid": "validator-2::12202222222222222222222222222222222222222222222222222222222222222222",
+            "permission": "confirmation"
+          },
+          {
+            "participant_uid": "validator-3::12203333333333333333333333333333333333333333333333333333333333333333",
+            "permission": "confirmation"
+          }
+        ],
+        "confirmation_threshold": 2,
+        "signing_keys": [
+          "1220a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1",
+          "1220a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2",
+          "1220a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3"
+        ],
+        "signing_threshold": 2,
+        "warning": null
+      }
+    }
+  ]
+}

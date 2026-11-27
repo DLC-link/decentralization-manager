@@ -38,6 +38,9 @@ import { useExternalParties } from "./useExternalParties";
 import { ExternalPartyList } from "./components/ExternalPartyList";
 import { NotificationsView } from "./components/NotificationsView";
 import type { PartyActions } from "./components/NotificationsView";
+import { HostingRequests } from "./components/HostingRequests";
+import { HostingApprovalSettings } from "./components/HostingApprovalSettings";
+import { queuedCount, useHostingRequests } from "./useHostingRequests";
 import { useSnackbar } from "./contexts";
 import { API_BASE, ADMIN_ACCESS } from "./constants";
 import { authenticatedFetch, pingLatency } from "./api";
@@ -155,6 +158,7 @@ const App = () => {
   const externalParties = useExternalParties(
     activeTab === 0 && partiesView === "external",
   );
+  const hostingRequests = useHostingRequests();
   const [nodeConfig, setNodeConfig] = useState<NodeConfig | null>(null);
   const [networkConfig, setNetworkConfig] = useState<NetworkConfig | null>(
     null,
@@ -1021,7 +1025,8 @@ const App = () => {
       (sum, p) => sum + p.actions.length + p.domainActions.length,
       0,
     ) +
-    workflowRuns.length;
+    workflowRuns.length +
+    queuedCount(hostingRequests.requests);
 
   const selectedParty = selectedPartyId
     ? parties.find((p) => p.party_id === selectedPartyId)
@@ -1551,6 +1556,8 @@ const App = () => {
                   <ConfigTabSkeleton />
                 </Box>
               )}
+              <Divider />
+              <HostingApprovalSettings />
             </>
           ) : (
             <Box sx={{ p: 3 }}>
@@ -1572,6 +1579,12 @@ const App = () => {
             flexDirection: "column",
           }}
         >
+          <HostingRequests
+            requests={hostingRequests.requests}
+            error={hostingRequests.error}
+            selfParticipantId={nodeConfig?.node.participant_id}
+            onChanged={() => void hostingRequests.refresh()}
+          />
           <NotificationsView
             pendingInvitations={pendingInvitations}
             partyActions={partyActions}

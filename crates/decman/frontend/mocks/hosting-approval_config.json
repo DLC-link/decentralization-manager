@@ -1,0 +1,13 @@
+{
+  "config": {
+    "mode": "manual",
+    "on_policy_fail": "manual",
+    "allowed_owners": [],
+    "allowed_cohosts": [],
+    "min_hosts": 2,
+    "max_parties": null,
+    "max_approvals_per_day": null
+  },
+  "updated_at": 1790000000,
+  "updated_by": "operator@example.com"
+}
