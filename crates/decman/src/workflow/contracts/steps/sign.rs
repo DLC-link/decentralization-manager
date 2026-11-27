@@ -408,6 +408,7 @@ fn decode_peer_keys(bytes: &[u8], node_id: &str) -> Result<Vec<SigningPublicKey>
     Ok(keys)
 }
 
+/// Decode a sequence of `varint(len)||proto` messages from a byte slice.
 fn read_all_messages_from_bytes<M: prost::Message + Default>(data: &[u8]) -> Result<Vec<M>> {
     let mut cursor = data;
     let mut messages = Vec::new();

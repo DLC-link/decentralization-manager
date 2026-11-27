@@ -1012,9 +1012,8 @@ export const GovernanceSection = ({
     </>
   );
 
-  // Fetch InstrumentConfiguration contracts (a.k.a. "our tokens"). Used by
-  // Mint/Burn (for instrument_id + instrument_configuration_cid) and by
-  // set_provider_app_reward_beneficiaries (for instrument_configuration_cid).
+  // Fetch InstrumentConfiguration contracts (a.k.a. "our tokens") for the
+  // proposal types that pick an instrument. The effect below lists them.
   const fetchInstruments = useCallback(async () => {
     setInstrumentsLoading(true);
     try {
