@@ -16,6 +16,8 @@
 //! credential at all, so onboarding no longer depends on how a node's ledger users
 //! happen to be provisioned.
 
+use std::collections::HashSet;
+
 use anyhow::Context;
 use canton_proto_rs::com::digitalasset::canton::{
     crypto::v30::{
@@ -734,6 +736,8 @@ pub struct HostedExternalParty {
     pub onboarding: bool,
     /// The participants the mapping names, in the order it lists them.
     pub hosts: Vec<HostedExternalPartyHost>,
+    /// Whether this node hosts the party through hosting approval.
+    pub hosting_approval: bool,
 }
 
 /// One participant named by a hosted external party's mapping. `permission` is
@@ -755,13 +759,17 @@ fn timestamp_to_rfc3339(ts: &prost_types::Timestamp) -> String {
 
 /// List the external parties this participant hosts with Confirmation permission,
 /// from its own topology (tokenless Admin API). External = a self-owned
-/// single-key namespace: excludes decentralized parties (their namespace is a
-/// `DecentralizedNamespaceDefinition`) and this node's own local namespace.
+/// single-key namespace, or a party in `approved`: the parties this node hosts
+/// through hosting approval, whose namespace may be decentralized. Every other
+/// decentralized party, and this node's own local namespace, is left out.
 ///
 /// # Errors
 /// Returns an error if the synchronizer id cannot be resolved or a topology RPC
 /// fails.
-pub async fn list_hosted_external_parties(config: &NodeConfig) -> Result<Vec<HostedExternalParty>> {
+pub async fn list_hosted_external_parties(
+    config: &NodeConfig,
+    approved: &HashSet<String>,
+) -> Result<Vec<HostedExternalParty>> {
     let synchronizer_id = utils::get_synchronizer_id(config).await?;
     let self_uid = config.participant_id().to_string();
     let own_namespace = self_uid
@@ -771,7 +779,7 @@ pub async fn list_hosted_external_parties(config: &NodeConfig) -> Result<Vec<Hos
     let mut client = TopologyManagerReadServiceClient::new(config.admin_channel().await?)
         .max_decoding_message_size(utils::MAX_GRPC_MESSAGE_SIZE);
 
-    let decentralized: std::collections::HashSet<String> = client
+    let decentralized: HashSet<String> = client
         .list_decentralized_namespace_definition(tonic::Request::new(
             ListDecentralizedNamespaceDefinitionRequest {
                 base_query: Some(party_query(&synchronizer_id, false)),
@@ -813,9 +821,13 @@ pub async fn list_hosted_external_parties(config: &NodeConfig) -> Result<Vec<Hos
             continue;
         };
         let fingerprint = fingerprint.to_string();
-        // Skip this node's own local namespace and any decentralized party — what
-        // remains is an external party with a self-owned single-key namespace.
-        if fingerprint == own_namespace || decentralized.contains(&fingerprint) {
+        let hosting_approval = approved.contains(&mapping.party);
+        // Skip this node's own local namespace and any decentralized party it
+        // does not host through hosting approval. A governance party changes
+        // hosts only through its own workflows.
+        if fingerprint == own_namespace
+            || (decentralized.contains(&fingerprint) && !hosting_approval)
+        {
             continue;
         }
         let hosts = mapping
@@ -834,6 +846,7 @@ pub async fn list_hosted_external_parties(config: &NodeConfig) -> Result<Vec<Hos
             created_at,
             onboarding,
             hosts,
+            hosting_approval,
         });
     }
     Ok(parties)
@@ -1340,5 +1353,64 @@ mod tests {
         if validate_onboarding_topology(&test_config(), &bundle).is_ok() {
             panic!("an empty bundle must be refused");
         }
+    }
+}
+
+/// The External Parties scan, against a fake participant.
+#[cfg(test)]
+mod hosted_party_listing {
+    use canton_proto_rs::com::digitalasset::canton::protocol::v30::DecentralizedNamespaceDefinition;
+
+    use super::*;
+    use crate::signing::{custody::SoftwareKeys, fake_admin_api::FakeAdminApi};
+
+    fn hosted(party: String) -> PartyToParticipant {
+        PartyToParticipant {
+            party,
+            threshold: 1,
+            participants: vec![HostingParticipant {
+                participant_uid: FakeAdminApi::participant_id().to_string(),
+                permission: ParticipantPermission::Confirmation as i32,
+                onboarding: None,
+            }],
+            party_signing_keys: None,
+        }
+    }
+
+    fn decentralized(fake: &FakeAdminApi, namespace: &str) {
+        fake.publish_namespace(
+            1,
+            DecentralizedNamespaceDefinition {
+                decentralized_namespace: namespace.to_string(),
+                threshold: 1,
+                owners: vec![format!("1220{}", "e1".repeat(32))],
+            },
+        );
+    }
+
+    /// A decentralized party shows only when this node took it on through
+    /// hosting approval. A governance party stays out.
+    #[tokio::test]
+    async fn lists_approved_decentralized_parties_and_marks_them() -> anyhow::Result<()> {
+        let fake = FakeAdminApi::start(Vec::new()).await?;
+        let node = fake.node(SoftwareKeys::Allowed, false).await?;
+        let wallet = format!("wallet::1220{}", "a1".repeat(32));
+        let approved = format!("dapp::1220{}", "d1".repeat(32));
+        let governance = format!("gov::1220{}", "d2".repeat(32));
+        decentralized(&fake, &format!("1220{}", "d1".repeat(32)));
+        decentralized(&fake, &format!("1220{}", "d2".repeat(32)));
+        for party in [&wallet, &approved, &governance] {
+            fake.publish_p2p(1, hosted(party.clone()));
+        }
+
+        let listed =
+            list_hosted_external_parties(&node.config, &HashSet::from([approved.clone()])).await?;
+
+        let rows: Vec<(String, bool)> = listed
+            .into_iter()
+            .map(|party| (party.party_id, party.hosting_approval))
+            .collect();
+        assert_eq!(rows, vec![(wallet, false), (approved, true)]);
+        Ok(())
     }
 }

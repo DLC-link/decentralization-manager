@@ -333,6 +333,22 @@ pub async fn approved_party_count(db: &SqlitePool) -> Result<u64> {
     Ok(u64::try_from(count)?)
 }
 
+/// Whether this node approved or hosts `party_id` through hosting approval.
+///
+/// # Errors
+/// Returns an error if the read fails.
+pub async fn hosts_through_approval(db: &SqlitePool, party_id: &str) -> Result<bool> {
+    let row: Option<(i64,)> = sqlx::query_as(
+        "SELECT 1 FROM hosting_requests WHERE party_id = ? AND state IN (?, ?) LIMIT 1",
+    )
+    .bind(party_id)
+    .bind(APPROVED[0].as_str())
+    .bind(APPROVED[1].as_str())
+    .fetch_optional(db)
+    .await?;
+    Ok(row.is_some())
+}
+
 /// The parties this node approved or hosts through hosting approval.
 ///
 /// # Errors
@@ -699,6 +715,9 @@ mod tests {
         seed(&db, "1220a5", "s::1220dd", HostingRequestState::Declined).await?;
 
         assert_eq!(approved_party_count(&db).await?, 2);
+        assert!(hosts_through_approval(&db, "p::1220dd").await?);
+        assert!(!hosts_through_approval(&db, "r::1220dd").await?);
+        assert!(!hosts_through_approval(&db, "s::1220dd").await?);
         assert_eq!(
             approved_party_ids(&db).await?,
             HashSet::from(["p::1220dd".to_string(), "q::1220dd".to_string()])

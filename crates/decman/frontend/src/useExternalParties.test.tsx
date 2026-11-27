@@ -26,6 +26,7 @@ const WALLET: ExternalPartyInfo = {
   host_count: 1,
   created_at: undefined,
   onboarding: false,
+  hosting_approval: false,
   hosts: [{ participant_uid: "node::namespace", permission: "confirmation" }],
 };
 const snapshot = (parties: ExternalPartyInfo[] = [], extra = {}) =>

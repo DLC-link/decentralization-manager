@@ -503,6 +503,9 @@ pub struct ExternalPartyInfo {
     /// nodes host the party rather than only how many. Ordered as the mapping
     /// lists them.
     pub hosts: Vec<ExternalPartyHost>,
+    /// Whether this node hosts the party through hosting approval. Such a
+    /// party may have a decentralized namespace.
+    pub hosting_approval: bool,
 }
 
 /// One participant named by an external party's `PartyToParticipant` mapping.

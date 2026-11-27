@@ -8,9 +8,16 @@ use std::{
 
 use actix_web::web;
 use chrono::{DateTime, Utc};
+use sqlx::SqlitePool;
 
 use super::AppState;
-use crate::workflow::external_party::steps::{HostedExternalParty, list_hosted_external_parties};
+use crate::{
+    config::NodeConfig,
+    workflow::{
+        external_party::steps::{HostedExternalParty, list_hosted_external_parties},
+        hosting_approval,
+    },
+};
 
 /// How long requests wait after a failed scan before one starts another. A
 /// shorter snapshot TTL shortens this too.
@@ -70,7 +77,7 @@ async fn scan(data: web::Data<AppState>) {
     // Never hold the cache lock over RPCs.
     let result = match tokio::time::timeout(
         SCAN_TIMEOUT,
-        list_hosted_external_parties(&guard.data.config),
+        list_parties(&guard.data.config, &guard.data.db),
     )
     .await
     {
@@ -92,6 +99,16 @@ async fn scan(data: web::Data<AppState>) {
         }
     }
     guard.result = Some(result);
+}
+
+/// The parties this node hosts, including the decentralized ones it took on
+/// through hosting approval.
+async fn list_parties(
+    config: &NodeConfig,
+    db: &SqlitePool,
+) -> anyhow::Result<Vec<HostedExternalParty>> {
+    let approved = hosting_approval::db::approved_party_ids(db).await?;
+    list_hosted_external_parties(config, &approved).await
 }
 
 /// Ends the scan when dropped. A scan task that panics or is dropped then
@@ -188,6 +205,7 @@ mod tests {
             created_at: None,
             onboarding: false,
             hosts: vec![],
+            hosting_approval: false,
         }
     }
 

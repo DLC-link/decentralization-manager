@@ -33,6 +33,7 @@ const PARTY_ROW: ExternalPartyInfo = {
   host_count: 3,
   created_at: undefined,
   onboarding: false,
+  hosting_approval: false,
   hosts: [],
 };
 
