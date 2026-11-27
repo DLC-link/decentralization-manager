@@ -3,6 +3,7 @@ pub mod change_threshold;
 pub mod contracts;
 pub mod dars;
 pub mod external_party;
+pub mod hosting_approval;
 pub mod kick;
 pub mod onboarding;
 pub mod party_replication;

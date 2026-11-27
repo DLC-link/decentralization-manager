@@ -506,7 +506,7 @@ pub struct ExternalPartyInfo {
 }
 
 /// One participant named by an external party's `PartyToParticipant` mapping.
-#[derive(Serialize)]
+#[derive(Clone, Debug, Deserialize, Serialize)]
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[cfg_attr(feature = "typegen", derive(ts_rs::TS), ts(optional_fields))]
 pub struct ExternalPartyHost {
@@ -529,6 +529,38 @@ pub struct ExternalPartiesResponse {
     pub refreshing: bool,
     /// Why the latest scan failed, when `parties` comes from an earlier one.
     pub refresh_error: Option<String>,
+}
+
+// ============================================================================
+// Hosting approval DTOs
+// ============================================================================
+
+/// What a hosting proposal asks of this node, decoded for the operator.
+#[derive(Clone, Debug, Default, Deserialize, Serialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+#[cfg_attr(feature = "typegen", derive(ts_rs::TS), ts(optional_fields))]
+pub struct HostingRequestDetails {
+    /// The party the proposal would create.
+    pub party_id: String,
+    /// The serial of the proposed transaction.
+    pub serial: u32,
+    /// The owners of the party's namespace: the members of a decentralized
+    /// namespace, or the one key of a single-key namespace.
+    pub owners: Vec<String>,
+    /// How many owner signatures the namespace needs.
+    pub owner_threshold: u32,
+    /// The owners whose signatures the proposal carries.
+    pub owner_signatures: Vec<String>,
+    /// Every host the mapping names, this node included.
+    pub hosts: Vec<ExternalPartyHost>,
+    /// How many hosts must confirm a transaction of the party.
+    pub confirmation_threshold: u32,
+    /// The fingerprints of the party's signing keys.
+    pub signing_keys: Vec<String>,
+    /// How many signing keys must sign a transaction of the party.
+    pub signing_threshold: u32,
+    /// A property the operator should know before approving.
+    pub warning: Option<String>,
 }
 
 // ============================================================================

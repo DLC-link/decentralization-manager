@@ -246,10 +246,6 @@ pub(crate) enum ThresholdCap {
     /// One less than the hosts, so a host can still leave on its own key.
     BelowHosts,
     /// Every host, which is Canton's own limit.
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "the hosting approval checks are its first caller")
-    )]
     AllHosts,
 }
 
