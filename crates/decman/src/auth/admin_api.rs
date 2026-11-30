@@ -378,16 +378,18 @@ impl Service<http::Request<Body>> for AdminChannel {
         let auth = self.auth.clone();
         Box::pin(async move {
             if let Some(auth) = auth {
+                // tonic finds these Statuses in the error chain and returns
+                // them to the caller as is. They are UNAVAILABLE, not
+                // UNAUTHENTICATED, because the call never reached Canton: the
+                // node health probe must not report the Admin API as answering.
                 let token = auth.token().await.map_err(|e| {
-                    // tonic finds this Status in the error chain and returns
-                    // it to the caller as is.
-                    tonic::Status::unauthenticated(format!(
+                    tonic::Status::unavailable(format!(
                         "could not get a token for the Canton Admin API: {e:#}"
                     ))
                 })?;
                 let value =
                     http::HeaderValue::try_from(format!("Bearer {token}")).map_err(|_| {
-                        tonic::Status::unauthenticated(
+                        tonic::Status::unavailable(
                             "the IdP returned an Admin API token that is not a valid header value",
                         )
                     })?;
@@ -765,7 +767,7 @@ mod tests {
             .await
             .expect_err("no token, so no call");
 
-        assert_eq!(status.code(), tonic::Code::Unauthenticated, "{status:?}");
+        assert_eq!(status.code(), tonic::Code::Unavailable, "{status:?}");
         let message = status.message();
         assert!(
             message.contains("http://127.0.0.1:1/.well-known/openid-configuration"),
@@ -993,7 +995,7 @@ mod tests {
         let status = get_id(&node.config)
             .await
             .expect_err("the IdP refused the client");
-        assert_eq!(status.code(), tonic::Code::Unauthenticated, "{status:?}");
+        assert_eq!(status.code(), tonic::Code::Unavailable, "{status:?}");
         assert!(status.message().contains("invalid_client"), "{status:?}");
         assert!(!status.message().contains("s3cret-value"), "{status:?}");
         assert!(fake.authorization_headers().is_empty());
