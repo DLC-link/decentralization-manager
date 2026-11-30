@@ -10,7 +10,7 @@ use std::{
     fmt::{self, Write as _},
     sync::Arc,
     task::{Context, Poll},
-    time::Duration,
+    time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
 use anyhow::{Context as _, bail};
@@ -68,8 +68,9 @@ pub struct AdminApiAuthSettings<'a> {
 impl AdminApiAuthConfig {
     /// The credentials, or `None` when the operator set none of them.
     ///
-    /// An empty value counts as unset, because a manifest often keeps a
-    /// variable with an empty value.
+    /// A blank value counts as unset, because a manifest often keeps a
+    /// variable with an empty value. Any other value is kept byte for byte,
+    /// so a secret with spaces at either end reaches the IdP unchanged.
     ///
     /// # Errors
     ///
@@ -78,7 +79,7 @@ impl AdminApiAuthConfig {
     /// credential would otherwise fail later, on the first Admin API call.
     pub fn from_settings(settings: AdminApiAuthSettings<'_>) -> Result<Option<Self>> {
         fn given(value: Option<&str>) -> Option<&str> {
-            value.map(str::trim).filter(|v| !v.is_empty())
+            value.filter(|v| !v.trim().is_empty())
         }
         let required = [
             ("DECPM_CANTON_ADMIN_AUTH_URL", given(settings.url)),
@@ -258,10 +259,13 @@ impl AdminApiAuth {
         if state.token.is_none() {
             self.log_identity(&value);
         }
+        // `expires_in` is optional in RFC 6749. A JWT still carries its own
+        // expiry, which beats a guess.
+        let expires_in = response.expires_in.or_else(|| jwt_expires_in(&value));
         state.token = Some(CachedToken {
             value: value.clone(),
-            refresh_at: fetched_at + refresh_after(response.expires_in),
-            expires_at: fetched_at + lifetime(response.expires_in),
+            refresh_at: fetched_at + refresh_after(expires_in),
+            expires_at: fetched_at + lifetime(expires_in),
         });
         Ok(value)
     }
@@ -401,12 +405,23 @@ fn form_encoded(value: &str) -> String {
     encoded
 }
 
-/// The `sub` and `aud` claims of a JWT, read without checking the signature.
-/// They are only logged; the participant does the checking.
-fn token_identity(token: &str) -> Option<(String, String)> {
+/// The claims of a JWT, read without checking the signature. DecMan only
+/// logs them and times its refresh by them; the participant does the checking.
+fn jwt_claims(token: &str) -> Option<serde_json::Value> {
     let payload = token.split('.').nth(1)?;
-    let claims: serde_json::Value =
-        serde_json::from_slice(&URL_SAFE_NO_PAD.decode(payload).ok()?).ok()?;
+    serde_json::from_slice(&URL_SAFE_NO_PAD.decode(payload).ok()?).ok()
+}
+
+/// Seconds until a JWT's `exp`, or 0 once it has passed.
+fn jwt_expires_in(token: &str) -> Option<u64> {
+    let exp = jwt_claims(token)?.get("exp")?.as_u64()?;
+    let now = SystemTime::now().duration_since(UNIX_EPOCH).ok()?.as_secs();
+    Some(exp.saturating_sub(now))
+}
+
+/// The `sub` and `aud` claims of a JWT.
+fn token_identity(token: &str) -> Option<(String, String)> {
+    let claims = jwt_claims(token)?;
     let sub = claims.get("sub")?.as_str()?.to_string();
     let aud = match claims.get("aud") {
         Some(serde_json::Value::String(aud)) => aud.clone(),
@@ -1075,6 +1090,42 @@ mod tests {
 
         assert_eq!(auth.token().await?, "no-expiry");
         assert_eq!(auth.token().await?, "no-expiry");
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_jwt_without_expires_in_is_kept_only_until_its_exp() -> Result<()> {
+        let server = idp().await;
+        let now = SystemTime::now().duration_since(UNIX_EPOCH)?.as_secs();
+        let expired = jwt(serde_json::json!({ "sub": "decman-admin", "exp": now - 1 }));
+        Mock::given(method("POST"))
+            .and(path("/token"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "access_token": expired,
+                "token_type": "Bearer",
+            })))
+            .expect(2)
+            .mount(&server)
+            .await;
+        let auth = AdminApiAuth::new(config(&server))?;
+
+        auth.token().await?;
+        auth.token().await?;
+
+        assert_eq!(jwt_expires_in(&expired), Some(0));
+        let later = jwt(serde_json::json!({ "exp": now + 600 }));
+        assert!(jwt_expires_in(&later).is_some_and(|secs| (590..=600).contains(&secs)));
+        Ok(())
+    }
+
+    #[test]
+    fn a_secret_is_kept_byte_for_byte() -> Result<()> {
+        let config = AdminApiAuthConfig::from_settings(AdminApiAuthSettings {
+            client_secret: Some(" s3cret with spaces "),
+            ..full_settings()
+        })?
+        .context("all four are set")?;
+        assert_eq!(config.client_secret, " s3cret with spaces ");
         Ok(())
     }
 
