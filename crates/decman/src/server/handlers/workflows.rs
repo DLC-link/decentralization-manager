@@ -8815,26 +8815,55 @@ mod tests {
 
     /// The peer adds up the DAR bytes and refuses a run above
     /// `MAX_DAR_PULL_TOTAL`. The coordinator also counts the names and the
-    /// framing, so it never starts a run that a peer refuses.
+    /// framing, so it never starts a run that a peer refuses. A bundle of
+    /// exactly the cap passes, and one byte more is refused.
     #[test]
     fn a_set_within_the_run_cap_passes_and_one_above_it_is_refused() {
-        let dar = 15 * 1024 * 1024;
-        let names: Vec<String> = (0..18).map(|n| format!("package-{n:02}.dar")).collect();
-        let set = |count: usize| -> Vec<(&str, usize)> {
-            names[..count]
+        let names: Vec<String> = (0..17).map(|n| format!("package-{n:02}.dar")).collect();
+        let framing = 4 + names.iter().map(|name| 8 + name.len()).sum::<usize>();
+        // DARs within the chunked limit whose bundle takes `bundle_len` bytes.
+        let set = |bundle_len: usize| -> Vec<(&str, usize)> {
+            let mut left = bundle_len - framing;
+            names
                 .iter()
-                .map(|name| (name.as_str(), dar))
+                .map(|name| {
+                    let len = left.min(MAX_CHUNKED_TOTAL_SIZE);
+                    left -= len;
+                    (name.as_str(), len)
+                })
                 .collect()
         };
+        for bundle_len in [MAX_DAR_PULL_TOTAL, MAX_DAR_PULL_TOTAL + 1] {
+            let files = set(bundle_len);
+            assert_eq!(
+                utils::encoded_files_len(files.iter().map(|(name, len)| (name.len(), *len))),
+                Some(bundle_len)
+            );
+        }
+
         assert_eq!(
-            dar_set_refusal(&set(17), MAX_CHUNKED_TOTAL_SIZE, MAX_DAR_PULL_TOTAL),
+            dar_set_refusal(
+                &set(MAX_DAR_PULL_TOTAL),
+                MAX_CHUNKED_TOTAL_SIZE,
+                MAX_DAR_PULL_TOTAL
+            ),
             None
         );
-        let refusal = dar_set_refusal(&set(18), MAX_CHUNKED_TOTAL_SIZE, MAX_DAR_PULL_TOTAL)
-            .unwrap_or_default();
+        let refusal = dar_set_refusal(
+            &set(MAX_DAR_PULL_TOTAL + 1),
+            MAX_CHUNKED_TOTAL_SIZE,
+            MAX_DAR_PULL_TOTAL,
+        )
+        .unwrap_or_default();
         assert!(refusal.contains("too large for one run"), "{refusal}");
         assert!(
-            refusal.contains(&format!("the limit of {MAX_DAR_PULL_TOTAL} bytes")),
+            refusal.contains(&format!("take {} bytes", MAX_DAR_PULL_TOTAL + 1)),
+            "{refusal}"
+        );
+        assert!(
+            refusal.contains(&format!(
+                "That is 1 bytes over the limit of {MAX_DAR_PULL_TOTAL} bytes"
+            )),
             "{refusal}"
         );
         assert!(refusal.contains("several runs"), "{refusal}");
@@ -8890,10 +8919,11 @@ mod tests {
     }
 
     /// One DAR one byte above the chunked limit. The run is refused before it
-    /// is registered, so no peer is invited.
+    /// is registered, so no peer is invited, even one that pulls each DAR.
     #[sqlx::test(migrator = "MIGRATOR")]
     async fn an_oversized_distribute_sends_no_invitation(pool: SqlitePool) -> Result {
-        let data = state_on(pool.clone()).await?;
+        let (data, _root, received) =
+            state_with_health_peer(pool.clone(), crate::consts::FEATURES).await?;
         let size = MAX_CHUNKED_TOTAL_SIZE + 1;
 
         let (status, body) = post_dars(data.clone(), &[dar("big.dar", size)]).await?;
@@ -8910,6 +8940,7 @@ mod tests {
                 .is_empty()
         );
         assert!(data.workflows.snapshot().is_empty());
+        assert_eq!(received.count(&pid(2)?, MessageType::InviteDars), 0);
         Ok(())
     }
 
@@ -8993,6 +9024,15 @@ mod tests {
         data: web::Data<AppState>,
         files: &[DarFile],
     ) -> Result<(StatusCode, String)> {
+        post_dars_to(data, files, &[pid(2)?]).await
+    }
+
+    /// Ask `data` to distribute `files` to `peers`.
+    async fn post_dars_to(
+        data: web::Data<AppState>,
+        files: &[DarFile],
+        peers: &[CantonId],
+    ) -> Result<(StatusCode, String)> {
         let app = actix_test::init_service(
             App::new()
                 .app_data(web::JsonConfig::default().limit(100 * 1024 * 1024))
@@ -9004,21 +9044,88 @@ mod tests {
             .uri("/dars/distribute")
             .set_json(serde_json::json!({
                 "dar_files": files,
-                "peer_ids": [pid(2)?],
+                "peer_ids": peers,
             }))
             .to_request();
         request.extensions_mut().insert(admin());
         Ok(status_and_body(actix_test::call_service(&app, request).await).await)
     }
 
-    /// A node with `pid(1)` as itself and one peer, `pid(2)`, served on this
-    /// host. The peer answers every Noise request with a `Health` reply on
-    /// this build that lists `features`. The returned directory holds the
-    /// node's Noise key.
-    async fn state_with_health_peer(
+    /// Ask `data` to distribute the DAR on its participant that holds
+    /// `package_id` to `peers`.
+    async fn post_package(
+        data: web::Data<AppState>,
+        package_id: &str,
+        peers: &[CantonId],
+    ) -> Result<(StatusCode, String)> {
+        let app =
+            actix_test::init_service(App::new().app_data(data).service(start_dars_for_package))
+                .await;
+        let request = actix_test::TestRequest::post()
+            .uri("/dars/distribute-package")
+            .set_json(serde_json::json!({
+                "package_id": package_id,
+                "peer_ids": peers,
+            }))
+            .to_request();
+        request.extensions_mut().insert(admin());
+        Ok(status_and_body(actix_test::call_service(&app, request).await).await)
+    }
+
+    /// How a test peer answers the coordinator's Noise requests.
+    #[derive(Clone, Copy)]
+    enum TestPeer {
+        /// Every request gets a `Health` reply on this build that lists these
+        /// features.
+        Lists(&'static [&'static str]),
+        /// The peer takes each connection and never answers.
+        Silent,
+    }
+
+    /// The type of each Noise message the test peers received, with the peer.
+    #[derive(Clone, Default)]
+    struct Received(Arc<std::sync::Mutex<Vec<(CantonId, MessageType)>>>);
+
+    impl Received {
+        fn record(&self, peer: &CantonId, kind: MessageType) {
+            self.0
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .push((peer.clone(), kind));
+        }
+
+        /// How many messages of `kind` reached `peer`.
+        fn count(&self, peer: &CantonId, kind: MessageType) -> usize {
+            self.0
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .iter()
+                .filter(|(p, k)| p == peer && *k == kind)
+                .count()
+        }
+
+        /// Wait until a message of `kind` reaches `peer`. The coordinator
+        /// sends its invitations after it answers the start request.
+        async fn wait_for(&self, peer: &CantonId, kind: MessageType) -> Result {
+            for _ in 0..200 {
+                if self.count(peer, kind) > 0 {
+                    return Ok(());
+                }
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
+            anyhow::bail!("no {kind:?} reached {peer} within 10 seconds")
+        }
+    }
+
+    /// A node with `pid(1)` as itself and one peer for each of `peers`, from
+    /// `pid(2)` on, served on this host. `admin_api_port` is the port of the
+    /// node's participant admin API. The returned directory holds the node's
+    /// Noise key.
+    async fn state_with_peers(
         pool: SqlitePool,
-        features: &[&str],
-    ) -> Result<(web::Data<AppState>, tempfile::TempDir)> {
+        peers: &[TestPeer],
+        admin_api_port: Option<u16>,
+    ) -> Result<(web::Data<AppState>, tempfile::TempDir, Received)> {
         use tokio_noise::handshakes::nn_psk2::Responder;
 
         let root = tempfile::tempdir()?;
@@ -9026,56 +9133,186 @@ mod tests {
             .map_err(|_| anyhow::anyhow!("a fresh test state has one owner"))?;
         let mut config = NodeConfig::default().with_root_dir(root.path());
         config.node.participant_id = Some(pid(1)?);
+        if let Some(port) = admin_api_port {
+            config.canton.admin_api_host = "127.0.0.1".to_string();
+            config.canton.admin_api_port = port;
+        }
+        if peers.iter().any(|peer| matches!(peer, TestPeer::Silent)) {
+            // The probe waits out this timeout on each attempt.
+            config.noise_retry.per_attempt_timeout_secs = 1;
+        }
         let keys = NoiseKeypair::generate();
         tokio::fs::create_dir_all(config.data_dir()).await?;
         keys.save_to_file(config.key_file_path()).await?;
 
-        let peer_keys = NoiseKeypair::generate();
-        let psk = *peer_keys.derive_psk(&keys.public_key);
-        let health = crate::server::health::HealthResponse {
-            participant_id: pid(2)?.to_string(),
-            in_workflow: false,
-            workflow: None,
-            workflow_count: 0,
-            version: crate::build_info::SEMVER.to_string(),
-            build_version: String::new(),
-            features: features.iter().map(ToString::to_string).collect(),
+        let received = Received::default();
+        let mut tx = pool.begin_transaction().await?;
+        for (tag, peer) in (2..).zip(peers) {
+            let id = pid(tag)?;
+            let peer_keys = NoiseKeypair::generate();
+            let psk = *peer_keys.derive_psk(&keys.public_key);
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+            let port = listener.local_addr()?.port();
+            match *peer {
+                TestPeer::Lists(features) => {
+                    let health = crate::server::health::HealthResponse {
+                        participant_id: id.to_string(),
+                        in_workflow: false,
+                        workflow: None,
+                        workflow_count: 0,
+                        version: crate::build_info::SEMVER.to_string(),
+                        build_version: String::new(),
+                        features: features.iter().map(ToString::to_string).collect(),
+                    }
+                    .to_payload();
+                    let received = received.clone();
+                    let id = id.clone();
+                    tokio::spawn(async move {
+                        while let Ok((socket, _)) = listener.accept().await {
+                            let health = health.clone();
+                            let received = received.clone();
+                            let id = id.clone();
+                            let _ = hyper_noise::server::serve_http(
+                                socket,
+                                Responder::new(move |_: &[u8]| Some(psk)),
+                                move |_: &[u8], request: hyper::Request<hyper::Body>| {
+                                    let health = health.clone();
+                                    let received = received.clone();
+                                    let id = id.clone();
+                                    async move {
+                                        let bytes =
+                                            hyper::body::to_bytes(request.into_body()).await?;
+                                        received.record(&id, Message::from_bytes(&bytes)?.msg_type);
+                                        let reply =
+                                            Message::new(MessageType::HealthResponse, health);
+                                        Ok::<_, anyhow::Error>(hyper::Response::new(
+                                            hyper::Body::from(reply.to_bytes()),
+                                        ))
+                                    }
+                                },
+                                Some(Duration::from_secs(5)),
+                            )
+                            .await;
+                        }
+                    });
+                }
+                TestPeer::Silent => {
+                    tokio::spawn(async move {
+                        let mut held = Vec::new();
+                        while let Ok((socket, _)) = listener.accept().await {
+                            held.push(socket);
+                        }
+                    });
+                }
+            }
+            tx.insert_peer(&crate::config::Peer {
+                participant_id: id,
+                name: format!("peer-{tag}"),
+                address: "127.0.0.1".to_string(),
+                port,
+                public_key: peer_keys.public_key_hex(),
+                party: None,
+            })
+            .await?;
         }
-        .to_payload();
+        Commitable::commit(tx).await?;
+        Ok((web::Data::new(AppState { config, ..state }), root, received))
+    }
+
+    /// A node with `pid(1)` as itself and one peer, `pid(2)`, that answers
+    /// every Noise request with a `Health` reply on this build that lists
+    /// `features`.
+    async fn state_with_health_peer(
+        pool: SqlitePool,
+        features: &'static [&'static str],
+    ) -> Result<(web::Data<AppState>, tempfile::TempDir, Received)> {
+        state_with_peers(pool, &[TestPeer::Lists(features)], None).await
+    }
+
+    /// The main package of the one DAR on a test participant.
+    const PACKAGE: &str = "test-package";
+
+    /// A participant admin API that holds one DAR, `dar`, whose main package
+    /// is [`PACKAGE`]. Returns its port.
+    async fn participant_with_dar(dar: Vec<u8>) -> Result<u16> {
+        use canton_proto_rs::com::digitalasset::canton::admin::participant::v30::{
+            DarDescription, GetDarResponse, GetPackageReferencesResponse,
+        };
+        use prost::Message as _;
+
+        let description = DarDescription {
+            main: PACKAGE.to_string(),
+            name: "test-package".to_string(),
+            version: "1.0.0".to_string(),
+            description: String::new(),
+        };
+        let references = GetPackageReferencesResponse {
+            dars: vec![description.clone()],
+        }
+        .encode_to_vec();
+        let get_dar = GetDarResponse {
+            payload: dar,
+            data: Some(description),
+        }
+        .encode_to_vec();
+        let replies = Arc::new((references, get_dar));
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
         let port = listener.local_addr()?.port();
         tokio::spawn(async move {
             while let Ok((socket, _)) = listener.accept().await {
-                let health = health.clone();
-                let _ = hyper_noise::server::serve_http(
-                    socket,
-                    Responder::new(move |_: &[u8]| Some(psk)),
-                    move |_: &[u8], _: hyper::Request<hyper::Body>| {
-                        let reply = Message::new(MessageType::HealthResponse, health.clone());
+                let replies = replies.clone();
+                let service =
+                    hyper::service::service_fn(move |request: hyper::Request<hyper::Body>| {
+                        let replies = replies.clone();
                         async move {
-                            Ok::<_, anyhow::Error>(hyper::Response::new(hyper::Body::from(
-                                reply.to_bytes(),
-                            )))
+                            let reply = match request.uri().path().rsplit_once('/') {
+                                Some((_, "GetPackageReferences")) => Some(replies.0.clone()),
+                                Some((_, "GetDar")) => Some(replies.1.clone()),
+                                _ => None,
+                            };
+                            grpc_reply(reply)
                         }
-                    },
-                    Some(std::time::Duration::from_secs(5)),
-                )
-                .await;
+                    });
+                tokio::spawn(
+                    hyper::server::conn::Http::new()
+                        .http2_only(true)
+                        .serve_connection(socket, service),
+                );
             }
         });
+        Ok(port)
+    }
 
-        let mut tx = pool.begin_transaction().await?;
-        tx.insert_peer(&crate::config::Peer {
-            participant_id: pid(2)?,
-            name: "peer-2".to_string(),
-            address: "127.0.0.1".to_string(),
-            port,
-            public_key: peer_keys.public_key_hex(),
-            party: None,
-        })
-        .await?;
-        Commitable::commit(tx).await?;
-        Ok((web::Data::new(AppState { config, ..state }), root))
+    /// A unary gRPC answer: `reply` in one frame, or UNIMPLEMENTED without it.
+    fn grpc_reply(reply: Option<Vec<u8>>) -> Result<hyper::Response<hyper::Body>> {
+        let (mut sender, body) = hyper::Body::channel();
+        let frame = match &reply {
+            Some(reply) => {
+                // A compression flag, a length, then the message.
+                let mut frame = vec![0];
+                frame.extend_from_slice(&u32::try_from(reply.len())?.to_be_bytes());
+                frame.extend_from_slice(reply);
+                Some(frame)
+            }
+            None => None,
+        };
+        let status = if reply.is_some() { "0" } else { "12" };
+        tokio::spawn(async move {
+            if let Some(frame) = frame
+                && sender.send_data(frame.into()).await.is_err()
+            {
+                return;
+            }
+            let mut trailers = hyper::HeaderMap::new();
+            trailers.insert(
+                "grpc-status",
+                hyper::header::HeaderValue::from_static(status),
+            );
+            sender.send_trailers(trailers).await.ok();
+        });
+        Ok(hyper::Response::builder()
+            .header(hyper::header::CONTENT_TYPE, "application/grpc")
+            .body(body)?)
     }
 
     /// Two DARs, each within the chunked limit, whose bundle is above it.
@@ -9091,7 +9328,7 @@ mod tests {
     /// run is refused before any invitation, and the refusal names the peer.
     #[sqlx::test(migrator = "MIGRATOR")]
     async fn a_large_set_is_refused_when_a_peer_cannot_pull_each_dar(pool: SqlitePool) -> Result {
-        let (data, _root) = state_with_health_peer(pool.clone(), &[ROTATE_KEY]).await?;
+        let (data, _root, received) = state_with_health_peer(pool.clone(), &[ROTATE_KEY]).await?;
 
         let (status, body) = post_dars(data.clone(), &a_set_above_the_chunked_limit()).await?;
 
@@ -9114,6 +9351,7 @@ mod tests {
                 .is_empty()
         );
         assert!(data.workflows.snapshot().is_empty());
+        assert_eq!(received.count(&pid(2)?, MessageType::InviteDars), 0);
         Ok(())
     }
 
@@ -9121,7 +9359,8 @@ mod tests {
     /// own, because the chunked limit then applies to one DAR.
     #[sqlx::test(migrator = "MIGRATOR")]
     async fn a_large_set_starts_when_every_peer_pulls_each_dar(pool: SqlitePool) -> Result {
-        let (data, _root) = state_with_health_peer(pool.clone(), crate::consts::FEATURES).await?;
+        let (data, _root, received) =
+            state_with_health_peer(pool.clone(), crate::consts::FEATURES).await?;
 
         let (status, body) = post_dars(data, &a_set_above_the_chunked_limit()).await?;
 
@@ -9132,18 +9371,189 @@ mod tests {
                 .len(),
             1
         );
-        Ok(())
+        received.wait_for(&pid(2)?, MessageType::InviteDars).await
     }
 
     /// An older peer still takes a set within the chunked limit as one
     /// bundle, so the feature check applies only above it.
     #[sqlx::test(migrator = "MIGRATOR")]
     async fn a_set_within_the_chunked_limit_starts_with_an_older_peer(pool: SqlitePool) -> Result {
-        let (data, _root) = state_with_health_peer(pool.clone(), &[]).await?;
+        let (data, _root, _received) = state_with_health_peer(pool.clone(), &[]).await?;
 
         let (status, body) = post_dars(data, &[dar("small.dar", 1024)]).await?;
 
         assert_eq!(status, StatusCode::ACCEPTED, "{body}");
+        Ok(())
+    }
+
+    /// The coordinator compares the bundle with the chunked limit, names and
+    /// framing included, because that is what an older peer receives. A
+    /// bundle of exactly the limit starts with an older peer. One byte more
+    /// needs `per-dar-pull`.
+    #[sqlx::test(migrator = "MIGRATOR")]
+    async fn an_older_peer_takes_a_bundle_up_to_the_chunked_limit(pool: SqlitePool) -> Result {
+        let (data, _root, received) = state_with_health_peer(pool.clone(), &[ROTATE_KEY]).await?;
+
+        let (status, body) = post_dars(
+            data.clone(),
+            &three_dars_of_bundle(MAX_CHUNKED_TOTAL_SIZE + 1),
+        )
+        .await?;
+
+        assert_eq!(status, StatusCode::CONFLICT, "{body}");
+        assert!(
+            body.contains(&format!("take {} bytes", MAX_CHUNKED_TOTAL_SIZE + 1)),
+            "{body}"
+        );
+        assert!(body.contains("cannot pull each DAR on its own"), "{body}");
+        assert_eq!(received.count(&pid(2)?, MessageType::InviteDars), 0);
+
+        let (status, body) = post_dars(data, &three_dars_of_bundle(MAX_CHUNKED_TOTAL_SIZE)).await?;
+
+        assert_eq!(status, StatusCode::ACCEPTED, "{body}");
+        received.wait_for(&pid(2)?, MessageType::InviteDars).await
+    }
+
+    /// The limit for one DAR counts its bytes, not its name. A DAR of exactly
+    /// the limit, with a long name, starts on a peer that pulls each DAR.
+    #[sqlx::test(migrator = "MIGRATOR")]
+    async fn a_dar_of_exactly_the_chunked_limit_starts(pool: SqlitePool) -> Result {
+        let (data, _root, received) =
+            state_with_health_peer(pool.clone(), crate::consts::FEATURES).await?;
+        let name = format!("{}.dar", "n".repeat(200));
+
+        let (status, body) = post_dars(data, &[dar(&name, MAX_CHUNKED_TOTAL_SIZE)]).await?;
+
+        assert_eq!(status, StatusCode::ACCEPTED, "{body}");
+        received.wait_for(&pid(2)?, MessageType::InviteDars).await
+    }
+
+    /// One peer that pulls each DAR does not let an older one through. The
+    /// refusal names only the older peer, and neither peer is invited. Each
+    /// peer gets one `Health` probe.
+    #[sqlx::test(migrator = "MIGRATOR")]
+    async fn a_large_set_is_refused_when_one_of_several_peers_cannot_pull_each_dar(
+        pool: SqlitePool,
+    ) -> Result {
+        let peers = [
+            TestPeer::Lists(crate::consts::FEATURES),
+            TestPeer::Lists(&[ROTATE_KEY]),
+        ];
+        let (data, _root, received) = state_with_peers(pool.clone(), &peers, None).await?;
+        let (new, older) = (pid(2)?, pid(3)?);
+
+        let (status, body) = post_dars_to(
+            data.clone(),
+            &a_set_above_the_chunked_limit(),
+            &[new.clone(), older.clone()],
+        )
+        .await?;
+
+        assert_eq!(status, StatusCode::CONFLICT, "{body}");
+        assert!(
+            body.contains(&format!("{older} (running version")),
+            "{body}"
+        );
+        assert!(!body.contains(&new.to_string()), "{body}");
+        assert!(
+            pool.get_workflow_runs_by_kind(WorkflowKind::Dars)
+                .await?
+                .is_empty()
+        );
+        for peer in [&new, &older] {
+            assert_eq!(received.count(peer, MessageType::InviteDars), 0);
+            assert_eq!(received.count(peer, MessageType::Health), 1);
+        }
+        Ok(())
+    }
+
+    /// A peer that does not answer its `Health` probe cannot show that it
+    /// pulls each DAR, so a large set is refused before any invitation.
+    #[sqlx::test(migrator = "MIGRATOR")]
+    async fn a_large_set_is_refused_when_a_peer_does_not_answer(pool: SqlitePool) -> Result {
+        let peers = [TestPeer::Lists(crate::consts::FEATURES), TestPeer::Silent];
+        let (data, _root, received) = state_with_peers(pool.clone(), &peers, None).await?;
+        let (new, silent) = (pid(2)?, pid(3)?);
+
+        let (status, body) = post_dars_to(
+            data.clone(),
+            &a_set_above_the_chunked_limit(),
+            &[new.clone(), silent.clone()],
+        )
+        .await?;
+
+        assert_eq!(status, StatusCode::CONFLICT, "{body}");
+        assert!(
+            body.contains(&format!("{silent} (could not verify")),
+            "{body}"
+        );
+        assert!(
+            pool.get_workflow_runs_by_kind(WorkflowKind::Dars)
+                .await?
+                .is_empty()
+        );
+        assert_eq!(received.count(&new, MessageType::InviteDars), 0);
+        Ok(())
+    }
+
+    /// `/dars/distribute-package` reads the DAR from the participant and
+    /// takes the same checks. A DAR of exactly the chunked limit fits one
+    /// transfer, but its bundle does not. An older peer cannot take it, and a
+    /// peer that pulls each DAR can.
+    #[sqlx::test(migrator = "MIGRATOR")]
+    async fn a_package_dar_at_the_chunked_limit_needs_a_peer_that_pulls_each_dar(
+        pool: SqlitePool,
+    ) -> Result {
+        let port = participant_with_dar(vec![0; MAX_CHUNKED_TOTAL_SIZE]).await?;
+        let peers = [
+            TestPeer::Lists(&[ROTATE_KEY]),
+            TestPeer::Lists(crate::consts::FEATURES),
+        ];
+        let (data, _root, received) = state_with_peers(pool.clone(), &peers, Some(port)).await?;
+        let (older, new) = (pid(2)?, pid(3)?);
+
+        let (status, body) =
+            post_package(data.clone(), PACKAGE, std::slice::from_ref(&older)).await?;
+
+        assert_eq!(status, StatusCode::CONFLICT, "{body}");
+        assert!(
+            body.contains(&format!("{older} (running version")),
+            "{body}"
+        );
+        assert!(body.contains("cannot pull each DAR on its own"), "{body}");
+        assert_eq!(received.count(&older, MessageType::InviteDars), 0);
+
+        let (status, body) = post_package(data, PACKAGE, std::slice::from_ref(&new)).await?;
+
+        assert_eq!(status, StatusCode::ACCEPTED, "{body}");
+        received.wait_for(&new, MessageType::InviteDars).await?;
+        assert_eq!(received.count(&older, MessageType::InviteDars), 0);
+        Ok(())
+    }
+
+    /// A package DAR above the chunked limit is refused by name before any
+    /// peer hears of it.
+    #[sqlx::test(migrator = "MIGRATOR")]
+    async fn a_package_dar_above_the_chunked_limit_is_refused(pool: SqlitePool) -> Result {
+        let size = MAX_CHUNKED_TOTAL_SIZE + 1;
+        let port = participant_with_dar(vec![0; size]).await?;
+        let peers = [TestPeer::Lists(crate::consts::FEATURES)];
+        let (data, _root, received) = state_with_peers(pool.clone(), &peers, Some(port)).await?;
+
+        let (status, body) = post_package(data, PACKAGE, &[pid(2)?]).await?;
+
+        assert_eq!(status, StatusCode::PAYLOAD_TOO_LARGE, "{body}");
+        assert!(
+            body.contains("test-package-1.0.0.dar is too large to distribute"),
+            "{body}"
+        );
+        assert!(body.contains(&format!("It takes {size} bytes")), "{body}");
+        assert!(
+            pool.get_workflow_runs_by_kind(WorkflowKind::Dars)
+                .await?
+                .is_empty()
+        );
+        assert_eq!(received.count(&pid(2)?, MessageType::InviteDars), 0);
         Ok(())
     }
 
