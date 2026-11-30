@@ -1,37 +1,41 @@
-//! DecMan against a Canton Admin API that requires a bearer token.
+//! DecMan against a participant that requires a token on its Admin API.
 //!
-//! Splice lets a participant require a JWT on its Admin API, and Splice
-//! 0.11.0 turns that on by default. Before DecMan could send a token, every
-//! Admin API call failed with `UNAUTHENTICATED`. The first such call is the
-//! participant-id lookup at startup, so the node never came up at all.
+//! The phase turns on the SV participant's Admin API check and restarts
+//! Canton. The participant then accepts only HS256 tokens signed with the
+//! secret in `integration-tests/env.sh`, for its audience, from a listed user.
+//! Each listed user may call the services that Splice's participant image
+//! allows.
 //!
-//! The localnet stack serves its Admin API without auth. This phase puts an
-//! auth gate (`common::admin_auth_gate`) in front of P3's Canton Admin port,
-//! with a fake IdP that issues short-lived tokens. It first shows that the gate
-//! refuses a call without a token and a call with an expired token. It then
-//! restarts P3 with Admin API credentials and pointed at the gate. P3 must come
-//! up, make its Admin API calls through the gate, and send a new token once
-//! the old one is due.
+//! The phase first shows that the check is on: Canton accepts a valid token
+//! and refuses a missing, expired, misdirected, forged or unlisted one. P3's
+//! DecMan, still without credentials, must see the refusal. P3 then restarts
+//! with credentials from a fake IdP. It must start, keep its participant ID,
+//! serve Admin-API-backed responses, upload a DAR, and replace its token once
+//! the first one is due.
 //!
-//! P3 is put back on the plain Admin port before the phase returns, pass or
-//! fail, so later phases see the node they expect.
+//! It runs last because it restarts Canton and leaves the check on. By then
+//! P3 is out of every party, so the restarts touch no workflow. Localnet only.
 
-use std::time::Duration;
+use std::{path::Path, time::Duration};
 
-use anyhow::{Context, Result};
+use anyhow::Context;
+use base64::{Engine, engine::general_purpose::STANDARD as B64};
 use canton_proto_rs::com::digitalasset::canton::admin::participant::v30::{
     ParticipantStatusRequest, participant_status_service_client::ParticipantStatusServiceClient,
 };
 use common::api::DecentralizedPartiesResponse;
 use serde::Deserialize;
-use serde_json::Value;
+use serde_json::{Value, json};
 use tracing::info;
 
 use crate::common::{
-    Fixture,
-    admin_auth_gate::{self, AuthGate, FakeIdp},
-    processes::{self, NodeSpawn},
+    Fixture, TestTarget,
+    admin_auth_idp::{self, FakeIdp, LocalnetAdminAuth},
+    chaos, processes,
 };
+
+/// A DAR that P3 already holds, so the upload changes nothing on the ledger.
+const DAR: &str = "orphan-marker-0.1.0.dar";
 
 #[derive(Debug, Deserialize)]
 struct NodeSection {
@@ -43,205 +47,222 @@ struct NodeConfigResponse {
     node: NodeSection,
 }
 
-pub async fn run(f: &mut Fixture) -> Result<()> {
+pub async fn run(f: &mut Fixture) -> anyhow::Result<()> {
     info!("Phase: canton_admin_auth");
+    if !matches!(f.target, TestTarget::Localnet) {
+        info!("canton_admin_auth needs a localnet; skipping");
+        return Ok(());
+    }
 
-    let plain_spawn = f.node_spawn(3)?;
+    let auth = LocalnetAdminAuth::from_env()?;
+    let spawn = f.node_spawn(3)?;
+    let admin = format!("http://127.0.0.1:{}", spawn.canton_admin_port);
     let before: NodeConfigResponse = f
         .get_json(f.p3.http, "/node-config")
         .await
-        .context("GET /node-config on P3 before putting its Admin API behind auth")?;
+        .context("GET /node-config on P3 before the Admin API check is on")?;
 
-    let idp = FakeIdp::start().await;
-    let gate = AuthGate::start(plain_spawn.canton_admin_port, &idp)
-        .await
-        .context("starting the auth gate in front of P3's Canton Admin API")?;
-
-    gate_refuses_a_call_without_a_valid_token(&gate, &idp).await?;
-
-    let mut auth_spawn = plain_spawn.clone();
-    auth_spawn.canton_admin_port = gate.port;
-    auth_spawn.extra_env = vec![
-        (
-            "DECPM_CANTON_ADMIN_AUTH_URL".to_string(),
-            idp.well_known_url(),
-        ),
-        (
-            "DECPM_CANTON_ADMIN_AUTH_CLIENT_ID".to_string(),
-            admin_auth_gate::CLIENT_ID.to_string(),
-        ),
-        (
-            "DECPM_CANTON_ADMIN_AUTH_CLIENT_SECRET".to_string(),
-            admin_auth_gate::CLIENT_SECRET.to_string(),
-        ),
-        (
-            "DECPM_CANTON_ADMIN_AUTH_AUDIENCE".to_string(),
-            admin_auth_gate::AUDIENCE.to_string(),
-        ),
-        (
-            "DECPM_CANTON_ADMIN_AUTH_SCOPE".to_string(),
-            admin_auth_gate::SCOPE.to_string(),
-        ),
-    ];
-
-    let outcome =
-        serves_with_a_token(f, &auth_spawn, &before.node.participant_id, &idp, &gate).await;
-
-    // Restore before propagating: the rest of the suite needs P3 on its
-    // normal wiring whether or not the assertions held.
-    let restored = restore_plain(f, &plain_spawn).await;
-    outcome?;
-    restored
-}
-
-/// The gate must refuse a call without a token and a call with an expired
-/// one, or the rest of the phase proves nothing.
-async fn gate_refuses_a_call_without_a_valid_token(gate: &AuthGate, idp: &FakeIdp) -> Result<()> {
-    let expired = idp.issue_expired_token()?;
-    for (what, authorization) in [
-        ("no token", None),
-        ("an expired token", Some(format!("Bearer {expired}"))),
-    ] {
-        let mut client =
-            ParticipantStatusServiceClient::connect(format!("http://127.0.0.1:{}", gate.port))
-                .await
-                .context("connecting to the auth gate")?;
-        let mut request = tonic::Request::new(ParticipantStatusRequest {
-            synchronizer_id: None,
-        });
-        if let Some(value) = authorization {
-            request
-                .metadata_mut()
-                .insert("authorization", value.parse().context("token metadata")?);
-        }
-        let status = client
-            .participant_status(request)
+    turn_admin_auth_on().await?;
+    // The refusals below prove nothing while Canton is still starting, so a
+    // valid token must get through first.
+    chaos::poll_until(Duration::from_secs(180), || async {
+        Ok(participant_status(&admin, Some(&auth.token(60)?))
             .await
-            .err()
-            .with_context(|| format!("the auth gate let a call with {what} through"))?;
-        anyhow::ensure!(
-            status.code() == tonic::Code::Unauthenticated,
-            "the auth gate answered a call with {what} with {status:?}"
-        );
-    }
-    Ok(())
-}
+            .is_ok())
+    })
+    .await
+    .context("the SV participant did not accept a valid Admin API token after the restart")?;
+    the_participant_refuses_bad_tokens(&admin, &auth).await?;
+    decman_without_a_token_is_refused(f).await?;
 
-/// Restart P3 behind the auth gate with Admin API credentials, and require it
-/// to serve Admin-API-backed responses.
-async fn serves_with_a_token(
-    f: &mut Fixture,
-    auth_spawn: &NodeSpawn,
-    participant_id: &str,
-    idp: &FakeIdp,
-    gate: &AuthGate,
-) -> Result<()> {
-    let refused_before = gate.refused();
-    let current = current_pid(f)?;
-    info!(
-        "restarting P3 behind the auth gate on 127.0.0.1:{port}",
-        port = auth_spawn.canton_admin_port
-    );
-    let pid = processes::restart_node_explicit(auth_spawn, current, f)
+    let idp = FakeIdp::start(&auth).await;
+    let mut auth_spawn = spawn.clone();
+    auth_spawn.extra_env = idp.decman_env(&auth);
+    let current = f.current_pids[2].context("no tracked pid for participant-3")?;
+    let pid = processes::restart_node_explicit(&auth_spawn, current, f)
         .await
-        .context(
-            "P3 did not come up behind the auth gate. Without a token, the startup \
-             participant-id lookup gets UNAUTHENTICATED and the HTTP listener is never bound",
-        )?;
+        .context("P3 did not come up with Admin API credentials")?;
     f.current_pids[2] = Some(pid);
 
-    // The participant id is read from the Admin API at startup, so getting
-    // the same one back proves an authenticated round trip happened.
     let after: NodeConfigResponse = f
         .get_json(f.p3.http, "/node-config")
         .await
-        .context("GET /node-config on P3 behind the auth gate")?;
+        .context("GET /node-config on P3 with Admin API credentials")?;
     anyhow::ensure!(
-        after.node.participant_id == participant_id,
-        "participant id changed behind the auth gate: expected {participant_id}, got {got}",
-        got = after.node.participant_id
+        after.node.participant_id == before.node.participant_id,
+        "P3's participant id changed: expected {}, got {}",
+        before.node.participant_id,
+        after.node.participant_id
     );
-
-    let parties: DecentralizedPartiesResponse = f
-        .get_json(f.p3.http, "/decentralized-parties")
-        .await
-        .context("GET /decentralized-parties on P3 behind the auth gate")?;
-    info!(
-        "P3 served {count} party/parties over the authenticated Admin channel",
-        count = parties.parties.len()
-    );
-    // The gate's port is the only Admin API address P3 was given, so a call
-    // that skipped the gate would mean the test wired P3 wrongly.
-    anyhow::ensure!(
-        !gate.forwarded_tokens().is_empty(),
-        "P3 came up, but none of its Admin API calls went through the auth gate"
-    );
-
-    // Outlive the current token, so the next Admin API call needs a new one.
-    // The wait also outlives the 5s node-health snapshot, so the health
-    // check below probes the Admin API again instead of reading the cache.
-    let issued_before_wait = idp.issued_tokens();
-    let forwarded_before_wait = gate.forwarded_tokens().len();
-    tokio::time::sleep(Duration::from_secs(
-        admin_auth_gate::TOKEN_LIFETIME_SECS + 2,
-    ))
-    .await;
-    let _: DecentralizedPartiesResponse = f
-        .get_json(f.p3.http, "/decentralized-parties")
-        .await
-        .context("GET /decentralized-parties on P3 after its first token was due")?;
     admin_api_answers(f).await?;
-    let forwarded = gate.forwarded_tokens();
-    anyhow::ensure!(
-        forwarded[forwarded_before_wait..]
-            .iter()
-            .any(|token| !issued_before_wait.contains(token)),
-        "P3 sent no new token after its first one was due: before the wait the IdP had \
-         issued {issued_before_wait:?}, and after it the gate saw {after:?}",
-        after = &forwarded[forwarded_before_wait..]
-    );
+    uploads_a_dar(f).await?;
+    replaces_its_token(f, &idp).await
+}
 
-    // The gate refuses a missing, unknown or expired token, so no refusal
-    // means P3 never sent a token past its lifetime.
-    anyhow::ensure!(
-        gate.refused() == refused_before,
-        "the auth gate refused {n} of P3's Admin API calls",
-        n = gate.refused() - refused_before
-    );
-    info!(
-        "P3 made {calls} Admin API call(s) with {tokens} token(s), none refused",
-        calls = forwarded.len(),
-        tokens = idp.issued_tokens().len()
-    );
+async fn turn_admin_auth_on() -> anyhow::Result<()> {
+    let script = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../integration-tests/localnet-admin-auth-on.sh");
+    let status = tokio::process::Command::new("bash")
+        .arg(&script)
+        .status()
+        .await
+        .with_context(|| format!("running {}", script.display()))?;
+    anyhow::ensure!(status.success(), "{} failed: {status}", script.display());
     Ok(())
+}
+
+async fn participant_status(endpoint: &str, token: Option<&str>) -> Result<(), tonic::Status> {
+    let mut client = ParticipantStatusServiceClient::connect(endpoint.to_string())
+        .await
+        .map_err(|e| tonic::Status::unavailable(e.to_string()))?;
+    let mut request = tonic::Request::new(ParticipantStatusRequest {
+        synchronizer_id: None,
+    });
+    if let Some(token) = token {
+        let value = format!("Bearer {token}")
+            .parse()
+            .map_err(|_| tonic::Status::internal("the test token is not a header value"))?;
+        request.metadata_mut().insert("authorization", value);
+    }
+    client.participant_status(request).await.map(drop)
+}
+
+async fn the_participant_refuses_bad_tokens(
+    admin: &str,
+    auth: &LocalnetAdminAuth,
+) -> anyhow::Result<()> {
+    let user = auth.decman_user.as_str();
+    let audience = auth.audience.as_str();
+    let secret = auth.secret.as_str();
+    let cases = [
+        ("no token", None),
+        (
+            "an expired token",
+            Some(admin_auth_idp::mint(user, audience, secret, 0, 0)?),
+        ),
+        (
+            "a token for another audience",
+            Some(admin_auth_idp::mint(
+                user,
+                "another-audience",
+                secret,
+                60,
+                0,
+            )?),
+        ),
+        (
+            "a token signed with another secret",
+            Some(admin_auth_idp::mint(
+                user,
+                audience,
+                "another-secret",
+                60,
+                0,
+            )?),
+        ),
+        (
+            "a token for an unlisted user",
+            Some(admin_auth_idp::mint(
+                "unlisted-user",
+                audience,
+                secret,
+                60,
+                0,
+            )?),
+        ),
+    ];
+    for (case, token) in cases {
+        let status = participant_status(admin, token.as_deref())
+            .await
+            .err()
+            .with_context(|| format!("the SV participant accepted {case}"))?;
+        anyhow::ensure!(
+            matches!(
+                status.code(),
+                tonic::Code::Unauthenticated | tonic::Code::PermissionDenied
+            ),
+            "the SV participant answered {case} with {status:?}"
+        );
+    }
+    info!("the SV participant refuses Admin API calls without a valid token");
+    Ok(())
+}
+
+/// P3 still runs without credentials, so its health probe must get Canton's
+/// refusal: an answer with an error and no participant status.
+async fn decman_without_a_token_is_refused(f: &Fixture) -> anyhow::Result<()> {
+    chaos::poll_until(Duration::from_secs(60), || async {
+        let Some(health) = f.probe_get_json::<Value>(f.p3.http, "/node-health").await else {
+            return Ok(false);
+        };
+        let admin = &health["admin_api"];
+        Ok(admin["reachable"] == Value::Bool(true)
+            && !admin["error"].is_null()
+            && health["participant"].is_null())
+    })
+    .await
+    .context("P3 without credentials did not report the participant's refusal")
 }
 
 /// The node health probe calls `ParticipantStatus` on the Admin API. The
 /// `participant` section is present only when that call succeeded.
-async fn admin_api_answers(f: &Fixture) -> Result<()> {
-    let health: Value = f
-        .get_json(f.p3.http, "/node-health")
+async fn admin_api_answers(f: &Fixture) -> anyhow::Result<()> {
+    chaos::poll_until(Duration::from_secs(60), || async {
+        let Some(health) = f.probe_get_json::<Value>(f.p3.http, "/node-health").await else {
+            return Ok(false);
+        };
+        Ok(health["admin_api"]["error"].is_null() && !health["participant"].is_null())
+    })
+    .await
+    .context("P3's Admin API probe kept failing with credentials")?;
+    let parties: DecentralizedPartiesResponse = f
+        .get_json(f.p3.http, "/decentralized-parties")
         .await
-        .context("GET /node-health on P3 behind the auth gate")?;
-    let admin = &health["admin_api"];
-    anyhow::ensure!(
-        admin["error"].is_null() && !health["participant"].is_null(),
-        "the Admin API probe failed behind the auth gate: {admin}"
+        .context("GET /decentralized-parties on P3 with credentials")?;
+    info!(
+        "P3 served {count} party/parties with an Admin API token",
+        count = parties.parties.len()
     );
     Ok(())
 }
 
-async fn restore_plain(f: &mut Fixture, plain_spawn: &NodeSpawn) -> Result<()> {
-    let current = current_pid(f)?;
-    let pid = processes::restart_node_explicit(plain_spawn, current, f)
+/// A write under the allowed services: `UploadDar` and the vetting after it.
+async fn uploads_a_dar(f: &Fixture) -> anyhow::Result<()> {
+    let dar_path = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../releases/v1")
+        .join(DAR);
+    let dar_bytes = tokio::fs::read(&dar_path)
         .await
-        .context("restoring P3 on the plain Canton Admin port")?;
-    f.current_pids[2] = Some(pid);
-    tokio::time::sleep(Duration::from_secs(2)).await;
-    info!("P3 restored on the plain Canton Admin port");
+        .with_context(|| format!("reading {}", dar_path.display()))?;
+    let _: Value = f
+        .post_json(
+            f.p3.http,
+            "/dars/upload",
+            &json!({ "dar_files": [{ "filename": DAR, "data": B64.encode(&dar_bytes) }] }),
+        )
+        .await
+        .context("P3 could not upload a DAR with an Admin API token")?;
+    info!("P3 uploaded {DAR} with an Admin API token");
     Ok(())
 }
 
-fn current_pid(f: &Fixture) -> Result<u32> {
-    f.current_pids[2].context("no tracked pid for participant-3")
+async fn replaces_its_token(f: &Fixture, idp: &FakeIdp) -> anyhow::Result<()> {
+    let first = idp.issued();
+    anyhow::ensure!(first > 0, "the IdP issued no token to P3");
+    // Outlive the current token, so the next Admin API call needs a new one.
+    // The wait also outlives the 5s node-health snapshot, so the health check
+    // probes the Admin API again instead of reading the cache.
+    tokio::time::sleep(Duration::from_secs(admin_auth_idp::TOKEN_LIFETIME_SECS + 2)).await;
+    admin_api_answers(f).await?;
+    anyhow::ensure!(
+        idp.issued() > first,
+        "P3 kept using a token past its refresh time: the IdP issued {first} token(s) before \
+         the wait and {now} after it",
+        now = idp.issued()
+    );
+    info!(
+        "P3 used {tokens} Admin API token(s) and the participant accepted each",
+        tokens = idp.issued()
+    );
+    Ok(())
 }
