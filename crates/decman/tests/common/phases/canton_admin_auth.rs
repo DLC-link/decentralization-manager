@@ -205,16 +205,24 @@ async fn decman_without_a_token_is_refused(f: &Fixture) -> anyhow::Result<()> {
 }
 
 /// The node health probe calls `ParticipantStatus` on the Admin API. The
-/// `participant` section is present only when that call succeeded.
+/// `participant` section is present only when that call succeeded. A healthy
+/// synchronizer also means the participant has finished starting: Canton adds
+/// some Admin API services, such as `PackageService`, only once its Ledger API
+/// is up.
 async fn admin_api_answers(f: &Fixture) -> anyhow::Result<()> {
-    chaos::poll_until(Duration::from_secs(60), || async {
+    chaos::poll_until(Duration::from_secs(180), || async {
         let Some(health) = f.probe_get_json::<Value>(f.p3.http, "/node-health").await else {
             return Ok(false);
         };
-        Ok(health["admin_api"]["error"].is_null() && !health["participant"].is_null())
+        let synchronized = health["synchronizers"]
+            .as_array()
+            .is_some_and(|all| all.iter().any(|s| s["healthy"] == Value::Bool(true)));
+        Ok(health["admin_api"]["error"].is_null()
+            && !health["participant"].is_null()
+            && synchronized)
     })
     .await
-    .context("P3's Admin API probe kept failing with credentials")?;
+    .context("P3 with credentials did not report a healthy participant")?;
     let parties: DecentralizedPartiesResponse = f
         .get_json(f.p3.http, "/decentralized-parties")
         .await
