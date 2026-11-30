@@ -23,6 +23,7 @@ use prost::Message;
 use sqlx::SqlitePool;
 
 use crate::{
+    auth::admin_api::AdminChannel,
     canton_id::Fingerprint,
     config::NodeConfig,
     error::Result,
@@ -154,7 +155,7 @@ pub async fn generate_keys(
 /// `pub(crate)` so the add-party workflow's new-member key generation reuses
 /// the exact same idempotent path instead of duplicating it.
 pub(crate) async fn get_or_create_signing_key(
-    vault_client: &mut VaultServiceClient<crate::auth::admin_api::AdminChannel>,
+    vault_client: &mut VaultServiceClient<AdminChannel>,
     name: &str,
     usage: SigningKeyUsage,
 ) -> Result<(SigningPublicKey, bool)> {

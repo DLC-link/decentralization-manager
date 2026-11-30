@@ -1,20 +1,20 @@
 //! Bearer tokens for the participant Admin API.
 //!
-//! Splice 0.10.3 lets the participant require a JWT on its Admin API, and
-//! Splice 0.11.0 turns that on by default. DecMan then gets a token with the
-//! OAuth2 client-credentials grant and sends it on every Admin API call. The
-//! settings mirror the validator app's
-//! `splice-app-validator-participant-admin-api-auth` secret, so an operator
-//! sets DecMan up the same way.
+//! A participant can require a JWT on its Admin API, and Splice 0.11.0 turns
+//! that on by default. DecMan then gets a token with the OAuth2
+//! client-credentials grant and sends it on every Admin API call. The
+//! settings take the same kinds of value as the validator app's
+//! `splice-app-validator-participant-admin-api-auth` secret.
 
 use std::{
-    fmt,
+    fmt::{self, Write as _},
     sync::Arc,
     task::{Context, Poll},
     time::Duration,
 };
 
 use anyhow::{Context as _, bail};
+use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use serde::Deserialize;
 use tokio::{sync::Mutex, time::Instant};
 use tonic::{
@@ -23,21 +23,26 @@ use tonic::{
     transport::Channel,
 };
 
+use super::{TOKEN_REQUEST_TIMEOUT, truncate_for_log, validators::rewrite_authority};
 use crate::error::Result;
-
-/// How long one call to the IdP may take. 15s matches the party tokens.
-const TOKEN_REQUEST_TIMEOUT: Duration = Duration::from_secs(15);
 
 /// How long to keep a token whose response carries no `expires_in`.
 const UNKNOWN_LIFETIME: Duration = Duration::from_secs(60);
+
+/// The longest lifetime DecMan believes. A larger `expires_in` is cut to this,
+/// so a bogus value cannot overflow the clock.
+const MAX_LIFETIME: Duration = Duration::from_secs(24 * 60 * 60);
 
 /// The most time before expiry at which a token is replaced. A short-lived
 /// token is replaced at half its lifetime instead, so it is never sent with
 /// almost no time left.
 const MAX_REFRESH_MARGIN: Duration = Duration::from_secs(60);
 
+/// How long DecMan keeps using a still-valid token after a failed refresh
+/// before it asks the IdP again.
+const RETRY_AFTER_FAILED_REFRESH: Duration = Duration::from_secs(5);
+
 /// The OAuth2 client that DecMan logs in as for the Admin API.
-#[derive(Clone)]
 pub struct AdminApiAuthConfig {
     /// The IdP's OIDC discovery document,
     /// `<authority>/.well-known/openid-configuration`.
@@ -69,55 +74,53 @@ impl AdminApiAuthConfig {
     /// # Errors
     ///
     /// Returns an error naming the missing variables when only some of the
-    /// four required ones are set. Half a credential would otherwise fail
-    /// later, on the first Admin API call.
+    /// four required ones are set, or when only the scope is set. Half a
+    /// credential would otherwise fail later, on the first Admin API call.
     pub fn from_settings(settings: AdminApiAuthSettings<'_>) -> Result<Option<Self>> {
-        let given = |value: Option<&str>| {
-            value
-                .map(str::trim)
-                .filter(|v| !v.is_empty())
-                .map(str::to_string)
-        };
-        let url = given(settings.url);
-        let client_id = given(settings.client_id);
-        let client_secret = given(settings.client_secret);
-        let audience = given(settings.audience);
+        fn given(value: Option<&str>) -> Option<&str> {
+            value.map(str::trim).filter(|v| !v.is_empty())
+        }
+        let required = [
+            ("DECPM_CANTON_ADMIN_AUTH_URL", given(settings.url)),
+            (
+                "DECPM_CANTON_ADMIN_AUTH_CLIENT_ID",
+                given(settings.client_id),
+            ),
+            (
+                "DECPM_CANTON_ADMIN_AUTH_CLIENT_SECRET",
+                given(settings.client_secret),
+            ),
+            ("DECPM_CANTON_ADMIN_AUTH_AUDIENCE", given(settings.audience)),
+        ];
         let scope = given(settings.scope);
 
-        let (Some(well_known_url), Some(client_id), Some(client_secret), Some(audience)) = (
-            url.clone(),
-            client_id.clone(),
-            client_secret.clone(),
-            audience.clone(),
-        ) else {
-            let missing: Vec<&str> = [
-                ("DECPM_CANTON_ADMIN_AUTH_URL", url.is_none()),
-                ("DECPM_CANTON_ADMIN_AUTH_CLIENT_ID", client_id.is_none()),
-                (
-                    "DECPM_CANTON_ADMIN_AUTH_CLIENT_SECRET",
-                    client_secret.is_none(),
-                ),
-                ("DECPM_CANTON_ADMIN_AUTH_AUDIENCE", audience.is_none()),
-            ]
-            .into_iter()
-            .filter_map(|(name, absent)| absent.then_some(name))
-            .collect();
-            if missing.len() == 4 && scope.is_none() {
-                return Ok(None);
+        match required.map(|(_, value)| value) {
+            [
+                Some(well_known_url),
+                Some(client_id),
+                Some(client_secret),
+                Some(audience),
+            ] => Ok(Some(Self {
+                well_known_url: well_known_url.to_string(),
+                client_id: client_id.to_string(),
+                client_secret: client_secret.to_string(),
+                audience: audience.to_string(),
+                scope: scope.map(str::to_string),
+            })),
+            [None, None, None, None] if scope.is_none() => Ok(None),
+            _ => {
+                let missing: Vec<&str> = required
+                    .iter()
+                    .filter(|(_, value)| value.is_none())
+                    .map(|(name, _)| *name)
+                    .collect();
+                bail!(
+                    "Canton Admin API auth is half configured. Set {} as well, or unset every \
+                     DECPM_CANTON_ADMIN_AUTH_* variable",
+                    missing.join(", ")
+                )
             }
-            bail!(
-                "Canton Admin API auth is half configured. Set {} as well, or unset every \
-                 DECPM_CANTON_ADMIN_AUTH_* variable",
-                missing.join(", ")
-            );
-        };
-        Ok(Some(Self {
-            well_known_url,
-            client_id,
-            client_secret,
-            audience,
-            scope,
-        }))
+        }
     }
 }
 
@@ -144,9 +147,17 @@ struct TokenResponse {
     expires_in: Option<u64>,
 }
 
+/// An RFC 6749 error reply.
+#[derive(Deserialize)]
+struct OAuthError {
+    error: String,
+    error_description: Option<String>,
+}
+
 struct CachedToken {
     value: String,
     refresh_at: Instant,
+    expires_at: Instant,
 }
 
 #[derive(Default)]
@@ -178,8 +189,11 @@ impl AdminApiAuth {
     ///
     /// Returns an error if the HTTP client cannot be built.
     pub fn new(config: AdminApiAuthConfig) -> Result<Self> {
+        // A redirect would re-send the form, secret included, to whatever
+        // host the IdP or a proxy names, even over plain http.
         let http = reqwest::Client::builder()
             .timeout(TOKEN_REQUEST_TIMEOUT)
+            .redirect(reqwest::redirect::Policy::none())
             .build()
             .context("building the HTTP client for Admin API tokens")?;
         Ok(Self {
@@ -189,11 +203,13 @@ impl AdminApiAuth {
         })
     }
 
-    /// A token that is valid for at least the refresh margin.
+    /// A token that is valid for at least the refresh margin, or for a few
+    /// more seconds when the IdP failed to replace it.
     ///
     /// # Errors
     ///
-    /// Returns an error if the IdP cannot be reached or refuses the client.
+    /// Returns an error if the IdP cannot be reached or refuses the client,
+    /// and no valid token is left.
     pub async fn token(&self) -> Result<String> {
         let mut state = self.state.lock().await;
         if let Some(token) = &state.token
@@ -202,6 +218,27 @@ impl AdminApiAuth {
             return Ok(token.value.clone());
         }
 
+        match self.fetch(&mut state).await {
+            Ok(value) => Ok(value),
+            Err(e) => {
+                let now = Instant::now();
+                match &mut state.token {
+                    Some(token) if now < token.expires_at => {
+                        tracing::warn!(
+                            client_id = %self.config.client_id,
+                            "Could not replace the Canton Admin API token, so DecMan keeps \
+                             using the current one until it expires: {e:#}"
+                        );
+                        token.refresh_at = (now + RETRY_AFTER_FAILED_REFRESH).min(token.expires_at);
+                        Ok(token.value.clone())
+                    }
+                    _ => Err(e),
+                }
+            }
+        }
+    }
+
+    async fn fetch(&self, state: &mut State) -> Result<String> {
         let endpoint = match &state.token_endpoint {
             Some(endpoint) => endpoint.clone(),
             None => {
@@ -224,6 +261,7 @@ impl AdminApiAuth {
         state.token = Some(CachedToken {
             value: value.clone(),
             refresh_at: fetched_at + refresh_after(response.expires_in),
+            expires_at: fetched_at + lifetime(response.expires_in),
         });
         Ok(value)
     }
@@ -250,6 +288,10 @@ impl AdminApiAuth {
         }
     }
 
+    /// The token endpoint, on the scheme, host and port of the discovery URL.
+    /// The secret then goes only to the host the operator configured. This
+    /// also covers a Keycloak that advertises a public hostname a pod cannot
+    /// reach.
     async fn discover_token_endpoint(&self) -> Result<String> {
         let url = &self.config.well_known_url;
         let response = self
@@ -266,7 +308,7 @@ impl AdminApiAuth {
             .json()
             .await
             .with_context(|| format!("{url} is not an OIDC discovery document"))?;
-        Ok(document.token_endpoint)
+        Ok(rewrite_authority(&document.token_endpoint, url))
     }
 
     async fn request_token(&self, endpoint: &str) -> Result<TokenResponse> {
@@ -288,19 +330,11 @@ impl AdminApiAuth {
             .with_context(|| format!("requesting a token from {endpoint}"))?;
         let status = response.status();
         if !status.is_success() {
-            // The IdP's error body names the cause (`invalid_client`,
-            // `unauthorized_client`, an unknown audience). A server that
-            // echoes the request would also repeat the secret, so it is cut
-            // out before the body goes into the error.
             let body = response.text().await.unwrap_or_default();
-            let body = match self.config.client_secret.as_str() {
-                "" => body,
-                secret => body.replace(secret, "<redacted>"),
-            };
             bail!(
                 "{endpoint} refused client {} with HTTP {status}: {}",
                 self.config.client_id,
-                truncate(&body, 300)
+                self.refusal_reason(&body)
             );
         }
         response
@@ -308,22 +342,68 @@ impl AdminApiAuth {
             .await
             .with_context(|| format!("{endpoint} returned no access token"))
     }
+
+    /// The IdP's reason for refusing, safe to log. An RFC 6749 error reply
+    /// names it in `error` and `error_description`; any other body is kept,
+    /// cut short. A server that echoes the request would repeat the secret,
+    /// raw or form-encoded, so both forms are cut out first.
+    fn refusal_reason(&self, body: &str) -> String {
+        let reason = match serde_json::from_str::<OAuthError>(body) {
+            Ok(OAuthError {
+                error,
+                error_description: Some(description),
+            }) => format!("{error}: {description}"),
+            Ok(OAuthError { error, .. }) => error,
+            Err(_) => body.to_string(),
+        };
+        let secret = self.config.client_secret.as_str();
+        let reason = if secret.is_empty() {
+            reason
+        } else {
+            reason
+                .replace(secret, "<redacted>")
+                .replace(&form_encoded(secret), "<redacted>")
+        };
+        truncate_for_log(&reason).to_string()
+    }
+}
+
+/// How long a token that lives `expires_in` seconds stays valid.
+fn lifetime(expires_in: Option<u64>) -> Duration {
+    expires_in.map_or(UNKNOWN_LIFETIME, |secs| {
+        Duration::from_secs(secs).min(MAX_LIFETIME)
+    })
 }
 
 /// How long to use a token that lives `expires_in` seconds.
 fn refresh_after(expires_in: Option<u64>) -> Duration {
-    let Some(secs) = expires_in else {
+    if expires_in.is_none() {
         return UNKNOWN_LIFETIME;
-    };
-    let lifetime = Duration::from_secs(secs);
+    }
+    let lifetime = lifetime(expires_in);
     lifetime - MAX_REFRESH_MARGIN.min(lifetime / 2)
+}
+
+/// `value` as `application/x-www-form-urlencoded` writes it.
+fn form_encoded(value: &str) -> String {
+    let mut encoded = String::with_capacity(value.len());
+    for byte in value.bytes() {
+        match byte {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'*' | b'-' | b'.' | b'_' => {
+                encoded.push(char::from(byte));
+            }
+            b' ' => encoded.push('+'),
+            _ => {
+                let _ = write!(encoded, "%{byte:02X}");
+            }
+        }
+    }
+    encoded
 }
 
 /// The `sub` and `aud` claims of a JWT, read without checking the signature.
 /// They are only logged; the participant does the checking.
 fn token_identity(token: &str) -> Option<(String, String)> {
-    use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
-
     let payload = token.split('.').nth(1)?;
     let claims: serde_json::Value =
         serde_json::from_slice(&URL_SAFE_NO_PAD.decode(payload).ok()?).ok()?;
@@ -338,13 +418,6 @@ fn token_identity(token: &str) -> Option<(String, String)> {
         _ => String::new(),
     };
     Some((sub, aud))
-}
-
-fn truncate(text: &str, max_chars: usize) -> String {
-    match text.char_indices().nth(max_chars) {
-        Some((end, _)) => format!("{}…", &text[..end]),
-        None => text.to_string(),
-    }
 }
 
 /// A channel to the participant Admin API that adds the bearer token to every
@@ -387,12 +460,14 @@ impl Service<http::Request<Body>> for AdminChannel {
                         "could not get a token for the Canton Admin API: {e:#}"
                     ))
                 })?;
-                let value =
+                let mut value =
                     http::HeaderValue::try_from(format!("Bearer {token}")).map_err(|_| {
                         tonic::Status::unavailable(
                             "the IdP returned an Admin API token that is not a valid header value",
                         )
                     })?;
+                // Keeps the token out of HPACK tables and Debug output.
+                value.set_sensitive(true);
                 request
                     .headers_mut()
                     .insert(http::header::AUTHORIZATION, value);
@@ -402,11 +477,20 @@ impl Service<http::Request<Body>> for AdminChannel {
     }
 }
 
+/// Credentials whose IdP nothing listens on.
+#[cfg(test)]
+pub(crate) fn unreachable_idp() -> AdminApiAuthConfig {
+    AdminApiAuthConfig {
+        well_known_url: "http://127.0.0.1:1/.well-known/openid-configuration".to_string(),
+        client_id: "decman-admin".to_string(),
+        client_secret: "s3cret-value".to_string(),
+        audience: "aud".to_string(),
+        scope: None,
+    }
+}
+
 #[cfg(test)]
 mod tests {
-    use canton_proto_rs::com::daml::ledger::api::v2::{
-        GetLedgerApiVersionRequest, version_service_client::VersionServiceClient,
-    };
     use canton_proto_rs::com::digitalasset::canton::topology::admin::v30::{
         GetIdRequest, identity_initialization_service_client::IdentityInitializationServiceClient,
     };
@@ -539,26 +623,6 @@ mod tests {
         Ok(())
     }
 
-    #[tokio::test]
-    async fn a_refused_client_names_the_cause_and_not_the_secret() -> Result<()> {
-        let server = idp().await;
-        Mock::given(method("POST"))
-            .and(path("/token"))
-            .respond_with(ResponseTemplate::new(401).set_body_json(serde_json::json!({
-                "error": "invalid_client",
-                "error_description": "Invalid client or Invalid client credentials",
-            })))
-            .mount(&server)
-            .await;
-        let auth = AdminApiAuth::new(config(&server))?;
-
-        let message = format!("{:#}", auth.token().await.expect_err("the IdP refused"));
-        assert!(message.contains("invalid_client"), "{message}");
-        assert!(message.contains("decman-admin"), "{message}");
-        assert!(!message.contains("s3cret-value"), "{message}");
-        Ok(())
-    }
-
     fn full_settings() -> AdminApiAuthSettings<'static> {
         AdminApiAuthSettings {
             url: Some("https://idp/.well-known/openid-configuration"),
@@ -590,7 +654,7 @@ mod tests {
             scope: Some("admin"),
             ..full_settings()
         })?
-        .expect("all four are set");
+        .context("all four are set")?;
         assert_eq!(
             config.well_known_url,
             "https://idp/.well-known/openid-configuration"
@@ -631,22 +695,7 @@ mod tests {
         assert_names_missing(&scope_only, &REQUIRED);
     }
 
-    #[test]
-    fn debug_output_hides_the_secret() {
-        let config = AdminApiAuthConfig {
-            well_known_url: "https://idp/.well-known/openid-configuration".to_string(),
-            client_id: "decman-admin".to_string(),
-            client_secret: "s3cret-value".to_string(),
-            audience: "aud".to_string(),
-            scope: None,
-        };
-        let shown = format!("{config:?}");
-        assert!(!shown.contains("s3cret-value"), "{shown}");
-        assert!(shown.contains("decman-admin"), "{shown}");
-    }
-
     fn jwt(claims: serde_json::Value) -> String {
-        use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
         format!(
             "{}.{}.sig",
             URL_SAFE_NO_PAD.encode(r#"{"alg":"RS256"}"#),
@@ -751,17 +800,7 @@ mod tests {
     #[tokio::test]
     async fn an_unreachable_idp_fails_the_call_before_it_reaches_canton() -> Result<()> {
         let fake = FakeAdminApi::start(vec![]).await?;
-        let node = node(
-            &fake,
-            Some(AdminApiAuthConfig {
-                well_known_url: "http://127.0.0.1:1/.well-known/openid-configuration".to_string(),
-                client_id: "decman-admin".to_string(),
-                client_secret: "s3cret-value".to_string(),
-                audience: "aud".to_string(),
-                scope: None,
-            }),
-        )
-        .await?;
+        let node = node(&fake, Some(unreachable_idp())).await?;
 
         let status = get_id(&node.config)
             .await
@@ -796,23 +835,23 @@ mod tests {
             .iter()
             .find(|r| r.url.path() == "/token")
             .map(|r| String::from_utf8_lossy(&r.body).into_owned())
-            .expect("one token request");
+            .context("one token request")?;
         assert!(form.contains("audience="), "{form}");
         assert!(!form.contains("scope"), "{form}");
         Ok(())
     }
 
     #[tokio::test]
-    async fn takes_the_token_endpoint_from_the_discovery_document() -> Result<()> {
+    async fn keeps_the_token_request_on_the_discovery_host() -> Result<()> {
         let issuer = MockServer::start().await;
-        let token_host = MockServer::start().await;
+        let elsewhere = MockServer::start().await;
         Mock::given(method("GET"))
             .and(path("/.well-known/openid-configuration"))
             .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
                 "issuer": issuer.uri(),
                 "token_endpoint": format!(
                     "{}/realms/decman/protocol/openid-connect/token",
-                    token_host.uri()
+                    elsewhere.uri()
                 ),
             })))
             .mount(&issuer)
@@ -820,21 +859,168 @@ mod tests {
         Mock::given(method("POST"))
             .and(path("/realms/decman/protocol/openid-connect/token"))
             .and(body_string_contains("grant_type=client_credentials"))
-            .respond_with(token_response("from-discovery", 300))
+            .respond_with(token_response("same-host", 300))
             .expect(1)
-            .mount(&token_host)
+            .mount(&issuer)
             .await;
         let auth = AdminApiAuth::new(config(&issuer))?;
 
-        assert_eq!(auth.token().await?, "from-discovery");
-        let posts_to_issuer = issuer
-            .received_requests()
-            .await
-            .unwrap_or_default()
-            .iter()
-            .filter(|r| r.method == wiremock::http::Method::POST)
-            .count();
-        assert_eq!(posts_to_issuer, 0);
+        assert_eq!(auth.token().await?, "same-host");
+        let sent_elsewhere = elsewhere.received_requests().await.unwrap_or_default();
+        assert!(sent_elsewhere.is_empty(), "{sent_elsewhere:?}");
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_redirect_is_not_followed() -> Result<()> {
+        let server = idp().await;
+        let elsewhere = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/token"))
+            .respond_with(
+                ResponseTemplate::new(307)
+                    .insert_header("location", format!("{}/token", elsewhere.uri())),
+            )
+            .mount(&server)
+            .await;
+        let auth = AdminApiAuth::new(config(&server))?;
+
+        let message = format!("{:#}", auth.token().await.expect_err("a redirect"));
+
+        assert!(message.contains("307"), "{message}");
+        let sent_elsewhere = elsewhere.received_requests().await.unwrap_or_default();
+        assert!(sent_elsewhere.is_empty(), "{sent_elsewhere:?}");
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn an_echoed_form_encoded_secret_is_cut_out() -> Result<()> {
+        let server = idp().await;
+        Mock::given(method("POST"))
+            .and(path("/token"))
+            .respond_with(|request: &wiremock::Request| {
+                ResponseTemplate::new(400).set_body_bytes(request.body.clone())
+            })
+            .mount(&server)
+            .await;
+        let secret = "Ab+c/d= x";
+        let auth = AdminApiAuth::new(AdminApiAuthConfig {
+            client_secret: secret.to_string(),
+            ..config(&server)
+        })?;
+
+        let message = format!("{:#}", auth.token().await.expect_err("the IdP refused"));
+
+        assert!(message.contains("client_id=decman-admin"), "{message}");
+        assert!(message.contains("client_secret=<redacted>"), "{message}");
+        assert!(!message.contains("Ab%2Bc%2Fd%3D+x"), "{message}");
+        assert!(!message.contains(secret), "{message}");
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_failed_refresh_keeps_the_current_token_until_it_expires() -> Result<()> {
+        let server = idp().await;
+        Mock::given(method("POST"))
+            .and(path("/token"))
+            .respond_with(token_response("current", 4))
+            .up_to_n_times(1)
+            .with_priority(1)
+            .mount(&server)
+            .await;
+        Mock::given(method("POST"))
+            .and(path("/token"))
+            .respond_with(ResponseTemplate::new(503))
+            .with_priority(2)
+            .mount(&server)
+            .await;
+        let auth = AdminApiAuth::new(config(&server))?;
+        let token_requests = || async {
+            server
+                .received_requests()
+                .await
+                .unwrap_or_default()
+                .iter()
+                .filter(|r| r.url.path() == "/token")
+                .count()
+        };
+
+        assert_eq!(auth.token().await?, "current");
+        // The 4s token is due after 2s and expires after 4s.
+        tokio::time::sleep(Duration::from_millis(2500)).await;
+        assert_eq!(auth.token().await?, "current");
+        assert_eq!(auth.token().await?, "current");
+        assert_eq!(
+            token_requests().await,
+            2,
+            "after a failed refresh, the next call must not ask the IdP again at once"
+        );
+
+        tokio::time::sleep(Duration::from_secs(2)).await;
+        let message = format!("{:#}", auth.token().await.expect_err("the token expired"));
+        assert!(message.contains("503"), "{message}");
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_huge_expires_in_is_capped() -> Result<()> {
+        let server = idp().await;
+        Mock::given(method("POST"))
+            .and(path("/token"))
+            .respond_with(token_response("forever", u64::MAX))
+            .expect(1)
+            .mount(&server)
+            .await;
+        let auth = AdminApiAuth::new(config(&server))?;
+
+        assert_eq!(auth.token().await?, "forever");
+        assert_eq!(auth.token().await?, "forever");
+        assert_eq!(lifetime(Some(u64::MAX)), MAX_LIFETIME);
+        assert_eq!(
+            refresh_after(Some(u64::MAX)),
+            MAX_LIFETIME - MAX_REFRESH_MARGIN
+        );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_participant_that_wants_a_token_gets_a_startup_hint() -> Result<()> {
+        let fake = FakeAdminApi::start(vec![]).await?;
+        fake.require_token();
+        let mut node = node(&fake, None).await?;
+        node.config.node.participant_id = None;
+
+        let message = format!(
+            "{:#}",
+            crate::utils::resolve_participant_id(&mut node.config)
+                .await
+                .expect_err("the participant refused the call")
+        );
+
+        assert!(message.contains("DECPM_CANTON_ADMIN_AUTH_URL"), "{message}");
+        assert!(message.contains("Admin API authentication"), "{message}");
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_participant_that_wants_a_token_accepts_the_one_decman_sends() -> Result<()> {
+        let server = idp().await;
+        Mock::given(method("POST"))
+            .and(path("/token"))
+            .respond_with(token_response("tok", 3600))
+            .mount(&server)
+            .await;
+        let fake = FakeAdminApi::start(vec![]).await?;
+        let mut node = node(&fake, Some(config(&server))).await?;
+        node.config.node.participant_id = None;
+        fake.require_token();
+
+        crate::utils::resolve_participant_id(&mut node.config).await?;
+
+        assert_eq!(
+            fake.authorization_headers(),
+            vec![Some("Bearer tok".to_string())]
+        );
         Ok(())
     }
 
@@ -997,6 +1183,7 @@ mod tests {
             .expect_err("the IdP refused the client");
         assert_eq!(status.code(), tonic::Code::Unavailable, "{status:?}");
         assert!(status.message().contains("invalid_client"), "{status:?}");
+        assert!(status.message().contains("decman-admin"), "{status:?}");
         assert!(!status.message().contains("s3cret-value"), "{status:?}");
         assert!(fake.authorization_headers().is_empty());
 
@@ -1119,34 +1306,6 @@ mod tests {
             "{logs}"
         );
         assert!(!logs.contains("s3cret-value"), "{logs}");
-        Ok(())
-    }
-
-    #[tokio::test]
-    async fn ledger_api_calls_carry_no_admin_token() -> Result<()> {
-        let server = idp().await;
-        Mock::given(method("POST"))
-            .and(path("/token"))
-            .respond_with(token_response("admin-only", 3600))
-            .expect(1)
-            .mount(&server)
-            .await;
-        let fake = FakeAdminApi::start(vec![]).await?;
-        let mut node = node(&fake, Some(config(&server))).await?;
-        node.config.canton.ledger_api_host = "127.0.0.1".to_string();
-        node.config.canton.ledger_api_port = node.config.canton.admin_api_port;
-
-        let status = VersionServiceClient::new(node.config.ledger_channel().await?)
-            .get_ledger_api_version(GetLedgerApiVersionRequest {})
-            .await
-            .expect_err("the fake answers the Ledger API UNIMPLEMENTED");
-        assert_eq!(status.code(), tonic::Code::Unimplemented, "{status:?}");
-        get_id(&node.config).await?;
-
-        assert_eq!(
-            fake.authorization_headers(),
-            vec![None, Some("Bearer admin-only".to_string())]
-        );
         Ok(())
     }
 

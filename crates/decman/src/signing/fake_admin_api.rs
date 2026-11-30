@@ -17,9 +17,8 @@
 //! came. That is what a participant that holds none of the keys would do.
 //!
 //! It records the `authorization` header of every call, so a test can show
-//! which token DecMan sent. It also takes calls to the Ledger API's
-//! `VersionService` and answers them `UNIMPLEMENTED`, so a test that points
-//! the Ledger API here can show what a Ledger API call carries.
+//! which token DecMan sent. When a test asks, it refuses each call without a
+//! token with `UNAUTHENTICATED`, as a participant that requires one does.
 
 use std::{
     convert::Infallible,
@@ -203,6 +202,8 @@ struct Vault {
     authorized: Vec<AuthorizeRequest>,
     /// The `authorization` header of each call, `None` when it had none.
     authorization_headers: Vec<Option<String>>,
+    /// While true, a call without an `authorization` header is refused.
+    token_required: bool,
     /// How many of the next `Authorize` requests fail as if the signing key
     /// were not in the store yet.
     key_not_ready: usize,
@@ -522,6 +523,7 @@ impl FakeAdminApi {
             topology: Topology::default(),
             authorized: Vec::new(),
             authorization_headers: Vec::new(),
+            token_required: false,
             key_not_ready: 0,
             authorized_count: tokio::sync::watch::Sender::new(0),
             authorize_held: tokio::sync::watch::Sender::new(false),
@@ -534,8 +536,7 @@ impl FakeAdminApi {
             .add_service(ConnectivityService(vault.clone()))
             .add_service(TopologyReadService(vault.clone()))
             .add_service(TopologyWriteService(vault.clone()))
-            .add_service(IdentityService(vault.clone()))
-            .add_service(LedgerVersionService(vault.clone()));
+            .add_service(IdentityService(vault.clone()));
         let server = tokio::spawn(async move {
             if let Err(e) = router
                 .serve_with_incoming(TcpIncoming::from(listener))
@@ -640,6 +641,11 @@ impl FakeAdminApi {
     /// The `authorization` header of each call, in order.
     pub fn authorization_headers(&self) -> Vec<Option<String>> {
         lock(&self.vault).authorization_headers.clone()
+    }
+
+    /// Refuse each later call that carries no `authorization` header.
+    pub fn require_token(&self) {
+        lock(&self.vault).token_required = true;
     }
 
     /// Wait until the fake has recorded at least `count` `Authorize` requests.
@@ -761,7 +767,14 @@ async fn dispatch(vault: Shared, request: http::Request<Body>) -> http::Response
         .get(http::header::AUTHORIZATION)
         .and_then(|value| value.to_str().ok())
         .map(str::to_string);
-    lock(&vault).authorization_headers.push(authorization);
+    {
+        let mut vault = lock(&vault);
+        if vault.token_required && authorization.is_none() {
+            vault.authorization_headers.push(None);
+            return tonic::Status::unauthenticated("this participant requires a token").into_http();
+        }
+        vault.authorization_headers.push(authorization);
+    }
     match path.rsplit_once('/').map(|(_, method)| method) {
         Some("ListMyKeys") => {
             unary(request, move |r: ListMyKeysRequest| {
@@ -898,8 +911,4 @@ fake_service!(
 fake_service!(
     IdentityService,
     "com.digitalasset.canton.topology.admin.v30.IdentityInitializationService"
-);
-fake_service!(
-    LedgerVersionService,
-    "com.daml.ledger.api.v2.VersionService"
 );

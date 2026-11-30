@@ -866,20 +866,13 @@ mod tests {
     async fn an_admin_probe_that_gets_no_token_reports_the_admin_api_unreachable()
     -> anyhow::Result<()> {
         use crate::{
-            auth::admin_api::{AdminApiAuth, AdminApiAuthConfig},
+            auth::admin_api::{AdminApiAuth, unreachable_idp},
             signing::{custody::SoftwareKeys, fake_admin_api::FakeAdminApi},
         };
 
         let fake = FakeAdminApi::start(vec![]).await?;
         let mut node = fake.node(SoftwareKeys::Refused, false).await?;
-        node.config.canton.admin_api_auth =
-            Some(Arc::new(AdminApiAuth::new(AdminApiAuthConfig {
-                well_known_url: "http://127.0.0.1:1/.well-known/openid-configuration".to_string(),
-                client_id: "decman-admin".to_string(),
-                client_secret: "s3cret-value".to_string(),
-                audience: "aud".to_string(),
-                scope: None,
-            })?));
+        node.config.canton.admin_api_auth = Some(Arc::new(AdminApiAuth::new(unreachable_idp())?));
 
         let (link, participant) = admin_status(&node.config, &mut None).await;
 

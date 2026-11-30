@@ -40,7 +40,6 @@ use std::{
     time::{SystemTime, UNIX_EPOCH},
 };
 
-use crate::auth::admin_api::AdminChannel;
 use canton_proto_rs::com::digitalasset::canton::{
     protocol::v30::{
         DecentralizedNamespaceDefinition, PartyToParticipant, SignedTopologyTransaction,
@@ -56,6 +55,7 @@ use canton_proto_rs::com::digitalasset::canton::{
 };
 
 use crate::{
+    auth::admin_api::AdminChannel,
     canton_id::CantonId,
     config::NodeConfig,
     error::Result,

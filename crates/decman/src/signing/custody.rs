@@ -18,7 +18,6 @@
 //! A vault that only wraps its software keys with a KMS key (`wrapper_key_id`)
 //! does not count. Those keys still need an export to sign.
 
-use crate::auth::admin_api::AdminChannel;
 use canton_proto_rs::com::digitalasset::canton::{
     crypto::{
         admin::v30::{
@@ -32,6 +31,7 @@ use canton_proto_rs::com::digitalasset::canton::{
 use sqlx::SqlitePool;
 
 use crate::{
+    auth::admin_api::AdminChannel,
     canton_id::{CantonId, Fingerprint},
     config::NodeConfig,
     error::Result,

@@ -6,7 +6,6 @@
 //! KMS-backed node (the private key cannot leave the KMS) — that case needs a
 //! KMS signing backend instead (see [`crate::signing`]).
 
-use crate::auth::admin_api::AdminChannel;
 use async_trait::async_trait;
 use canton_proto_rs::com::digitalasset::canton::crypto::{
     admin::v30::{ExportKeyPairRequest, vault_service_client::VaultServiceClient},
@@ -16,6 +15,7 @@ use ed25519_dalek::{Signature as DalekSignature, Signer, SigningKey, Verifier, V
 use zeroize::Zeroizing;
 
 use crate::{
+    auth::admin_api::AdminChannel,
     canton_id::CantonId,
     config::NodeConfig,
     error::Result,

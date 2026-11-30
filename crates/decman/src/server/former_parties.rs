@@ -18,7 +18,6 @@ use std::{
     time::Duration,
 };
 
-use crate::auth::admin_api::AdminChannel;
 use canton_proto_rs::com::digitalasset::canton::{
     admin::participant::v30::{
         ReconnectSynchronizerRequest,
@@ -34,6 +33,7 @@ use futures::{StreamExt, TryStreamExt};
 use sqlx::SqlitePool;
 
 use crate::{
+    auth::admin_api::AdminChannel,
     canton_id::CantonId,
     config::NodeConfig,
     db::{

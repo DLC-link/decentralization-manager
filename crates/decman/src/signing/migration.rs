@@ -10,10 +10,10 @@
 
 use std::{collections::BTreeSet, time::Duration};
 
-use crate::auth::admin_api::AdminChannel;
 use sqlx::SqlitePool;
 
 use crate::{
+    auth::admin_api::AdminChannel,
     canton_id::CantonId,
     config::NodeConfig,
     db::schema::SchemaRead,
