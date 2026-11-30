@@ -60,6 +60,9 @@ impl Principal {
     /// Gate an action on an admin role. The role name is configurable so
     /// deployments can map to whatever their IdP already issues.
     ///
+    /// Authorization is node-scoped: a principal that passes this check can
+    /// act for every party on this node.
+    ///
     /// # Errors
     ///
     /// Returns `ValidationError::MissingRole` if the principal does not

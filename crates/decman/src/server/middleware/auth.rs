@@ -166,6 +166,9 @@ where
 /// check it carries the admin role. `None` disables the role check —
 /// any authenticated caller passes.
 ///
+/// Authorization is node-scoped: a caller that passes can act for every
+/// party on this node.
+///
 /// # Errors
 ///
 /// Returns an `HttpResponse` ready to return: 401 if no principal was
