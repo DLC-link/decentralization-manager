@@ -10,8 +10,9 @@
 //!   token endpoint. It issues a new short-lived token on every request, so
 //!   a node that runs for a few seconds must replace its token.
 //! - [`AuthGate`] is an HTTP/2 proxy in front of the real Admin API port. It
-//!   forwards a call only when its bearer token is one the IdP issued, and
-//!   answers every other call with gRPC `UNAUTHENTICATED`, as Canton does.
+//!   forwards a call only when its bearer token is one the IdP issued and has
+//!   not expired. It answers every other call with gRPC `UNAUTHENTICATED`, as
+//!   Canton does.
 
 use std::{
     convert::Infallible,
@@ -20,6 +21,7 @@ use std::{
         Arc, Mutex,
         atomic::{AtomicUsize, Ordering},
     },
+    time::{Duration, Instant},
 };
 
 use anyhow::{Context, Result};
@@ -41,12 +43,19 @@ use wiremock::{
 pub const CLIENT_ID: &str = "decman-it-admin";
 pub const CLIENT_SECRET: &str = "decman-it-admin-secret";
 pub const AUDIENCE: &str = "decman-it-admin-api";
+pub const SCOPE: &str = "decman-it-admin-scope";
 
 /// Seconds each issued token lives. DecMan replaces a token at half its
-/// lifetime, so it fetches a new one every 2 seconds.
-pub const TOKEN_LIFETIME_SECS: u64 = 4;
+/// lifetime, so it fetches a new one every 3 seconds. The gate refuses a
+/// token once its lifetime is over.
+pub const TOKEN_LIFETIME_SECS: u64 = 6;
 
-type Issued = Arc<Mutex<Vec<String>>>;
+/// Each issued token and when the IdP issued it.
+type Issued = Arc<Mutex<Vec<(String, Instant)>>>;
+
+fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(|e| e.into_inner())
+}
 
 pub struct FakeIdp {
     server: MockServer,
@@ -74,6 +83,7 @@ impl FakeIdp {
                 "client_secret={CLIENT_SECRET}"
             )))
             .and(body_string_contains(format!("audience={AUDIENCE}")))
+            .and(body_string_contains(format!("scope={SCOPE}")))
             .respond_with(MintToken(issued.clone()))
             .with_priority(1)
             .mount(&server)
@@ -95,9 +105,20 @@ impl FakeIdp {
         format!("{}/.well-known/openid-configuration", self.server.uri())
     }
 
-    /// How many tokens the IdP has issued.
-    pub fn issued(&self) -> usize {
-        self.issued.lock().unwrap_or_else(|e| e.into_inner()).len()
+    /// The tokens the IdP has issued, in order.
+    pub fn issued_tokens(&self) -> Vec<String> {
+        lock(&self.issued).iter().map(|(t, _)| t.clone()).collect()
+    }
+
+    /// Record a token whose lifetime is already over, so a test can show
+    /// that the gate refuses it.
+    pub fn issue_expired_token(&self) -> Result<String> {
+        let issued_at = Instant::now()
+            .checked_sub(Duration::from_secs(TOKEN_LIFETIME_SECS))
+            .context("the clock is too young to backdate a token")?;
+        let token = "it-admin-token-expired".to_string();
+        lock(&self.issued).push((token.clone(), issued_at));
+        Ok(token)
     }
 }
 
@@ -105,9 +126,9 @@ struct MintToken(Issued);
 
 impl Respond for MintToken {
     fn respond(&self, _request: &wiremock::Request) -> ResponseTemplate {
-        let mut issued = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        let mut issued = lock(&self.0);
         let token = format!("it-admin-token-{}", issued.len() + 1);
-        issued.push(token.clone());
+        issued.push((token.clone(), Instant::now()));
         ResponseTemplate::new(200).set_body_json(serde_json::json!({
             "access_token": token,
             "token_type": "Bearer",
@@ -118,7 +139,8 @@ impl Respond for MintToken {
 
 #[derive(Default)]
 struct Counts {
-    forwarded: AtomicUsize,
+    /// The token of each call the gate let through, in order.
+    forwarded: Mutex<Vec<String>>,
     refused: AtomicUsize,
 }
 
@@ -181,12 +203,12 @@ impl AuthGate {
         })
     }
 
-    /// Calls the gate let through to Canton.
-    pub fn forwarded(&self) -> usize {
-        self.counts.forwarded.load(Ordering::SeqCst)
+    /// The token of each call the gate let through to Canton, in order.
+    pub fn forwarded_tokens(&self) -> Vec<String> {
+        lock(&self.counts.forwarded).clone()
     }
 
-    /// Calls the gate refused for a missing or unknown token.
+    /// Calls the gate refused for a missing, unknown or expired token.
     pub fn refused(&self) -> usize {
         self.counts.refused.load(Ordering::SeqCst)
     }
@@ -211,17 +233,17 @@ async fn gate(
         .and_then(|value| value.to_str().ok())
         .and_then(|value| value.strip_prefix("Bearer "))
         .map(str::to_string);
-    let known = token.is_some_and(|token| {
-        issued
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .contains(&token)
+    let lifetime = Duration::from_secs(TOKEN_LIFETIME_SECS);
+    let valid = token.as_ref().is_some_and(|token| {
+        lock(&issued)
+            .iter()
+            .any(|(issued, at)| issued == token && at.elapsed() < lifetime)
     });
-    if !known {
+    let Some(token) = token.filter(|_| valid) else {
         counts.refused.fetch_add(1, Ordering::SeqCst);
-        return Ok(grpc_error(16, "missing or unknown bearer token"));
-    }
-    counts.forwarded.fetch_add(1, Ordering::SeqCst);
+        return Ok(grpc_error(16, "missing, unknown or expired bearer token"));
+    };
+    lock(&counts.forwarded).push(token);
 
     let path = request
         .uri()
