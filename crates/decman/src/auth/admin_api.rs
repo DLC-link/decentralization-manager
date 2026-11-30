@@ -289,9 +289,14 @@ impl AdminApiAuth {
         let status = response.status();
         if !status.is_success() {
             // The IdP's error body names the cause (`invalid_client`,
-            // `unauthorized_client`, an unknown audience) and never echoes
-            // the secret.
+            // `unauthorized_client`, an unknown audience). A server that
+            // echoes the request would also repeat the secret, so it is cut
+            // out before the body goes into the error.
             let body = response.text().await.unwrap_or_default();
+            let body = match self.config.client_secret.as_str() {
+                "" => body,
+                secret => body.replace(secret, "<redacted>"),
+            };
             bail!(
                 "{endpoint} refused client {} with HTTP {status}: {}",
                 self.config.client_id,
@@ -736,6 +741,29 @@ mod tests {
             status.message()
         );
         assert!(fake.authorization_headers().is_empty());
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn an_idp_reply_that_echoes_the_secret_does_not_leak_it() -> Result<()> {
+        let server = idp().await;
+        Mock::given(method("POST"))
+            .and(path("/token"))
+            .respond_with(ResponseTemplate::new(400).set_body_string(
+                "bad request: grant_type=client_credentials&client_id=decman-admin\
+                 &client_secret=s3cret-value&audience=aud",
+            ))
+            .mount(&server)
+            .await;
+        let auth = AdminApiAuth::new(config(&server))?;
+
+        let message = format!("{:#}", auth.token().await.expect_err("the IdP refused"));
+
+        assert!(
+            message.contains("400") && message.contains("client_id=decman-admin"),
+            "the error lost the IdP's reply: {message}"
+        );
+        assert!(!message.contains("s3cret-value"), "{message}");
         Ok(())
     }
 }
