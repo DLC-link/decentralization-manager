@@ -746,11 +746,12 @@ impl<S: WorkflowStep + 'static> NoiseServer<S> {
                 // Small payload - send directly
                 Ok(Message::new(command, payload.to_vec()))
             } else {
-                // Large payload - use chunked transfer
+                // Larger than one frame: announce the size and the chunk count
+                // instead. A peer that pulls each DAR fetches none of the chunks.
                 let total_size = payload.len() as u32;
                 let chunk_count = payload.len().div_ceil(CHUNK_SIZE) as u32;
                 tracing::info!(
-                    "Payload too large ({total_size} bytes), using chunked transfer ({chunk_count} chunks)"
+                    "Announcing the {command:?} payload to {peer_id} as {chunk_count} chunks ({total_size} bytes) instead of sending it inline"
                 );
 
                 // Build ChunkedCommand payload: [command_type (2 bytes)] [total_size (4 bytes)] [chunk_count (4 bytes)]
