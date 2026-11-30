@@ -17,7 +17,9 @@
 //! came. That is what a participant that holds none of the keys would do.
 //!
 //! It records the `authorization` header of every call, so a test can show
-//! which token DecMan sent.
+//! which token DecMan sent. It also takes calls to the Ledger API's
+//! `VersionService` and answers them `UNIMPLEMENTED`, so a test that points
+//! the Ledger API here can show what a Ledger API call carries.
 
 use std::{
     convert::Infallible,
@@ -511,7 +513,8 @@ impl FakeAdminApi {
             .add_service(ConnectivityService(vault.clone()))
             .add_service(TopologyReadService(vault.clone()))
             .add_service(TopologyWriteService(vault.clone()))
-            .add_service(IdentityService(vault.clone()));
+            .add_service(IdentityService(vault.clone()))
+            .add_service(LedgerVersionService(vault.clone()));
         let server = tokio::spawn(async move {
             if let Err(e) = router
                 .serve_with_incoming(TcpIncoming::from(listener))
@@ -795,4 +798,8 @@ fake_service!(
 fake_service!(
     IdentityService,
     "com.digitalasset.canton.topology.admin.v30.IdentityInitializationService"
+);
+fake_service!(
+    LedgerVersionService,
+    "com.daml.ledger.api.v2.VersionService"
 );

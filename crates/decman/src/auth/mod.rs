@@ -538,7 +538,7 @@ mod tests {
 
     /// A writer the test reads back once the subscriber has written to it.
     #[derive(Clone, Default)]
-    struct SharedBuffer(Arc<Mutex<Vec<u8>>>);
+    pub(super) struct SharedBuffer(Arc<Mutex<Vec<u8>>>);
 
     impl std::io::Write for SharedBuffer {
         fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
@@ -593,7 +593,7 @@ mod tests {
         }
     }
 
-    fn captured(buffer: &SharedBuffer) -> anyhow::Result<String> {
+    pub(super) fn captured(buffer: &SharedBuffer) -> anyhow::Result<String> {
         let written = buffer
             .0
             .lock()

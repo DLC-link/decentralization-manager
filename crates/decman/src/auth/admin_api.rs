@@ -402,16 +402,41 @@ impl Service<http::Request<Body>> for AdminChannel {
 
 #[cfg(test)]
 mod tests {
+    use canton_proto_rs::com::daml::ledger::api::v2::{
+        GetLedgerApiVersionRequest, version_service_client::VersionServiceClient,
+    };
     use canton_proto_rs::com::digitalasset::canton::topology::admin::v30::{
         GetIdRequest, identity_initialization_service_client::IdentityInitializationServiceClient,
     };
     use wiremock::{
         Mock, MockServer, ResponseTemplate,
-        matchers::{body_string_contains, method, path},
+        matchers::{body_string_contains, header, method, path},
     };
 
     use super::*;
-    use crate::signing::{custody::SoftwareKeys, fake_admin_api::FakeAdminApi};
+    use crate::{
+        auth::tests::{SharedBuffer, captured},
+        config::NodeConfig,
+        signing::{custody::SoftwareKeys, fake_admin_api::FakeAdminApi},
+    };
+
+    const REQUIRED: [&str; 4] = [
+        "DECPM_CANTON_ADMIN_AUTH_URL",
+        "DECPM_CANTON_ADMIN_AUTH_CLIENT_ID",
+        "DECPM_CANTON_ADMIN_AUTH_CLIENT_SECRET",
+        "DECPM_CANTON_ADMIN_AUTH_AUDIENCE",
+    ];
+
+    /// Requires the message to name exactly the variables in `missing`.
+    fn assert_names_missing(message: &str, missing: &[&str]) {
+        for name in REQUIRED {
+            assert_eq!(
+                message.contains(name),
+                missing.contains(&name),
+                "{name} wrongly named or left out: {message}"
+            );
+        }
+    }
 
     fn config(server: &MockServer) -> AdminApiAuthConfig {
         AdminApiAuthConfig {
@@ -449,6 +474,7 @@ mod tests {
         let server = idp().await;
         Mock::given(method("POST"))
             .and(path("/token"))
+            .and(header("content-type", "application/x-www-form-urlencoded"))
             .and(body_string_contains("grant_type=client_credentials"))
             .and(body_string_contains("client_id=decman-admin"))
             .and(body_string_contains("client_secret=s3cret-value"))
@@ -584,22 +610,23 @@ mod tests {
         .map(|_| ())
         .expect_err("two settings are missing")
         .to_string();
-        assert!(
-            message.contains("DECPM_CANTON_ADMIN_AUTH_CLIENT_SECRET")
-                && message.contains("DECPM_CANTON_ADMIN_AUTH_AUDIENCE"),
-            "{message}"
-        );
-        assert!(
-            !message.contains("DECPM_CANTON_ADMIN_AUTH_URL,"),
-            "{message}"
+        assert_names_missing(
+            &message,
+            &[
+                "DECPM_CANTON_ADMIN_AUTH_CLIENT_SECRET",
+                "DECPM_CANTON_ADMIN_AUTH_AUDIENCE",
+            ],
         );
 
         // A scope on its own is half a credential too.
         let scope_only = AdminApiAuthConfig::from_settings(AdminApiAuthSettings {
             scope: Some("admin"),
             ..AdminApiAuthSettings::default()
-        });
-        assert!(scope_only.is_err());
+        })
+        .map(|_| ())
+        .expect_err("only the scope is set")
+        .to_string();
+        assert_names_missing(&scope_only, &REQUIRED);
     }
 
     #[test]
@@ -657,6 +684,10 @@ mod tests {
     #[test]
     fn short_lived_tokens_are_replaced_at_half_their_lifetime() {
         assert_eq!(refresh_after(Some(3600)), Duration::from_secs(3540));
+        // 120s is where the 60s margin and half the lifetime meet.
+        assert_eq!(refresh_after(Some(121)), Duration::from_secs(61));
+        assert_eq!(refresh_after(Some(120)), Duration::from_secs(60));
+        assert_eq!(refresh_after(Some(119)), Duration::from_millis(59_500));
         assert_eq!(refresh_after(Some(60)), Duration::from_secs(30));
         assert_eq!(refresh_after(Some(0)), Duration::ZERO);
         assert_eq!(refresh_after(None), UNKNOWN_LIFETIME);
@@ -735,12 +766,243 @@ mod tests {
             .expect_err("no token, so no call");
 
         assert_eq!(status.code(), tonic::Code::Unauthenticated, "{status:?}");
+        let message = status.message();
         assert!(
-            status.message().contains("Canton Admin API"),
-            "{}",
-            status.message()
+            message.contains("http://127.0.0.1:1/.well-known/openid-configuration"),
+            "the error does not name the IdP it could not reach: {message}"
         );
+        assert!(!message.contains("s3cret-value"), "{message}");
         assert!(fake.authorization_headers().is_empty());
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn leaves_the_scope_out_of_the_form_when_unset() -> Result<()> {
+        let server = idp().await;
+        Mock::given(method("POST"))
+            .and(path("/token"))
+            .respond_with(token_response("tok", 300))
+            .expect(1)
+            .mount(&server)
+            .await;
+        let auth = AdminApiAuth::new(config(&server))?;
+
+        auth.token().await?;
+
+        let requests = server.received_requests().await.unwrap_or_default();
+        let form = requests
+            .iter()
+            .find(|r| r.url.path() == "/token")
+            .map(|r| String::from_utf8_lossy(&r.body).into_owned())
+            .expect("one token request");
+        assert!(form.contains("audience="), "{form}");
+        assert!(!form.contains("scope"), "{form}");
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn takes_the_token_endpoint_from_the_discovery_document() -> Result<()> {
+        let issuer = MockServer::start().await;
+        let token_host = MockServer::start().await;
+        Mock::given(method("GET"))
+            .and(path("/.well-known/openid-configuration"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "issuer": issuer.uri(),
+                "token_endpoint": format!(
+                    "{}/realms/decman/protocol/openid-connect/token",
+                    token_host.uri()
+                ),
+            })))
+            .mount(&issuer)
+            .await;
+        Mock::given(method("POST"))
+            .and(path("/realms/decman/protocol/openid-connect/token"))
+            .and(body_string_contains("grant_type=client_credentials"))
+            .respond_with(token_response("from-discovery", 300))
+            .expect(1)
+            .mount(&token_host)
+            .await;
+        let auth = AdminApiAuth::new(config(&issuer))?;
+
+        assert_eq!(auth.token().await?, "from-discovery");
+        let posts_to_issuer = issuer
+            .received_requests()
+            .await
+            .unwrap_or_default()
+            .iter()
+            .filter(|r| r.method == wiremock::http::Method::POST)
+            .count();
+        assert_eq!(posts_to_issuer, 0);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_new_token_replaces_the_old_one_before_it_expires() -> Result<()> {
+        let server = idp().await;
+        Mock::given(method("POST"))
+            .and(path("/token"))
+            .respond_with(token_response("first", 4))
+            .up_to_n_times(1)
+            .with_priority(1)
+            .expect(1)
+            .mount(&server)
+            .await;
+        Mock::given(method("POST"))
+            .and(path("/token"))
+            .respond_with(token_response("second", 4))
+            .with_priority(2)
+            .expect(1)
+            .mount(&server)
+            .await;
+        let fake = FakeAdminApi::start(vec![]).await?;
+        let node = node(&fake, Some(config(&server))).await?;
+
+        get_id(&node.config).await?;
+        get_id(&node.config).await?;
+        // The 4s token is due after 2s, before it expires.
+        tokio::time::sleep(Duration::from_millis(2500)).await;
+        get_id(&node.config).await?;
+
+        let bearer = |token: &str| Some(format!("Bearer {token}"));
+        assert_eq!(
+            fake.authorization_headers(),
+            vec![bearer("first"), bearer("first"), bearer("second")]
+        );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_token_without_expires_in_is_reused() -> Result<()> {
+        let server = idp().await;
+        Mock::given(method("POST"))
+            .and(path("/token"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "access_token": "no-expiry",
+                "token_type": "Bearer",
+            })))
+            .expect(1)
+            .mount(&server)
+            .await;
+        let auth = AdminApiAuth::new(config(&server))?;
+
+        assert_eq!(auth.token().await?, "no-expiry");
+        assert_eq!(auth.token().await?, "no-expiry");
+        Ok(())
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn concurrent_calls_wait_for_one_token_request() -> Result<()> {
+        let server = idp().await;
+        Mock::given(method("POST"))
+            .and(path("/token"))
+            .respond_with(token_response("shared", 3600).set_delay(Duration::from_millis(300)))
+            .expect(1)
+            .mount(&server)
+            .await;
+        let fake = FakeAdminApi::start(vec![]).await?;
+        let node = node(&fake, Some(config(&server))).await?;
+        let channel = node.config.admin_channel().await?;
+
+        let mut calls = tokio::task::JoinSet::new();
+        for _ in 0..8 {
+            let mut client = IdentityInitializationServiceClient::new(channel.clone());
+            calls.spawn(async move { client.get_id(GetIdRequest {}).await.map(drop) });
+        }
+        while let Some(call) = calls.join_next().await {
+            call??;
+        }
+
+        assert_eq!(
+            fake.authorization_headers(),
+            vec![Some("Bearer shared".to_string()); 8]
+        );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn sequential_calls_on_one_client_all_carry_the_token() -> Result<()> {
+        let server = idp().await;
+        Mock::given(method("POST"))
+            .and(path("/token"))
+            .respond_with(token_response("tok-seq", 3600))
+            .expect(1)
+            .mount(&server)
+            .await;
+        let fake = FakeAdminApi::start(vec![]).await?;
+        let node = node(&fake, Some(config(&server))).await?;
+        let mut client =
+            IdentityInitializationServiceClient::new(node.config.admin_channel().await?);
+
+        for _ in 0..3 {
+            client.get_id(GetIdRequest {}).await?;
+        }
+
+        assert_eq!(
+            fake.authorization_headers(),
+            vec![Some("Bearer tok-seq".to_string()); 3]
+        );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn the_startup_participant_id_lookup_carries_the_token() -> Result<()> {
+        let server = idp().await;
+        Mock::given(method("POST"))
+            .and(path("/token"))
+            .respond_with(token_response("startup", 3600))
+            .expect(1)
+            .mount(&server)
+            .await;
+        let fake = FakeAdminApi::start(vec![]).await?;
+        let mut node = node(&fake, Some(config(&server))).await?;
+        let expected = node.config.participant_id().to_string();
+        node.config.node.participant_id = None;
+
+        crate::utils::resolve_participant_id(&mut node.config).await?;
+
+        assert_eq!(node.config.participant_id().to_string(), expected);
+        assert_eq!(
+            fake.authorization_headers(),
+            vec![Some("Bearer startup".to_string())]
+        );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_refused_client_fails_the_admin_call_until_the_idp_accepts_it() -> Result<()> {
+        let server = idp().await;
+        Mock::given(method("POST"))
+            .and(path("/token"))
+            .respond_with(ResponseTemplate::new(401).set_body_json(serde_json::json!({
+                "error": "invalid_client",
+                "error_description": "Invalid client or Invalid client credentials",
+            })))
+            .up_to_n_times(1)
+            .with_priority(1)
+            .mount(&server)
+            .await;
+        Mock::given(method("POST"))
+            .and(path("/token"))
+            .respond_with(token_response("after-fix", 3600))
+            .with_priority(2)
+            .mount(&server)
+            .await;
+        let fake = FakeAdminApi::start(vec![]).await?;
+        let node = node(&fake, Some(config(&server))).await?;
+
+        let status = get_id(&node.config)
+            .await
+            .expect_err("the IdP refused the client");
+        assert_eq!(status.code(), tonic::Code::Unauthenticated, "{status:?}");
+        assert!(status.message().contains("invalid_client"), "{status:?}");
+        assert!(!status.message().contains("s3cret-value"), "{status:?}");
+        assert!(fake.authorization_headers().is_empty());
+
+        get_id(&node.config).await?;
+        assert_eq!(
+            fake.authorization_headers(),
+            vec![Some("Bearer after-fix".to_string())]
+        );
         Ok(())
     }
 
@@ -764,6 +1026,139 @@ mod tests {
             "the error lost the IdP's reply: {message}"
         );
         assert!(!message.contains("s3cret-value"), "{message}");
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_broken_discovery_document_names_the_url_and_the_problem() -> Result<()> {
+        let missing = MockServer::start().await;
+        let auth = AdminApiAuth::new(config(&missing))?;
+        let message = format!("{:#}", auth.token().await.expect_err("no discovery"));
+        assert!(
+            message.contains(&format!(
+                "{}/.well-known/openid-configuration",
+                missing.uri()
+            )) && message.contains("404"),
+            "{message}"
+        );
+
+        let not_oidc = MockServer::start().await;
+        Mock::given(method("GET"))
+            .and(path("/.well-known/openid-configuration"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "issuer": not_oidc.uri(),
+            })))
+            .mount(&not_oidc)
+            .await;
+        let auth = AdminApiAuth::new(config(&not_oidc))?;
+        let message = format!("{:#}", auth.token().await.expect_err("no token_endpoint"));
+        assert!(
+            message.contains("is not an OIDC discovery document"),
+            "{message}"
+        );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_token_reply_without_an_access_token_is_an_error() -> Result<()> {
+        let server = idp().await;
+        Mock::given(method("POST"))
+            .and(path("/token"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "token_type": "Bearer",
+                "expires_in": 300,
+            })))
+            .mount(&server)
+            .await;
+        let auth = AdminApiAuth::new(config(&server))?;
+
+        let message = format!("{:#}", auth.token().await.expect_err("no access_token"));
+
+        assert!(message.contains("returned no access token"), "{message}");
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn logs_the_sub_and_aud_of_the_first_token_only_and_never_the_secret() -> Result<()> {
+        let server = idp().await;
+        let token = jwt(serde_json::json!({
+            "sub": "decman-admin@clients",
+            "aud": "https://participant.example/admin",
+        }));
+        // A token that lives 0 seconds is due at once, so both calls fetch.
+        Mock::given(method("POST"))
+            .and(path("/token"))
+            .respond_with(token_response(&token, 0))
+            .expect(2)
+            .mount(&server)
+            .await;
+        let auth = AdminApiAuth::new(config(&server))?;
+
+        let buffer = SharedBuffer::default();
+        let subscriber = tracing_subscriber::fmt()
+            .with_writer(buffer.clone())
+            .with_ansi(false)
+            .with_env_filter("dec_party_manager=trace")
+            .finish();
+        {
+            let _guard = tracing::subscriber::set_default(subscriber);
+            auth.token().await?;
+            auth.token().await?;
+        }
+
+        let logs = captured(&buffer)?;
+        let identity: Vec<&str> = logs
+            .lines()
+            .filter(|line| line.contains("sub=decman-admin@clients"))
+            .collect();
+        assert_eq!(identity.len(), 1, "{logs}");
+        assert!(
+            identity[0].contains("aud=https://participant.example/admin"),
+            "{logs}"
+        );
+        assert!(!logs.contains("s3cret-value"), "{logs}");
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn ledger_api_calls_carry_no_admin_token() -> Result<()> {
+        let server = idp().await;
+        Mock::given(method("POST"))
+            .and(path("/token"))
+            .respond_with(token_response("admin-only", 3600))
+            .expect(1)
+            .mount(&server)
+            .await;
+        let fake = FakeAdminApi::start(vec![]).await?;
+        let mut node = node(&fake, Some(config(&server))).await?;
+        node.config.canton.ledger_api_host = "127.0.0.1".to_string();
+        node.config.canton.ledger_api_port = node.config.canton.admin_api_port;
+
+        let status = VersionServiceClient::new(node.config.ledger_channel().await?)
+            .get_ledger_api_version(GetLedgerApiVersionRequest {})
+            .await
+            .expect_err("the fake answers the Ledger API UNIMPLEMENTED");
+        assert_eq!(status.code(), tonic::Code::Unimplemented, "{status:?}");
+        get_id(&node.config).await?;
+
+        assert_eq!(
+            fake.authorization_headers(),
+            vec![None, Some("Bearer admin-only".to_string())]
+        );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn the_node_config_hides_the_secret() -> Result<()> {
+        let server = idp().await;
+        let mut node_config = NodeConfig::default();
+        node_config.canton.admin_api_auth = Some(Arc::new(AdminApiAuth::new(config(&server))?));
+
+        let debug = format!("{node_config:?}");
+        assert!(debug.contains("decman-admin"), "{debug}");
+        assert!(!debug.contains("s3cret-value"), "{debug}");
+        let json = serde_json::to_string(&node_config)?;
+        assert!(!json.contains("s3cret-value"), "{json}");
         Ok(())
     }
 }
