@@ -26,7 +26,8 @@ use tonic::{
 use super::{TOKEN_REQUEST_TIMEOUT, truncate_for_log, validators::rewrite_authority};
 use crate::error::Result;
 
-/// How long to keep a token whose response carries no `expires_in`.
+/// How long to keep a token when neither the response's `expires_in` nor a
+/// JWT `exp` gives its lifetime.
 const UNKNOWN_LIFETIME: Duration = Duration::from_secs(60);
 
 /// The longest lifetime DecMan believes. A larger `expires_in` is cut to this,
@@ -69,8 +70,10 @@ impl AdminApiAuthConfig {
     /// The credentials, or `None` when the operator set none of them.
     ///
     /// A blank value counts as unset, because a manifest often keeps a
-    /// variable with an empty value. Any other value is kept byte for byte,
-    /// so a secret with spaces at either end reaches the IdP unchanged.
+    /// variable with an empty value. A trailing line break is dropped, because
+    /// a Kubernetes Secret made with `echo` adds one and no real value ends in
+    /// one. Every other byte is kept, so a secret with spaces at either end
+    /// reaches the IdP unchanged.
     ///
     /// # Errors
     ///
@@ -79,7 +82,9 @@ impl AdminApiAuthConfig {
     /// credential would otherwise fail later, on the first Admin API call.
     pub fn from_settings(settings: AdminApiAuthSettings<'_>) -> Result<Option<Self>> {
         fn given(value: Option<&str>) -> Option<&str> {
-            value.filter(|v| !v.trim().is_empty())
+            value
+                .map(|v| v.trim_end_matches(['\r', '\n']))
+                .filter(|v| !v.trim().is_empty())
         }
         let required = [
             ("DECPM_CANTON_ADMIN_AUTH_URL", given(settings.url)),
@@ -250,18 +255,25 @@ impl AdminApiAuth {
         };
         let fetched_at = Instant::now();
         let response = self.request_token(&endpoint).await?;
-        tracing::debug!(
-            client_id = %self.config.client_id,
-            expires_in = ?response.expires_in,
-            "Got a Canton Admin API token"
-        );
         let value = response.access_token;
         if state.token.is_none() {
             self.log_identity(&value);
         }
         // `expires_in` is optional in RFC 6749. A JWT still carries its own
-        // expiry, which beats a guess.
-        let expires_in = response.expires_in.or_else(|| jwt_expires_in(&value));
+        // lifetime, which beats a guess.
+        let expires_in = response.expires_in.or_else(|| jwt_lifetime(&value));
+        tracing::debug!(
+            client_id = %self.config.client_id,
+            lifetime_secs = lifetime(expires_in).as_secs(),
+            "Got a Canton Admin API token"
+        );
+        if expires_in == Some(0) {
+            tracing::warn!(
+                client_id = %self.config.client_id,
+                "The IdP issued a Canton Admin API token that has already expired, so DecMan \
+                 asks for a new one on every call. Check the clocks of DecMan and the IdP"
+            );
+        }
         state.token = Some(CachedToken {
             value: value.clone(),
             refresh_at: fetched_at + refresh_after(expires_in),
@@ -350,7 +362,7 @@ impl AdminApiAuth {
     /// The IdP's reason for refusing, safe to log. An RFC 6749 error reply
     /// names it in `error` and `error_description`; any other body is kept,
     /// cut short. A server that echoes the request would repeat the secret,
-    /// raw or form-encoded, so both forms are cut out first.
+    /// raw, form-encoded or JSON-escaped, so all three forms are cut out first.
     fn refusal_reason(&self, body: &str) -> String {
         let reason = match serde_json::from_str::<OAuthError>(body) {
             Ok(OAuthError {
@@ -364,9 +376,15 @@ impl AdminApiAuth {
         let reason = if secret.is_empty() {
             reason
         } else {
+            let json_escaped = serde_json::to_string(secret).unwrap_or_default();
+            let json_escaped = json_escaped
+                .strip_prefix('"')
+                .and_then(|s| s.strip_suffix('"'))
+                .unwrap_or(secret);
             reason
                 .replace(secret, "<redacted>")
                 .replace(&form_encoded(secret), "<redacted>")
+                .replace(json_escaped, "<redacted>")
         };
         truncate_for_log(&reason).to_string()
     }
@@ -412,11 +430,17 @@ fn jwt_claims(token: &str) -> Option<serde_json::Value> {
     serde_json::from_slice(&URL_SAFE_NO_PAD.decode(payload).ok()?).ok()
 }
 
-/// Seconds until a JWT's `exp`, or 0 once it has passed.
-fn jwt_expires_in(token: &str) -> Option<u64> {
-    let exp = jwt_claims(token)?.get("exp")?.as_u64()?;
-    let now = SystemTime::now().duration_since(UNIX_EPOCH).ok()?.as_secs();
-    Some(exp.saturating_sub(now))
+/// How long a JWT lives, from `exp` minus `iat`. That span does not depend
+/// on whether DecMan's clock agrees with the IdP's. Without `iat`, the time
+/// left until `exp` by DecMan's clock, or 0 once it has passed.
+fn jwt_lifetime(token: &str) -> Option<u64> {
+    let claims = jwt_claims(token)?;
+    let exp = claims.get("exp")?.as_u64()?;
+    let start = match claims.get("iat").and_then(serde_json::Value::as_u64) {
+        Some(iat) => iat,
+        None => SystemTime::now().duration_since(UNIX_EPOCH).ok()?.as_secs(),
+    };
+    Some(exp.saturating_sub(start))
 }
 
 /// The `sub` and `aud` claims of a JWT.
@@ -1075,7 +1099,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_token_without_expires_in_is_reused() -> Result<()> {
+    async fn a_non_jwt_token_without_expires_in_is_reused() -> Result<()> {
         let server = idp().await;
         Mock::given(method("POST"))
             .and(path("/token"))
@@ -1112,20 +1136,84 @@ mod tests {
         auth.token().await?;
         auth.token().await?;
 
-        assert_eq!(jwt_expires_in(&expired), Some(0));
+        assert_eq!(jwt_lifetime(&expired), Some(0));
         let later = jwt(serde_json::json!({ "exp": now + 600 }));
-        assert!(jwt_expires_in(&later).is_some_and(|secs| (590..=600).contains(&secs)));
+        assert!(jwt_lifetime(&later).is_some_and(|secs| (590..=600).contains(&secs)));
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_jwt_without_expires_in_is_timed_by_its_iat_and_exp() -> Result<()> {
+        let server = idp().await;
+        // The IdP's clock is 1000s behind DecMan's, so by DecMan's clock the
+        // token expired long ago. It still lives 4s, and is due after 2s.
+        let now = SystemTime::now().duration_since(UNIX_EPOCH)?.as_secs();
+        let skewed = jwt(serde_json::json!({ "iat": now - 1000, "exp": now - 996 }));
+        Mock::given(method("POST"))
+            .and(path("/token"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "access_token": skewed,
+                "token_type": "Bearer",
+            })))
+            .mount(&server)
+            .await;
+        let auth = AdminApiAuth::new(config(&server))?;
+        let token_requests = || async {
+            server
+                .received_requests()
+                .await
+                .unwrap_or_default()
+                .iter()
+                .filter(|r| r.url.path() == "/token")
+                .count()
+        };
+
+        auth.token().await?;
+        auth.token().await?;
+        assert_eq!(token_requests().await, 1, "the 4s token was not reused");
+        tokio::time::sleep(Duration::from_millis(2500)).await;
+        auth.token().await?;
+        assert_eq!(token_requests().await, 2, "the 4s token was kept past 2s");
         Ok(())
     }
 
     #[test]
-    fn a_secret_is_kept_byte_for_byte() -> Result<()> {
+    fn a_trailing_line_break_is_dropped_but_spaces_are_kept() -> Result<()> {
         let config = AdminApiAuthConfig::from_settings(AdminApiAuthSettings {
-            client_secret: Some(" s3cret with spaces "),
+            client_id: Some("decman-admin\n"),
+            client_secret: Some(" s3cret with spaces \r\n"),
             ..full_settings()
         })?
         .context("all four are set")?;
+        assert_eq!(config.client_id, "decman-admin");
         assert_eq!(config.client_secret, " s3cret with spaces ");
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_json_escaped_secret_in_a_refusal_is_cut_out() -> Result<()> {
+        let server = idp().await;
+        let secret = r#"s3"cret\value"#;
+        Mock::given(method("POST"))
+            .and(path("/token"))
+            .respond_with(ResponseTemplate::new(401).set_body_json(serde_json::json!({
+                "echo": { "client_id": "decman-admin", "client_secret": secret },
+            })))
+            .mount(&server)
+            .await;
+        let auth = AdminApiAuth::new(AdminApiAuthConfig {
+            client_secret: secret.to_string(),
+            ..config(&server)
+        })?;
+
+        let message = format!("{:#}", auth.token().await.expect_err("the IdP refused"));
+
+        assert!(
+            message.contains(r#""client_secret":"<redacted>""#),
+            "{message}"
+        );
+        assert!(!message.contains(r#"s3\"cret\\value"#), "{message}");
+        assert!(!message.contains(secret), "{message}");
         Ok(())
     }
 
