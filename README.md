@@ -290,24 +290,35 @@ further.
 
 ### Admin API authentication
 
-From Splice 0.10.3, a participant can require a JWT on its Admin API.
-Splice 0.11.0 turns this check on by default. DecMan uses the Admin API for
-topology, party hosting, DAR uploads and keys. Once the check is on, every
-Admin API call without a token fails with `UNAUTHENTICATED`.
+A participant can require a JWT on its Admin API. Splice 0.10.3 adds the
+Helm values for this check, and Splice 0.11.0 turns it on by default. DecMan
+uses the Admin API for topology, party hosting, DAR uploads and keys. Once
+the check is on, every Admin API call without a token fails with
+`UNAUTHENTICATED`.
 
 DecMan gets its token with the OAuth2 client-credentials grant. It sends the
 token on every Admin API call and gets a new one before the old one expires.
-It takes the same four values as the Splice validator app's
-`splice-app-validator-participant-admin-api-auth` secret:
+It takes the same kinds of value as the Splice validator app's
+`splice-app-validator-participant-admin-api-auth` secret: the same URL and
+audience, but its own client ID and secret.
 
 ```bash
 DECPM_CANTON_ADMIN_AUTH_URL=https://<idp>/.well-known/openid-configuration
-DECPM_CANTON_ADMIN_AUTH_CLIENT_ID=<client id>
-DECPM_CANTON_ADMIN_AUTH_CLIENT_SECRET=<client secret>
+DECPM_CANTON_ADMIN_AUTH_CLIENT_ID=<DecMan's client id>
+DECPM_CANTON_ADMIN_AUTH_CLIENT_SECRET=<DecMan's client secret>
 DECPM_CANTON_ADMIN_AUTH_AUDIENCE=<the participant's adminApi.auth.targetAudience>
 ```
 
-Set all four or none. DecMan refuses to start when only some are set.
+Set all four or none. `DECPM_CANTON_ADMIN_AUTH_SCOPE` is optional and needs
+the other four. DecMan refuses to start when only some are set.
+
+DecMan sends the token request to the scheme, host and port of the discovery
+URL, whatever host the discovery document names. It follows no redirects.
+The client secret goes to the IdP, and the token goes to the participant on
+every call. Use `https` for the IdP and TLS on the Admin API (see
+[TLS to the participant](#tls-to-the-participant)), unless that traffic stays
+on a network you trust. Anyone who reads a token can use the Admin API until
+the token expires, so keep its lifetime short.
 
 The participant checks three things on each call. The IdP behind
 `adminApi.auth.jwksUrl` must have signed the token. The token's `aud` must
@@ -317,21 +328,37 @@ include `adminApi.auth.targetAudience`. The token's `sub` must be
 To set DecMan up:
 
 1. Create an OAuth2 client for DecMan in the IdP behind `adminApi.auth.jwksUrl`.
-   - **Auth0**: create a Machine to Machine application. Give it access to
-     the API whose identifier is the participant's `targetAudience`.
-   - **Keycloak**: create a confidential client and turn on its service
-     account. Add an Audience mapper that puts the participant's
-     `targetAudience` in the access token.
+   Do not reuse the validator app's client. With a shared client, the
+   participant cannot tell the two apps apart, and one secret rotation
+   breaks both.
+
+   | IdP | Steps |
+   |---|---|
+   | Auth0 | Create a Machine to Machine application. Authorize it for the API whose identifier is the participant's `targetAudience`. |
+   | Keycloak | Create a client with **Client authentication** on and **Service accounts roles** on. Add an **Audience** mapper with **Included Custom Audience** set to the participant's `targetAudience` and **Add to access token** on. |
+
 2. Add the client's user to `adminApi.auth.additionalUsers` in the
    `splice-participant` Helm values. The user is the token's `sub` claim.
-   For Auth0 it is `<client id>@clients`. For Keycloak it is the ID of the
-   client's service-account user.
+   - For Auth0 it is `<client id>@clients`.
+   - For Keycloak it is the ID of the user `service-account-<client id>`,
+     under **Users** in the realm.
+
+   A participant run without the Helm chart lists the user in its Canton
+   config, under `canton.participants.<name>.admin-api.auth-services`. Each
+   entry of `users` takes a `user-id` and the `allowed-services` it may call.
+   Copy the list from Splice's `_default_admin_api_user_allowed_services`;
+   it holds every Admin API service DecMan calls.
 3. Set the four variables on DecMan and restart it. DecMan logs the `sub`
    and `aud` of its first token. Check them against step 2.
-4. Turn the check on in the participant, if it is not on already.
+4. Turn the check on. Set `adminApi.disableAuth: false` in the
+   `splice-participant` values and `participantClient.adminApi.disableAuth:
+   false` in the `splice-validator` values. An upgrade to Splice 0.11.0 also
+   turns the check on.
 
-Do steps 1 to 3 before step 4. A DecMan without a token cannot use the
-Admin API once the check is on.
+Do steps 1 to 3 before step 4, and before any upgrade to Splice 0.11.0. A
+DecMan without a token cannot use the Admin API once the check is on. When
+it reads its participant ID from Canton at startup, the error names these
+variables.
 
 Splice's own validator app needs a client too. The
 [Splice validator docs](https://docs.canton.network/global-synchronizer/deployment/validator-kubernetes#configuring-authentication)

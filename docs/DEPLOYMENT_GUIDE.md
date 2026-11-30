@@ -255,9 +255,10 @@ stringData:
   # DECPM_CANTON_LEDGER_TLS_CA_CERT: "/etc/decman/tls/canton-ca.pem"
 
   # Set when the participant requires a token on its Admin API, which
-  # Splice 0.11.0 does by default. Same values as the validator app's
-  # splice-app-validator-participant-admin-api-auth secret. Set all four or
-  # none. See "Admin API authentication" in the README.
+  # Splice 0.11.0 does by default. Same URL and audience as the validator
+  # app's splice-app-validator-participant-admin-api-auth secret, with
+  # decman's own client ID and secret. Set all four or none. See "Admin API
+  # authentication" in the README.
   # DECPM_CANTON_ADMIN_AUTH_URL: "https://<idp>/.well-known/openid-configuration"
   # DECPM_CANTON_ADMIN_AUTH_CLIENT_ID: "<decman-admin-client-id>"
   # DECPM_CANTON_ADMIN_AUTH_CLIENT_SECRET: "<decman-admin-client-secret>"
@@ -697,9 +698,10 @@ decman holds the keys. Set `enableKeyDownload: true` in the
 
 ## Admin API authentication (Splice 0.10.3 and later)
 
-From Splice 0.10.3, a participant can require a JWT on its Admin API, and
-Splice 0.11.0 turns this on by default. A decman without a token then fails
-every Admin API call with `UNAUTHENTICATED`.
+A participant can require a JWT on its Admin API. Splice 0.10.3 adds the
+Helm values for this check, and Splice 0.11.0 turns it on by default. A
+decman without a token then fails every Admin API call with
+`UNAUTHENTICATED`.
 
 Set decman up before the participant turns the check on:
 
@@ -712,7 +714,10 @@ Set decman up before the participant turns the check on:
 3. Set the four `DECPM_CANTON_ADMIN_AUTH_*` variables in the Secret from
    step 3b and restart decman. Check the log line `Got the first Canton
    Admin API token`. It shows the `sub` the participant must accept.
-4. Turn the check on in the participant.
+4. Turn the check on: `adminApi.disableAuth: false` in the
+   `splice-participant` values and `participantClient.adminApi.disableAuth:
+   false` in the `splice-validator` values. An upgrade to Splice 0.11.0 also
+   turns it on, so finish steps 1 to 3 before that upgrade.
 
 A participant without the check ignores the token, so decman can carry the
 credential before the participant needs it.
