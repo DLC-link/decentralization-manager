@@ -3943,12 +3943,12 @@ pub async fn upload_dars_local(
     request_body = DarsRequest,
     responses(
         (status = 202, description = "DARs distribution workflow started", body = WorkflowResponse),
-        (status = 400, description = "Bad request (e.g. empty peer_ids)", body = ErrorResponse),
+        (status = 400, description = "Bad request (e.g. empty peer_ids, or a peer that is not in the peer list or lacks a valid public key)", body = ErrorResponse),
         (status = 401, description = "Unauthorized", body = ErrorResponse),
         (status = 403, description = "Forbidden: admin role required", body = ErrorResponse),
         (status = 409, description = "A run in progress already sends one of these DARs to one of these peers, or a peer cannot take a set this large", body = ErrorResponse),
         (status = 413, description = "A DAR is above 16 MiB, the most a peer reads in one transfer; the set is above the 256 MiB one run carries; or the request body is above 100 MiB", body = ErrorResponse),
-        (status = 503, description = "Cannot check the DAR runs in progress", body = ErrorResponse)
+        (status = 503, description = "Cannot check the DAR runs in progress, or cannot read the peer list", body = ErrorResponse)
     )
 )]
 #[post("/dars/distribute")]
@@ -3979,14 +3979,14 @@ pub async fn start_dars(
     request_body = DistributePackageRequest,
     responses(
         (status = 202, description = "DARs distribution workflow started", body = WorkflowResponse),
-        (status = 400, description = "Bad request (e.g. empty peer_ids)", body = ErrorResponse),
+        (status = 400, description = "Bad request (e.g. empty peer_ids, or a peer that is not in the peer list or lacks a valid public key)", body = ErrorResponse),
         (status = 401, description = "Unauthorized", body = ErrorResponse),
         (status = 403, description = "Forbidden: admin role required", body = ErrorResponse),
         (status = 404, description = "No DAR on this node holds the package", body = ErrorResponse),
         (status = 409, description = "A run in progress already sends this DAR to one of these peers, or a peer cannot take a DAR this large", body = ErrorResponse),
         (status = 413, description = "The DAR is above 16 MiB, the most a peer reads in one transfer", body = ErrorResponse),
         (status = 500, description = "The DAR could not be read", body = ErrorResponse),
-        (status = 503, description = "Cannot check the DAR runs in progress", body = ErrorResponse)
+        (status = 503, description = "Cannot check the DAR runs in progress, or cannot read the peer list", body = ErrorResponse)
     )
 )]
 #[post("/dars/distribute-package")]
@@ -4181,6 +4181,43 @@ fn format_peers_lacking_per_dar_pull(
     )
 }
 
+/// The invitees that `send_dars_invites` cannot invite, each with the reason:
+/// missing from the peer list, or without a public key that parses.
+async fn peers_without_invitation(
+    db: &SqlitePool,
+    invitees: &[CantonId],
+) -> Result<Vec<(String, &'static str)>> {
+    let peers = db.get_all_peers().await?;
+    Ok(invitees
+        .iter()
+        .filter_map(|id| {
+            let reason = match peers.iter().find(|p| &p.participant_id == id) {
+                None => "not in the peer list",
+                Some(p) if p.public_key.is_empty() => "no public key",
+                Some(p) if parse_public_key(&p.public_key).is_err() => {
+                    "a public key that does not parse"
+                }
+                Some(_) => return None,
+            };
+            Some((id.to_string(), reason))
+        })
+        .collect())
+}
+
+/// Operator-facing 400 message naming each invitee that cannot get an
+/// invitation, and why.
+fn format_peers_without_invitation(missing: &[(String, &str)]) -> String {
+    let list = missing
+        .iter()
+        .map(|(id, reason)| format!("{id} ({reason})"))
+        .collect::<Vec<_>>()
+        .join("; ");
+    format!(
+        "Cannot start the run: these peers cannot get an invitation: {list}. Add each one to \
+         the peer list with its public key, then start the run again."
+    )
+}
+
 /// Serializes starting and retrying DAR runs, so the duplicate check sees
 /// every run put in progress before it.
 static DARS_LAUNCH: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
@@ -4267,6 +4304,22 @@ async fn launch_dars(
         instance_name: instance_name.clone(),
         peer_ids: peer_ids.clone(),
     };
+    // An invitee without a usable peer record gets no invitation, so the run
+    // would wait for it until it times out.
+    match peers_without_invitation(&data.db, &peer_ids).await {
+        Ok(missing) if missing.is_empty() => {}
+        Ok(missing) => {
+            return HttpResponse::BadRequest().json(ErrorResponse {
+                error: format_peers_without_invitation(&missing),
+            });
+        }
+        Err(e) => {
+            return HttpResponse::ServiceUnavailable().json(ErrorResponse {
+                error: format!("Cannot read the peer list: {e:#}"),
+            });
+        }
+    }
+
     let file_count = files.len();
     let too_large_alone = dars_too_large_alone(&files);
     let bundle = workflow::dars::bundle_of(files);
@@ -9508,6 +9561,85 @@ mod tests {
         Ok(())
     }
 
+    /// A peer missing from the peer list gets no invitation, so the run would
+    /// wait for it until it times out. The start refuses it at any size,
+    /// before it probes or invites any peer.
+    #[sqlx::test(migrator = "MIGRATOR")]
+    async fn a_run_that_names_a_peer_missing_from_the_peer_list_is_refused(
+        pool: SqlitePool,
+    ) -> Result {
+        let peers = [TestPeer::Lists(crate::consts::FEATURES)];
+        let (data, _root, received) = state_with_peers(pool.clone(), &peers, None).await?;
+        let (known, unknown) = (pid(2)?, pid(9)?);
+
+        let (status, body) = post_dars_to(
+            data,
+            &[dar("small.dar", 1024)],
+            &[known.clone(), unknown.clone()],
+        )
+        .await?;
+
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+        assert!(
+            body.contains(&format!("{unknown} (not in the peer list)")),
+            "{body}"
+        );
+        assert!(!body.contains(&known.to_string()), "{body}");
+        assert!(body.contains("Add each one to the peer list"), "{body}");
+        assert!(
+            pool.get_workflow_runs_by_kind(WorkflowKind::Dars)
+                .await?
+                .is_empty()
+        );
+        assert_eq!(received.count(&known, MessageType::Health), 0);
+        assert_eq!(received.count(&known, MessageType::InviteDars), 0);
+        Ok(())
+    }
+
+    /// The invitation needs the peer's public key. A peer without one, or
+    /// with one that does not parse, gets no invitation either.
+    #[sqlx::test(migrator = "MIGRATOR")]
+    async fn a_run_that_names_a_peer_without_a_usable_key_is_refused(pool: SqlitePool) -> Result {
+        let (data, _root, _received) = state_with_peers(pool.clone(), &[], None).await?;
+        let (keyless, garbled) = (pid(2)?, pid(3)?);
+        let mut tx = pool.begin_transaction().await?;
+        for (id, key) in [(&keyless, ""), (&garbled, "not a key")] {
+            tx.insert_peer(&crate::config::Peer {
+                participant_id: id.clone(),
+                name: id.to_string(),
+                address: "127.0.0.1".to_string(),
+                port: 1,
+                public_key: key.to_string(),
+                party: None,
+            })
+            .await?;
+        }
+        Commitable::commit(tx).await?;
+
+        let (status, body) = post_dars_to(
+            data,
+            &[dar("small.dar", 1024)],
+            &[keyless.clone(), garbled.clone()],
+        )
+        .await?;
+
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+        assert!(
+            body.contains(&format!("{keyless} (no public key)")),
+            "{body}"
+        );
+        assert!(
+            body.contains(&format!("{garbled} (a public key that does not parse)")),
+            "{body}"
+        );
+        assert!(
+            pool.get_workflow_runs_by_kind(WorkflowKind::Dars)
+                .await?
+                .is_empty()
+        );
+        Ok(())
+    }
+
     /// The coordinator compares the bundle with the chunked limit, names and
     /// framing included, because that is what an older peer receives. A
     /// bundle of exactly the limit starts with an older peer. One byte more
@@ -9686,7 +9818,7 @@ mod tests {
     /// bundle the run loads once a peer joins.
     #[sqlx::test(migrator = "MIGRATOR")]
     async fn a_started_run_keeps_its_dars_out_of_its_row(pool: SqlitePool) -> Result {
-        let data = state_on(pool.clone()).await?;
+        let (data, _root, _received) = state_with_health_peer(pool.clone(), &[]).await?;
         let app = actix_test::init_service(
             App::new()
                 .app_data(crate::server::json_config(crate::server::MAX_REQUEST_BODY))

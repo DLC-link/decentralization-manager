@@ -600,6 +600,10 @@ and listing runs never loads them. DecMan refuses to start or retry a run that
 sends a DAR to a peer while another run in progress already sends that DAR to
 that peer.
 
+The coordinator refuses with a 400 a run that names a peer it cannot invite: a
+peer missing from the peer list, or one without a public key that parses. Such
+a peer gets no invitation, so the run would wait for it until it times out.
+
 The coordinator checks the sizes before it starts a run. It refuses a DAR above
 16 MiB with a 413. It also refuses a bundle above 256 MiB
 (`MAX_DAR_PULL_TOTAL`) with a 413. The bundle counts each file name and a few
