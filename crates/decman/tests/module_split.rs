@@ -19,6 +19,7 @@ use dec_party_manager::config::NoiseRetryConfig;
 use dec_party_manager::noise::{Message, MessageType};
 use dec_party_manager::noise::{load_or_generate_keypair, send_noise_message_with_retry};
 use dec_party_manager::utils::compute_fingerprint;
+use tokio::net::TcpSocket;
 
 /// Every public item that `utils.rs` declared before the split.
 #[test]
@@ -130,11 +131,18 @@ fn an_oversized_routing_name_still_encodes_a_decodable_frame() {
     assert_eq!(decoded.payload, b"payload");
 }
 
+/// A send to a port with no listener returns an error. The test holds the
+/// port with a socket that is bound but never listens, so no other process
+/// can take the port before the send. Depending on the system, the connect is
+/// refused or runs into the one-second attempt timeout. Either way the send
+/// fails.
 #[tokio::test]
 async fn a_send_to_a_port_with_no_listener_fails() {
-    let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind a free port");
-    let port = listener.local_addr().expect("local addr").port();
-    drop(listener);
+    let socket = TcpSocket::new_v4().expect("create a socket");
+    socket
+        .bind("127.0.0.1:0".parse().expect("valid address"))
+        .expect("bind a free port");
+    let port = socket.local_addr().expect("local addr").port();
     let config = NoiseRetryConfig {
         per_attempt_timeout_secs: 1,
         max_attempts: 1,
@@ -146,4 +154,5 @@ async fn a_send_to_a_port_with_no_listener_fails() {
         send_noise_message_with_retry("127.0.0.1", port, &[7; 32], b"me", &message, &config).await;
 
     assert!(result.is_err(), "nothing listens on port {port}");
+    drop(socket);
 }
