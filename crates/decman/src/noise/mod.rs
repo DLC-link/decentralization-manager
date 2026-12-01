@@ -2,6 +2,8 @@ pub mod client;
 mod error;
 mod keypair;
 mod message;
+#[cfg(test)]
+mod old_paths_tests;
 pub mod server;
 #[cfg(test)]
 mod test_support;
