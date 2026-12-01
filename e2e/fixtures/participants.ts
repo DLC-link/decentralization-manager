@@ -52,7 +52,7 @@ export async function authedFetch(
 // The only error worth retrying: the coordinator allows one in-flight workflow
 // at a time and releases the guard just after the prior run's card flips to
 // completed. Backend text is "A workflow with instance <name> is already
-// running" (handlers/workflows.rs).
+// running" (handlers/workflows/runs.rs).
 const RETRYABLE_SUBMIT_ERROR = /already running|already in progress/i;
 
 // Click a workflow-start submit button (in a dialog that closes on success),
