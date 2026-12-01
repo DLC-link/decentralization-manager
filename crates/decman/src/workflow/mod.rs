@@ -5,6 +5,8 @@ mod coordinator;
 pub mod dars;
 pub mod external_party;
 pub mod kick;
+#[cfg(test)]
+mod old_paths_tests;
 pub mod onboarding;
 pub mod party_replication;
 mod peer;
