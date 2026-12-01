@@ -125,9 +125,9 @@ pub(crate) const MAX_REQUEST_BODY: usize = 100 * 1024 * 1024;
 
 /// The JSON settings of the API, for bodies of at most `limit` bytes.
 ///
-/// A larger body gets a 413 with an [`ErrorResponse`] that states the sizes
-/// and the next step, so a client that shows `error` can show it. Every other
-/// JSON error keeps the actix response.
+/// A larger body gets a 413 with an [`ErrorResponse`] that states the sizes,
+/// so a client that shows `error` can show it. On a DAR route it also gives
+/// the next step. Every other JSON error keeps the actix response.
 pub(crate) fn json_config(limit: usize) -> web::JsonConfig {
     web::JsonConfig::default()
         .limit(limit)
@@ -140,10 +140,14 @@ pub(crate) fn json_config(limit: usize) -> web::JsonConfig {
                 JsonPayloadError::Overflow { .. } => "The request is too large.".to_string(),
                 _ => return err.into(),
             };
+            let advice = if req.path().starts_with("/dars/") {
+                " To send DARs, split them over several requests. Each DAR takes a third more \
+                 room in the request than on disk."
+            } else {
+                ""
+            };
             let error = format!(
-                "{size} DecMan reads at most {limit} bytes ({} MiB) in one request. To send \
-                 DARs, split them over several requests. Each DAR takes a third more room in the \
-                 request than on disk.",
+                "{size} DecMan reads at most {limit} bytes ({} MiB) in one request.{advice}",
                 utils::mib(limit, utils::Round::Down)
             );
             tracing::warn!("Refused a request to {}: {error}", req.path());
@@ -3670,14 +3674,18 @@ mod tests {
 
         use super::super::json_config;
 
-        async fn post(limit: usize, body: &'static str) -> (StatusCode, Option<String>, String) {
+        async fn post(
+            limit: usize,
+            path: &'static str,
+            body: &'static str,
+        ) -> (StatusCode, Option<String>, String) {
             let app = test::init_service(App::new().app_data(json_config(limit)).route(
-                "/",
+                path,
                 web::post().to(|_: web::Json<Value>| async { HttpResponse::Ok().finish() }),
             ))
             .await;
             let request = test::TestRequest::post()
-                .uri("/")
+                .uri(path)
                 .insert_header(("content-type", "application/json"))
                 .set_payload(body)
                 .to_request();
@@ -3702,7 +3710,7 @@ mod tests {
         async fn a_body_above_the_limit_gets_a_json_413_with_the_next_step() -> anyhow::Result<()> {
             let body = r#"{"dar_files": "more than thirty-two bytes of JSON"}"#;
 
-            let (status, content_type, reply) = post(32, body).await;
+            let (status, content_type, reply) = post(32, "/dars/distribute", body).await;
 
             assert_eq!(status, StatusCode::PAYLOAD_TOO_LARGE, "{reply}");
             assert_eq!(content_type.as_deref(), Some("application/json"));
@@ -3722,9 +3730,26 @@ mod tests {
             Ok(())
         }
 
+        /// The DAR advice cannot help a request that carries no DARs.
+        #[actix_web::test]
+        async fn a_body_above_the_limit_elsewhere_gets_no_dar_advice() -> anyhow::Result<()> {
+            let body = r#"{"name": "more than thirty-two bytes of JSON here"}"#;
+
+            let (status, _, reply) = post(32, "/network-config", body).await;
+
+            assert_eq!(status, StatusCode::PAYLOAD_TOO_LARGE, "{reply}");
+            let error = serde_json::from_str::<Value>(&reply)?["error"]
+                .as_str()
+                .map(str::to_owned)
+                .unwrap_or_default();
+            assert!(error.contains("at most 32 bytes"), "{error}");
+            assert!(!error.contains("DAR"), "{error}");
+            Ok(())
+        }
+
         #[actix_web::test]
         async fn a_malformed_body_keeps_the_actix_reply() {
-            let (status, _, reply) = post(1024, "{not json").await;
+            let (status, _, reply) = post(1024, "/dars/distribute", "{not json").await;
 
             assert_eq!(status, StatusCode::BAD_REQUEST, "{reply}");
             assert!(!reply.contains("several requests"), "{reply}");
