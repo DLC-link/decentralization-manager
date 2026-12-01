@@ -9,7 +9,9 @@ use sqlx::SqlitePool;
 
 use crate::error::Result;
 
-// Compiling this line is the whole check for this path.
+// Compiling these lines is the whole check for these paths.
+#[allow(unused_imports)]
+use crate::workflow::external_party::steps::HostedExternalPartyHost;
 #[allow(unused_imports)]
 use crate::workflow::proposal_store::SignedProposals;
 
