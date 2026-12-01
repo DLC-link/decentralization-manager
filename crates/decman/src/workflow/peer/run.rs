@@ -1196,3 +1196,51 @@ async fn run_peer(
     tracing::info!("Peer shutting down");
     Ok(())
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    async fn insert_peer_run(db: &SqlitePool, status: &str) -> Result {
+        sqlx::query(
+            "INSERT INTO workflow_runs
+             (instance_name, kind, role, status, current_step, step_index, step_total,
+              config_json, expected_peers_json, completed_peers_json, created_at, updated_at)
+             VALUES ('run', 'Kick', 'Peer', ?, 'Active', 0, 1, '{}', '[]', '[]', 0, 0)",
+        )
+        .bind(status)
+        .execute(db)
+        .await?;
+        Ok(())
+    }
+
+    /// The peer loop stops quietly when this check says yes. A cancelled run
+    /// that reads as live would sign for a run its coordinator dropped. A
+    /// failed, finished or idle run that reads as cancelled would stop without
+    /// reporting its failure. A missing row is not a cancel.
+    #[sqlx::test(migrator = "crate::db::MIGRATOR")]
+    async fn only_a_cancelled_row_cancels_a_peer_run(db: SqlitePool) -> Result {
+        assert!(
+            !peer_run_is_cancelled(&db, "run").await?,
+            "a run with no row read as cancelled"
+        );
+        for (status, cancelled) in [
+            ("cancelled", true),
+            ("inprogress", false),
+            ("failed", false),
+            ("completed", false),
+            ("idle", false),
+        ] {
+            sqlx::query("DELETE FROM workflow_runs")
+                .execute(&db)
+                .await?;
+            insert_peer_run(&db, status).await?;
+            assert_eq!(
+                peer_run_is_cancelled(&db, "run").await?,
+                cancelled,
+                "a {status} peer run"
+            );
+        }
+        Ok(())
+    }
+}
