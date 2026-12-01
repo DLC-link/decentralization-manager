@@ -329,7 +329,7 @@ daml build --all
 DecMan provides two endpoints for getting a DAR onto Canton:
 
 - `POST /dars/upload` — uploads the DAR to *this node only*. Accepts `DarsRequest` with `peer_ids` ignored.
-- `POST /dars/distribute` — runs a multi-party workflow that uploads the DAR to every participant. Requires `peer_ids` to be **non-empty**; the handler rejects an empty array with 400. One DAR can take at most 16 MiB. The handler rejects a larger DAR with 413. A set above 16 MiB needs every invited peer to list `per-dar-pull` in its Health reply. Otherwise the handler rejects the set with 409.
+- `POST /dars/distribute` — runs a multi-party workflow that uploads the DAR to every participant. Requires `peer_ids` to be **non-empty**; the handler rejects an empty array with 400. One DAR can take at most 16 MiB. The handler rejects a larger DAR with 413. A set above 16 MiB needs every invited peer to list `per-dar-pull` in its Health reply. Otherwise the handler rejects the set with 409. The file names and a few bytes per file count toward those 16 MiB. The request body is at most 100 MiB, and base64 makes each DAR a third larger, so one run carries about 75 MiB of DARs. A larger body gets a 413 that says so.
 
 For production, always use `/dars/distribute` so every node has the same package vetted at the same time:
 

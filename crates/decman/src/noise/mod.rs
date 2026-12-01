@@ -212,9 +212,10 @@ const MAX_REFUSAL_BODY: usize = 4 * 1024;
 
 /// Hard ceiling on the assembled size of a chunked response. Bounds peer-supplied
 /// `total_size` so a malicious or buggy peer can't ask the client to allocate
-/// arbitrary memory. The `UploadDars` bundle is the largest payload served this
-/// way: every DAR of one distribution run, encoded by `utils::encode_files`. The
-/// coordinator refuses a run whose bundle exceeds this cap.
+/// arbitrary memory. One chunked transfer carries one DAR to a peer that lists
+/// `per-dar-pull`, and the whole `UploadDars` bundle to an older peer. So the
+/// coordinator refuses a DAR above this cap, and it starts a run whose bundle
+/// exceeds it only when every invited peer lists `per-dar-pull`.
 pub const MAX_CHUNKED_TOTAL_SIZE: usize = 16 * 1024 * 1024;
 
 /// Hard ceiling on the chunk count for a chunked response. Equal to

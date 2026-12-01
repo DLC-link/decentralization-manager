@@ -601,20 +601,49 @@ pub fn encoded_files_len(files: impl IntoIterator<Item = (usize, usize)>) -> Opt
 ///
 /// Returns a vector of (filename, data) pairs
 pub fn decode_files(data: &[u8]) -> Result<Vec<(String, Vec<u8>)>> {
+    Ok(file_slices(data)?
+        .into_iter()
+        .map(|(name, data)| (name.to_owned(), data.to_vec()))
+        .collect())
+}
+
+/// The (filename, data) pairs of an [`encode_files`] payload, borrowed from
+/// it. A caller that needs one file copies only that file.
+pub fn file_slices(data: &[u8]) -> Result<Vec<(&str, &[u8])>> {
     if data.len() < 4 {
         anyhow::bail!("Invalid file payload: too short for count");
     }
 
     let count = u32::from_be_bytes([data[0], data[1], data[2], data[3]]) as usize;
-    let items = decode_length_prefixed(&data[4..], count * 2)?;
+    let items = length_prefixed_slices(&data[4..], count * 2)?;
 
     items
         .chunks(2)
-        .map(|chunk| {
-            let filename = String::from_utf8(chunk[0].clone())?;
-            Ok((filename, chunk[1].clone()))
-        })
+        .map(|chunk| Ok((std::str::from_utf8(chunk[0])?, chunk[1])))
         .collect()
+}
+
+/// Which way [`mib`] rounds a size that does not fill its last tenth.
+#[derive(Clone, Copy, Debug)]
+pub enum Round {
+    Up,
+    Down,
+}
+
+/// `bytes` in MiB: whole when it divides evenly, else to one decimal. A size
+/// rounds up and a limit rounds down, so a size above the limit never reads
+/// as equal to it.
+pub fn mib(bytes: usize, round: Round) -> String {
+    const MIB: u128 = 1024 * 1024;
+    let bytes = bytes as u128;
+    if bytes.is_multiple_of(MIB) {
+        return (bytes / MIB).to_string();
+    }
+    let tenths = match round {
+        Round::Up => (bytes * 10).div_ceil(MIB),
+        Round::Down => bytes * 10 / MIB,
+    };
+    format!("{}.{}", tenths / 10, tenths % 10)
 }
 
 /// Create multiple directories with context for error messages
@@ -647,7 +676,17 @@ pub fn encode_length_prefixed(items: &[&[u8]]) -> Vec<u8> {
 /// Each item is prefixed with a 4-byte big-endian length.
 /// Returns the requested number of items or an error if the data is malformed.
 pub fn decode_length_prefixed(data: &[u8], expected_count: usize) -> Result<Vec<Vec<u8>>> {
-    let mut items = Vec::with_capacity(expected_count);
+    Ok(length_prefixed_slices(data, expected_count)?
+        .into_iter()
+        .map(<[u8]>::to_vec)
+        .collect())
+}
+
+/// The items of a length-prefixed payload, borrowed from it.
+fn length_prefixed_slices(data: &[u8], expected_count: usize) -> Result<Vec<&[u8]>> {
+    // Each item takes at least its 4-byte prefix, so a count the data cannot
+    // hold fails below without reserving room for it.
+    let mut items = Vec::with_capacity(expected_count.min(data.len() / 4));
     let mut offset = 0;
 
     for i in 0..expected_count {
@@ -673,7 +712,7 @@ pub fn decode_length_prefixed(data: &[u8], expected_count: usize) -> Result<Vec<
             );
         }
 
-        items.push(data[offset..offset + item_len].to_vec());
+        items.push(&data[offset..offset + item_len]);
         offset += item_len;
     }
 
@@ -1091,6 +1130,40 @@ mod tests {
     fn encoded_files_len_refuses_a_total_that_overflows() {
         assert_eq!(encoded_files_len([(0, usize::MAX)]), None);
         assert_eq!(encoded_files_len([(5, usize::MAX - 20), (5, 10)]), None);
+    }
+
+    /// A size one byte above a limit must not read as equal to it.
+    #[test]
+    fn mib_rounds_a_size_up_and_a_limit_down() {
+        const MIB: usize = 1024 * 1024;
+        assert_eq!(mib(16 * MIB, Round::Up), "16");
+        assert_eq!(mib(16 * MIB, Round::Down), "16");
+        assert_eq!(mib(16 * MIB + 1, Round::Up), "16.1");
+        assert_eq!(mib(16 * MIB + 1, Round::Down), "16.0");
+        assert_eq!(mib(MIB / 2, Round::Up), "0.5");
+    }
+
+    /// The coordinator counts a size too large to add up as `usize::MAX`.
+    #[test]
+    fn mib_of_the_largest_size_does_not_overflow() {
+        assert!(mib(usize::MAX, Round::Up).starts_with("17592186044416"));
+    }
+
+    #[test]
+    fn file_slices_borrow_each_file_in_order() -> anyhow::Result<()> {
+        let files = vec![
+            ("b.dar".to_string(), b"second".to_vec()),
+            ("a.dar".to_string(), b"first".to_vec()),
+        ];
+        let payload = encode_files(&files);
+
+        let slices = file_slices(&payload)?;
+
+        assert_eq!(
+            slices,
+            vec![("b.dar", &b"second"[..]), ("a.dar", &b"first"[..])]
+        );
+        Ok(())
     }
 
     #[test]

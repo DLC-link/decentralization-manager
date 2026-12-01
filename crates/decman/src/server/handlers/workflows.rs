@@ -49,7 +49,7 @@ use crate::{
         workflow_exclusion::{PartyStartRefusal, claim_party_for_workflow},
     },
     signing::custody,
-    utils,
+    utils::{self, Round},
     workflow::{
         self, AddPartyStep, ChangeThresholdStep, ContractsStep, DarsStep, KickStep, OnboardingStep,
         RotateKeyStep,
@@ -3893,7 +3893,7 @@ pub async fn upload_dars_local(
         (status = 401, description = "Unauthorized", body = ErrorResponse),
         (status = 403, description = "Forbidden: admin role required", body = ErrorResponse),
         (status = 409, description = "A run in progress already sends one of these DARs to one of these peers, or a peer cannot take a set this large", body = ErrorResponse),
-        (status = 413, description = "A DAR, or the DAR set, exceeds the size one run can carry", body = ErrorResponse),
+        (status = 413, description = "A DAR is above 16 MiB, the most a peer reads in one transfer; the set is above the 256 MiB one run carries; or the request body is above 100 MiB", body = ErrorResponse),
         (status = 503, description = "Cannot check the DAR runs in progress", body = ErrorResponse)
     )
 )]
@@ -3930,7 +3930,7 @@ pub async fn start_dars(
         (status = 403, description = "Forbidden: admin role required", body = ErrorResponse),
         (status = 404, description = "No DAR on this node holds the package", body = ErrorResponse),
         (status = 409, description = "A run in progress already sends this DAR to one of these peers, or a peer cannot take a DAR this large", body = ErrorResponse),
-        (status = 413, description = "The DAR exceeds the size one run can carry", body = ErrorResponse),
+        (status = 413, description = "The DAR is above 16 MiB, the most a peer reads in one transfer", body = ErrorResponse),
         (status = 500, description = "The DAR could not be read", body = ErrorResponse),
         (status = 503, description = "Cannot check the DAR runs in progress", body = ErrorResponse)
     )
@@ -4016,8 +4016,9 @@ fn decode_dars_within(
 /// does not suggest several runs. The bundle frames each file with its name
 /// and two lengths, and those bytes count toward `run_limit`.
 fn dar_set_refusal(files: &[(&str, usize)], dar_limit: usize, run_limit: usize) -> Option<String> {
-    let mib = |bytes: usize| bytes as f64 / (1024.0 * 1024.0);
-    let limit_text = |limit: usize| format!("{limit} bytes ({:.1} MiB)", mib(limit));
+    let size_text = |size: usize| format!("{size} bytes ({} MiB)", utils::mib(size, Round::Up));
+    let limit_text =
+        |limit: usize| format!("{limit} bytes ({} MiB)", utils::mib(limit, Round::Down));
     let oversized: Vec<(&str, usize)> = files
         .iter()
         .copied()
@@ -4027,9 +4028,9 @@ fn dar_set_refusal(files: &[(&str, usize)], dar_limit: usize, run_limit: usize) 
         [] => {}
         [(name, len)] => {
             return Some(format!(
-                "{name} is too large to distribute. It takes {len} bytes ({len_mib:.1} MiB), and \
-                 one DAR can take at most {limit}. Upload it to each node separately instead.",
-                len_mib = mib(*len),
+                "{name} is too large to distribute. It takes {size}, and one DAR can take at \
+                 most {limit}. Upload it to each node separately instead.",
+                size = size_text(*len),
                 limit = limit_text(dar_limit),
             ));
         }
@@ -4051,10 +4052,10 @@ fn dar_set_refusal(files: &[(&str, usize)], dar_limit: usize, run_limit: usize) 
         .unwrap_or(usize::MAX);
     (size > run_limit).then(|| {
         format!(
-            "The DAR set is too large for one run. The files and their names take {size} bytes \
-             ({size_mib:.1} MiB). That is {over} bytes over the limit of {limit}. Send the files \
-             in several runs, each within the limit.",
-            size_mib = mib(size),
+            "The DAR set is too large for one run. The files and their names take {size_text}. \
+             That is {over} bytes over the limit of {limit}. Send the files in several runs, \
+             each within the limit.",
+            size_text = size_text(size),
             over = size - run_limit,
             limit = limit_text(run_limit),
         )
@@ -4068,20 +4069,61 @@ fn older_peers_refuse_bundle(bundle_len: usize) -> bool {
     bundle_len > MAX_CHUNKED_TOTAL_SIZE
 }
 
+/// The DARs of `files` that an older peer refuses even in a run of their own.
+fn dars_too_large_alone(files: &[(String, Vec<u8>)]) -> Vec<String> {
+    files
+        .iter()
+        .filter(|(name, data)| {
+            utils::encoded_files_len([(name.len(), data.len())])
+                .is_none_or(older_peers_refuse_bundle)
+        })
+        .map(|(name, _)| name.clone())
+        .collect()
+}
+
 /// Operator-facing 409 message naming each peer that cannot take a DAR run
 /// whose bundle of `bundle_len` bytes an older peer refuses.
-fn format_peers_lacking_per_dar_pull(lacking: &[(String, String)], bundle_len: usize) -> String {
+///
+/// `too_large_alone` names the DARs that no split brings within an older
+/// peer's limit, and `file_count` is the number of DARs in the run. The
+/// advice to split covers only the other DARs.
+fn format_peers_lacking_per_dar_pull(
+    lacking: &[(String, String)],
+    bundle_len: usize,
+    too_large_alone: &[String],
+    file_count: usize,
+) -> String {
     let list = lacking
         .iter()
         .map(|(id, reason)| format!("{id} ({reason})"))
         .collect::<Vec<_>>()
         .join("; ");
-    let limit_mib = MAX_CHUNKED_TOTAL_SIZE / (1024 * 1024);
+    let limit_mib = utils::mib(MAX_CHUNKED_TOTAL_SIZE, Round::Down);
+    let names = too_large_alone.join(", ");
+    let (alone, them) = if too_large_alone.len() == 1 {
+        ("in a run of its own", "it")
+    } else {
+        ("in runs of their own", "them")
+    };
+    let advice = if too_large_alone.is_empty() {
+        format!("Upgrade them, or send the files in several runs, each within {limit_mib} MiB.")
+    } else if too_large_alone.len() == file_count {
+        format!(
+            "An older peer refuses {names} even {alone}. Upgrade those peers, or upload {them} \
+             to each node separately."
+        )
+    } else {
+        format!(
+            "An older peer refuses {names} even {alone}. Upgrade those peers. Or upload {them} \
+             to each node separately, and send the other files in several runs, each within \
+             {limit_mib} MiB."
+        )
+    };
     format!(
-        "Cannot start the run: the DARs and their names take {bundle_len} bytes. An older peer \
-         takes at most {MAX_CHUNKED_TOTAL_SIZE} bytes ({limit_mib} MiB) in one run. These peers \
-         cannot pull each DAR on its own: {list}. Upgrade them, or send the files in several \
-         runs, each within {limit_mib} MiB."
+        "Cannot start the run: the DARs and their names take {bundle_len} bytes ({} MiB). An \
+         older peer takes at most {MAX_CHUNKED_TOTAL_SIZE} bytes ({limit_mib} MiB) in one run. \
+         These peers cannot pull each DAR on its own: {list}. {advice}",
+        utils::mib(bundle_len, Round::Up)
     )
 }
 
@@ -4171,6 +4213,8 @@ async fn launch_dars(
         instance_name: instance_name.clone(),
         peer_ids: peer_ids.clone(),
     };
+    let file_count = files.len();
+    let too_large_alone = dars_too_large_alone(&files);
     let bundle = workflow::dars::bundle_of(files);
 
     // Refuse to invite any peer that can't speak the concurrent-workflows wire
@@ -4188,7 +4232,12 @@ async fn launch_dars(
         let lacking = lacking_feature(&health, PER_DAR_PULL);
         if !lacking.is_empty() {
             return HttpResponse::Conflict().json(ErrorResponse {
-                error: format_peers_lacking_per_dar_pull(&lacking, bundle.len()),
+                error: format_peers_lacking_per_dar_pull(
+                    &lacking,
+                    bundle.len(),
+                    &too_large_alone,
+                    file_count,
+                ),
             });
         }
     }
@@ -8185,7 +8234,8 @@ mod tests {
             ("p4".to_string(), Err("timed out".to_string())),
         ];
         let lacking = lacking_feature(&replies, PER_DAR_PULL);
-        let message = format_peers_lacking_per_dar_pull(&lacking, MAX_CHUNKED_TOTAL_SIZE + 1);
+        let message =
+            format_peers_lacking_per_dar_pull(&lacking, MAX_CHUNKED_TOTAL_SIZE + 1, &[], 2);
         assert!(
             message.contains("p3 (running version 1.15.0)") && message.contains("p4 ("),
             "{message}"
@@ -8197,6 +8247,78 @@ mod tests {
         );
         assert!(message.contains("Upgrade them"), "{message}");
         assert!(message.contains("within 16 MiB"), "{message}");
+        assert!(
+            message.contains(&format!("{} bytes (16.1 MiB)", MAX_CHUNKED_TOTAL_SIZE + 1)),
+            "{message}"
+        );
+    }
+
+    /// A DAR at the chunked limit fits one transfer, but its name and
+    /// framing push its own bundle above the limit. No split brings it
+    /// within an older peer's limit.
+    #[test]
+    fn a_dar_that_no_split_helps_is_named_with_its_own_advice() {
+        let files = vec![
+            ("big.dar".to_string(), vec![0; MAX_CHUNKED_TOTAL_SIZE]),
+            ("small.dar".to_string(), vec![0; 10]),
+        ];
+        let too_large_alone = dars_too_large_alone(&files);
+        assert_eq!(too_large_alone, vec!["big.dar".to_string()]);
+        let lacking = [("p3".to_string(), "running version 1.15.0".to_string())];
+        let bundle_len = MAX_CHUNKED_TOTAL_SIZE + 64;
+
+        let only_big = format_peers_lacking_per_dar_pull(&lacking, bundle_len, &too_large_alone, 1);
+        let with_small =
+            format_peers_lacking_per_dar_pull(&lacking, bundle_len, &too_large_alone, 2);
+
+        assert!(
+            only_big.contains(
+                "An older peer refuses big.dar even in a run of its own. Upgrade those peers, \
+                 or upload it to each node separately."
+            ),
+            "{only_big}"
+        );
+        assert!(!only_big.contains("several runs"), "{only_big}");
+        assert!(
+            with_small.contains("send the other files in several runs, each within 16 MiB"),
+            "{with_small}"
+        );
+    }
+
+    /// The name and framing count toward an older peer's limit, so a DAR
+    /// one framing short of it still fits a run of its own.
+    #[test]
+    fn a_dar_whose_bundle_fits_is_not_named() {
+        let name = "fits.dar";
+        let fits = MAX_CHUNKED_TOTAL_SIZE - 12 - name.len();
+        assert!(dars_too_large_alone(&[(name.to_string(), vec![0; fits])]).is_empty());
+        assert_eq!(
+            dars_too_large_alone(&[(name.to_string(), vec![0; fits + 1])]),
+            vec![name.to_string()]
+        );
+    }
+
+    /// A size one byte above a limit must not read as equal to it.
+    #[test]
+    fn a_size_just_above_a_limit_reads_above_it() {
+        let dar = dar_set_refusal(
+            &[("big.dar", MAX_CHUNKED_TOTAL_SIZE + 1)],
+            MAX_CHUNKED_TOTAL_SIZE,
+            MAX_DAR_PULL_TOTAL,
+        )
+        .unwrap_or_default();
+        assert!(dar.contains("16777217 bytes (16.1 MiB)"), "{dar}");
+        assert!(dar.contains("at most 16777216 bytes (16 MiB)"), "{dar}");
+
+        let half = MAX_DAR_PULL_TOTAL / 2;
+        let run = dar_set_refusal(
+            &[("a.dar", half), ("b.dar", half)],
+            MAX_DAR_PULL_TOTAL,
+            MAX_DAR_PULL_TOTAL,
+        )
+        .unwrap_or_default();
+        assert!(run.contains("(256.1 MiB)"), "{run}");
+        assert!(run.contains("bytes (256 MiB)"), "{run}");
     }
 
     async fn post_dars(
@@ -8214,7 +8336,7 @@ mod tests {
     ) -> Result<(StatusCode, String)> {
         let app = actix_test::init_service(
             App::new()
-                .app_data(web::JsonConfig::default().limit(100 * 1024 * 1024))
+                .app_data(crate::server::json_config(crate::server::MAX_REQUEST_BODY))
                 .app_data(data)
                 .service(start_dars),
         )
@@ -8700,6 +8822,8 @@ mod tests {
             "{body}"
         );
         assert!(body.contains("cannot pull each DAR on its own"), "{body}");
+        assert!(body.contains("upload it to each node separately"), "{body}");
+        assert!(!body.contains("several runs"), "{body}");
         assert_eq!(received.count(&older, MessageType::InviteDars), 0);
 
         let (status, body) = post_package(data, PACKAGE, std::slice::from_ref(&new)).await?;
@@ -8744,7 +8868,7 @@ mod tests {
         let data = state_on(pool.clone()).await?;
         let app = actix_test::init_service(
             App::new()
-                .app_data(web::JsonConfig::default().limit(100 * 1024 * 1024))
+                .app_data(crate::server::json_config(crate::server::MAX_REQUEST_BODY))
                 .app_data(data.clone())
                 .service(start_dars),
         )
