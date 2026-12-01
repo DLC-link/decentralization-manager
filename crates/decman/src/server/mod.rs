@@ -42,7 +42,7 @@ pub(crate) use queries::compare_versions;
 
 use std::{
     collections::{HashMap, HashSet},
-    sync::Arc,
+    sync::{Arc, LazyLock, PoisonError},
     time::{Duration, Instant},
 };
 
@@ -141,7 +141,7 @@ pub(crate) fn json_config(limit: usize) -> web::JsonConfig {
             };
             let error = format!(
                 "{size} DecMan reads at most {limit} bytes ({} MiB) in one request. To send \
-                 DARs, send them in several runs. Each DAR takes a third more room in the \
+                 DARs, split them over several requests. Each DAR takes a third more room in the \
                  request than on disk.",
                 utils::mib(limit, utils::Round::Down)
             );
@@ -3005,33 +3005,74 @@ async fn dar_for_invited_peer(
             request.filename
         );
     }
-    // The bundle is sorted by name, so the DAR is found by its hash rather
-    // than by its index. The hash also tells apart two DARs with one name.
-    stored_dar(db, &BUNDLE_READS, &request.workflow_instance, &file.hash)
+    // The bundle is sorted by name, so the DAR is found by its name and hash
+    // rather than by its index. The hash also tells apart two DARs with one
+    // name.
+    BUNDLE_READS
+        .read(
+            db,
+            sender,
+            &request.workflow_instance,
+            &file.filename,
+            &file.hash,
+        )
         .await?
         .with_context(|| format!("the stored DARs of this run lack {}", file.filename))
 }
 
-/// The most stored DAR bundles that `RequestDar` answers hold at once. A
-/// bundle can take most of the request-body limit, so a peer that sends many
-/// requests at once waits instead of multiplying that memory.
-static BUNDLE_READS: Semaphore = Semaphore::const_new(2);
+/// The reads of stored DAR bundles that `RequestDar` answers make.
+static BUNDLE_READS: LazyLock<BundleReads> = LazyLock::new(|| BundleReads::new(2));
 
-/// The DAR whose SHA-256 is `hash`, from the stored bundle of run `instance`.
-/// Only that DAR is copied out of the bundle, and a permit of `reads` is held
-/// while the bundle is in memory.
-async fn stored_dar(
-    db: &SqlitePool,
-    reads: &Semaphore,
-    instance: &str,
-    hash: &str,
-) -> Result<Option<Vec<u8>>> {
-    let _read = reads.acquire().await.context("bundle reads are closed")?;
-    let bundle = workflow::dars::load_bundle(db, instance).await?;
-    Ok(utils::file_slices(&bundle)?
-        .into_iter()
-        .find(|(_, data)| workflow::validation::hash_dar(data) == hash)
-        .map(|(_, data)| data.to_vec()))
+/// Reads of stored DAR bundles, a few at a time and one per peer.
+///
+/// A bundle can take most of the request-body limit, so at most `permits`
+/// reads hold one in memory at once. A further read waits until one of them
+/// ends. This happens when several peers or invitation previews ask at once.
+/// Each peer holds at most one place in that wait, so a peer that sends many
+/// requests at once delays only itself.
+struct BundleReads {
+    permits: Semaphore,
+    peers: std::sync::Mutex<HashMap<String, Arc<Mutex<()>>>>,
+}
+
+impl BundleReads {
+    fn new(permits: usize) -> Self {
+        Self {
+            permits: Semaphore::new(permits),
+            peers: std::sync::Mutex::default(),
+        }
+    }
+
+    /// The DAR named `filename` whose SHA-256 is `hash`, from the stored
+    /// bundle of run `instance`, read for `peer`. Only that DAR is hashed and
+    /// copied out of the bundle.
+    async fn read(
+        &self,
+        db: &SqlitePool,
+        peer: &str,
+        instance: &str,
+        filename: &str,
+        hash: &str,
+    ) -> Result<Option<Vec<u8>>> {
+        let turn = {
+            let mut peers = self.peers.lock().unwrap_or_else(PoisonError::into_inner);
+            // Only the map holds an idle peer's entry, so the map stays as
+            // small as the reads in progress.
+            peers.retain(|_, turn| Arc::strong_count(turn) > 1);
+            Arc::clone(peers.entry(peer.to_owned()).or_default())
+        };
+        let _turn = turn.lock().await;
+        let _read = self
+            .permits
+            .acquire()
+            .await
+            .context("bundle reads are closed")?;
+        let bundle = workflow::dars::load_bundle(db, instance).await?;
+        Ok(utils::file_slices(&bundle)?
+            .into_iter()
+            .find(|(name, data)| *name == filename && workflow::validation::hash_dar(data) == hash)
+            .map(|(_, data)| data.to_vec()))
+    }
 }
 
 /// Answer a peer request with `payload`: inline while it fits one Noise frame,
@@ -3079,7 +3120,7 @@ async fn peer_payload_response(
             MAX_CHUNKED_TOTAL_SIZE,
         );
     } else {
-        tracing::info!("Serving {what} to peer {pk} as {chunk_count} chunks ({total_size} bytes)",);
+        tracing::info!("Serving {what} to peer {pk} as {chunk_count} chunks ({total_size} bytes)");
         let mut cache = cache.lock().await;
         cache.retain(|_, (_, t)| t.elapsed() < PEER_CHUNK_CACHE_TTL);
         cache.insert(pk.to_owned(), (payload, Instant::now()));
@@ -3120,10 +3161,13 @@ mod tests {
     }
 
     mod serving_a_dar_to_a_peer {
-        use std::time::Duration;
+        use std::{
+            sync::{Arc, PoisonError},
+            time::Duration,
+        };
 
         use super::super::{
-            PeerChunkCache, dar_for_invited_peer, peer_payload_response, stored_dar,
+            BundleReads, PeerChunkCache, dar_for_invited_peer, peer_payload_response,
         };
         use crate::{
             canton_id::CantonId,
@@ -3141,10 +3185,10 @@ mod tests {
             workflow::{
                 DarListing, DarsConfig, bundle_of,
                 storage::{WorkflowStorage, artifact_kinds},
+                validation::hash_dar,
             },
         };
         use sqlx::SqlitePool;
-        use tokio::sync::Semaphore;
 
         const DAR: &[u8] = b"not really a DAR, but bytes are bytes";
 
@@ -3462,27 +3506,62 @@ mod tests {
         #[sqlx::test(migrator = "MIGRATOR")]
         async fn a_bundle_read_waits_for_a_free_permit(pool: SqlitePool) -> anyhow::Result<()> {
             save_dars(&pool, &dars_run("dars-1", Vec::new())?).await?;
-            let hash = crate::workflow::validation::hash_dar(DAR);
-            let reads = Semaphore::new(1);
+            let hash = hash_dar(DAR);
+            let reads = BundleReads::new(1);
 
-            let taken = reads.acquire().await?;
+            let taken = reads.permits.acquire().await?;
             let waiting = tokio::time::timeout(
                 Duration::from_millis(200),
-                stored_dar(&pool, &reads, "dars-1", &hash),
+                reads.read(&pool, "peer-a", "dars-1", "app.dar", &hash),
             )
             .await;
             assert!(waiting.is_err(), "a read must wait while no permit is free");
 
             drop(taken);
-            let read = stored_dar(&pool, &reads, "dars-1", &hash).await?;
+            let read = reads
+                .read(&pool, "peer-a", "dars-1", "app.dar", &hash)
+                .await?;
             assert_eq!(read.as_deref(), Some(DAR));
             Ok(())
         }
 
-        /// A read returns the DAR with the asked hash, and nothing for a hash
-        /// that the bundle does not hold.
+        /// A peer that sends a second request before its first ends waits
+        /// behind every other peer that already waits.
         #[sqlx::test(migrator = "MIGRATOR")]
-        async fn a_bundle_read_returns_only_the_dar_with_the_hash(
+        async fn a_peer_holds_one_place_in_the_read_queue(pool: SqlitePool) -> anyhow::Result<()> {
+            save_dars(&pool, &dars_run("dars-1", Vec::new())?).await?;
+            let hash = hash_dar(DAR);
+            let reads = Arc::new(BundleReads::new(1));
+            let done = Arc::new(std::sync::Mutex::new(Vec::new()));
+
+            let taken = reads.permits.acquire().await?;
+            let mut tasks = Vec::new();
+            for (label, peer) in [("a1", "peer-a"), ("a2", "peer-a"), ("b1", "peer-b")] {
+                let (reads, done, pool, hash) =
+                    (reads.clone(), done.clone(), pool.clone(), hash.clone());
+                tasks.push(tokio::spawn(async move {
+                    let read = reads.read(&pool, peer, "dars-1", "app.dar", &hash).await;
+                    done.lock()
+                        .unwrap_or_else(PoisonError::into_inner)
+                        .push(label);
+                    read
+                }));
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
+            drop(taken);
+            for task in tasks {
+                assert_eq!(task.await??.as_deref(), Some(DAR));
+            }
+
+            let order = done.lock().unwrap_or_else(PoisonError::into_inner).clone();
+            assert_eq!(order, vec!["a1", "b1", "a2"]);
+            Ok(())
+        }
+
+        /// A read returns the DAR with the asked name and hash, and nothing
+        /// when either does not match a DAR of the bundle.
+        #[sqlx::test(migrator = "MIGRATOR")]
+        async fn a_bundle_read_returns_only_the_dar_with_the_name_and_hash(
             pool: SqlitePool,
         ) -> anyhow::Result<()> {
             save(&pool, &dars_run("dars-2", Vec::new())?).await?;
@@ -3497,14 +3576,22 @@ mod tests {
                 &bundle_of(files),
             )
             .await?;
-            let reads = Semaphore::new(1);
-            let hash_of = crate::workflow::validation::hash_dar;
+            let reads = BundleReads::new(1);
+            let (second, third) = (hash_dar(b"second"), hash_dar(b"third"));
 
-            let second = stored_dar(&pool, &reads, "dars-2", &hash_of(b"second")).await?;
-            let absent = stored_dar(&pool, &reads, "dars-2", &hash_of(b"third")).await?;
+            let found = reads
+                .read(&pool, "peer-a", "dars-2", "b.dar", &second)
+                .await?;
+            let absent = reads
+                .read(&pool, "peer-a", "dars-2", "b.dar", &third)
+                .await?;
+            let misnamed = reads
+                .read(&pool, "peer-a", "dars-2", "a.dar", &second)
+                .await?;
 
-            assert_eq!(second.as_deref(), Some(&b"second"[..]));
+            assert_eq!(found.as_deref(), Some(&b"second"[..]));
             assert_eq!(absent, None);
+            assert_eq!(misnamed, None);
             Ok(())
         }
     }
@@ -3560,7 +3647,10 @@ mod tests {
                 "{error}"
             );
             assert!(error.contains("at most 32 bytes"), "{error}");
-            assert!(error.contains("several runs"), "{error}");
+            assert!(
+                error.contains("split them over several requests"),
+                "{error}"
+            );
             Ok(())
         }
 
@@ -3569,7 +3659,7 @@ mod tests {
             let (status, _, reply) = post(1024, "{not json").await;
 
             assert_eq!(status, StatusCode::BAD_REQUEST, "{reply}");
-            assert!(!reply.contains("several runs"), "{reply}");
+            assert!(!reply.contains("several requests"), "{reply}");
         }
     }
 }

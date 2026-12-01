@@ -4115,8 +4115,8 @@ fn format_peers_lacking_per_dar_pull(
     } else {
         format!(
             "An older peer refuses {names} even {alone}. Upgrade those peers. Or upload {them} \
-             to each node separately, and send the other files in several runs, each within \
-             {limit_mib} MiB."
+             to each node separately, and send the other files in runs of at most \
+             {limit_mib} MiB each."
         )
     };
     format!(
@@ -8280,7 +8280,7 @@ mod tests {
         );
         assert!(!only_big.contains("several runs"), "{only_big}");
         assert!(
-            with_small.contains("send the other files in several runs, each within 16 MiB"),
+            with_small.contains("send the other files in runs of at most 16 MiB each"),
             "{with_small}"
         );
     }
