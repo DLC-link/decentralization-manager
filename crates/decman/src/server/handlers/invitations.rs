@@ -1147,6 +1147,8 @@ mod handled_invitation_tests {
     /// The test state has no peer listener, so the accept fails after the
     /// invitation was recorded as accepted. The operator must get the card
     /// back, and the history must not claim an accept that did not happen.
+    /// The peer run that the accept recorded must not stay in progress with
+    /// nothing to drive it.
     #[sqlx::test(migrator = "MIGRATOR")]
     async fn a_failed_accept_leaves_the_invitation_pending(pool: SqlitePool) -> anyhow::Result<()> {
         let state = state_with(&pool, &invitation("inv-1")).await?;
@@ -1165,6 +1167,16 @@ mod handled_invitation_tests {
         assert_eq!(pending[0].id, "inv-1");
         assert!(pool.get_handled_invitations(50).await?.is_empty());
         assert_eq!(state.pending_invitations.read().await.len(), 1);
+        let runs = pool.get_visible_workflow_runs().await?;
+        assert_eq!(runs.len(), 1);
+        assert_eq!(runs[0].role, WorkflowRole::Peer);
+        assert_eq!(runs[0].status, WorkflowProgress::Failed);
+        assert!(
+            runs[0]
+                .error
+                .as_deref()
+                .is_some_and(|error| !error.is_empty())
+        );
         Ok(())
     }
 
