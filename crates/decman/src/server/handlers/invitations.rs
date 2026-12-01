@@ -736,7 +736,7 @@ fn dar_response(filename: &str, dar: Vec<u8>, unpinned: bool) -> HttpResponse {
 
 /// The hash `dar_hashes` pins for DAR `index`, or `None` when the invite pins
 /// none at all (a coordinator that predates the field). A list that covers
-/// only some of the filenames is refused, as `validation.rs` refuses it at
+/// only some of the filenames is refused, as `workflow/validation/pins.rs` refuses it at
 /// upload.
 fn pinned_dar_hash<'a>(
     dar_filenames: &[String],

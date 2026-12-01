@@ -75,7 +75,7 @@ pub fn acs_block_fetch_attempts() -> u32 {
 /// Maximum number of consecutive failures before a peer-side workflow step
 /// aborts the whole workflow.
 ///
-/// The peer event loop in `src/workflow/mod.rs` retries each step on
+/// The peer event loop in `src/workflow/peer/run.rs` retries each step on
 /// Canton-side errors (the most common being
 /// `TOPOLOGY_NO_APPROPRIATE_SIGNING_KEY_IN_STORE` when the synchronizer
 /// hasn't fully reconciled a freshly-restarted participant's signing keys
@@ -210,7 +210,7 @@ pub const PEER_WAIT_POLL_DELAY_MS: u64 = 2000;
 /// again, configurable via the `DECPM_PEER_WAIT_POLL_DELAY_MS` env var.
 /// Defaults to [`PEER_WAIT_POLL_DELAY_MS`] (2000) when unset or unparseable.
 ///
-/// This is the cadence of the peer event loop in `workflow/mod.rs`: whenever
+/// This is the cadence of the peer event loop in `workflow/peer/run.rs`: whenever
 /// the coordinator has no command ready it answers `Wait`, and the peer sleeps
 /// this long before asking again. It therefore quantizes every multi-step
 /// workflow — a run that needs N polls cannot finish faster than N times this
