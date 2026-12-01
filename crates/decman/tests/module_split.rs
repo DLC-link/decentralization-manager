@@ -1,4 +1,4 @@
-//! Pins what splitting `utils.rs` must not change.
+//! Pins what splitting `utils.rs` and `config.rs` must not change.
 //!
 //! - Every public item still resolves at its old path. The compile is that
 //!   check: an item that loses its re-export fails this file with an
@@ -104,4 +104,15 @@ fn a_bad_ed25519_key_logs_under_the_fingerprint_module() {
         captured.targets_of("Failed to parse Ed25519 X.509 SPKI"),
         ["dec_party_manager::canton::fingerprint"]
     );
+}
+
+/// Every public item that `config.rs` declared before the split.
+#[test]
+fn every_config_item_keeps_its_old_path() {
+    #[allow(unused_imports)]
+    use dec_party_manager::config::{
+        Auth0Config, Auth0M2MConfig, CantonConfig, CantonTlsConfig, InsecureAuthConfig,
+        KeycloakConfig, KeycloakDefaults, Network, NetworkConfig, NodeConfig, NodeInfo,
+        NoiseRetryConfig, PackageConfig, PartyCredentials, Peer, Timeouts, default_package_config,
+    };
 }
