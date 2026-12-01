@@ -23,12 +23,14 @@ use crate::{
     db::schema::{SchemaRead, SchemaWrite},
     error::Result,
     server::{
-        HealthCache, PeerJob, WorkflowRegistry, WorkflowTriggers, assets, audit, former_parties,
-        governance_poller, handlers,
+        HealthCache, PeerJob, WorkflowRegistry, assets, audit, former_parties, governance_poller,
+        handlers,
         middleware::AuthMiddleware,
         node_health,
+        peer_jobs::run_peer_listener,
+        peer_listener::{WorkflowTriggers, run_heartbeat},
         peer_status::{self, LastSeen},
-        recover_in_progress_workflows, reward_automation, run_heartbeat, run_peer_listener,
+        recover_in_progress_workflows, reward_automation,
     },
     workflow,
 };
