@@ -43,12 +43,12 @@ pub(crate) use queries::compare_versions;
 
 use std::{
     collections::{HashMap, HashSet},
-    sync::Arc,
+    sync::{Arc, LazyLock, PoisonError},
     time::{Duration, Instant},
 };
 
 use actix_cors::Cors;
-use actix_web::{App, HttpServer, web};
+use actix_web::{App, HttpServer, error::JsonPayloadError, web};
 use anyhow::{Context, bail};
 use canton_proto_rs::com::digitalasset::canton::{
     crypto::{
@@ -118,6 +118,43 @@ pub use types::{
 /// TTL for a cached chunked response (per peer): a DAR a peer asked to read
 /// before accepting its invite.
 const PEER_CHUNK_CACHE_TTL: Duration = Duration::from_secs(30);
+
+/// The largest request body the API reads. DAR uploads set it: base64 makes
+/// each DAR a third larger in the request.
+pub(crate) const MAX_REQUEST_BODY: usize = 100 * 1024 * 1024;
+
+/// The JSON settings of the API, for bodies of at most `limit` bytes.
+///
+/// A larger body gets a 413 with an [`ErrorResponse`] that states the sizes,
+/// so a client that shows `error` can show it. On a DAR route it also gives
+/// the next step. Every other JSON error keeps the actix response.
+pub(crate) fn json_config(limit: usize) -> web::JsonConfig {
+    web::JsonConfig::default()
+        .limit(limit)
+        .error_handler(move |err, req| {
+            let size = match &err {
+                JsonPayloadError::OverflowKnownLength { length, .. } => format!(
+                    "The request takes {length} bytes ({} MiB).",
+                    utils::mib(*length, utils::Round::Up)
+                ),
+                JsonPayloadError::Overflow { .. } => "The request is too large.".to_string(),
+                _ => return err.into(),
+            };
+            let advice = if req.path().starts_with("/dars/") {
+                " To send DARs, split them over several requests. Each DAR takes a third more \
+                 room in the request than on disk."
+            } else {
+                ""
+            };
+            let error = format!(
+                "{size} DecMan reads at most {limit} bytes ({} MiB) in one request.{advice}",
+                utils::mib(limit, utils::Round::Down)
+            );
+            tracing::warn!("Refused a request to {}: {error}", req.path());
+            let response = actix_web::HttpResponse::PayloadTooLarge().json(ErrorResponse { error });
+            actix_web::error::InternalError::from_response(err, response).into()
+        })
+}
 
 /// Per-peer entry in the chunk cache: `(payload bytes, last-access time)`.
 /// The `Instant` is updated on every successful chunk read (see `MessageType::GetChunk`
@@ -1533,9 +1570,8 @@ pub async fn start_server(
             None => Cors::default(),
         };
 
-        // Increase payload limit to 100MB for DAR file uploads
-        let json_config = web::JsonConfig::default().limit(100 * 1024 * 1024);
-        let payload_config = web::PayloadConfig::default().limit(100 * 1024 * 1024);
+        let json_config = json_config(MAX_REQUEST_BODY);
+        let payload_config = web::PayloadConfig::default().limit(MAX_REQUEST_BODY);
 
         // Build app with utoipa-actix-web: each .service() call both registers
         // the actix route AND collects its OpenAPI path automatically.
@@ -2010,7 +2046,7 @@ async fn handle_incoming_connection(
                                 dar,
                                 peer_pubkey_hex.as_deref(),
                                 &triggers.peer_chunk_cache,
-                                "Requested DAR",
+                                "the requested DAR",
                             )
                             .await);
                         }
@@ -3002,14 +3038,74 @@ async fn dar_for_invited_peer(
             request.filename
         );
     }
-    // The bundle is sorted by name, so the DAR is found by its hash rather
-    // than by its index. The hash also tells apart two DARs with one name.
-    let bundle = workflow::dars::load_bundle(db, &request.workflow_instance).await?;
-    utils::decode_files(&bundle)?
-        .into_iter()
-        .find(|(_, data)| workflow::validation::hash_dar(data) == file.hash)
-        .map(|(_, data)| data)
+    // The bundle is sorted by name, so the DAR is found by its name and hash
+    // rather than by its index. The hash also tells apart two DARs with one
+    // name.
+    BUNDLE_READS
+        .read(
+            db,
+            sender,
+            &request.workflow_instance,
+            &file.filename,
+            &file.hash,
+        )
+        .await?
         .with_context(|| format!("the stored DARs of this run lack {}", file.filename))
+}
+
+/// The reads of stored DAR bundles that `RequestDar` answers make.
+static BUNDLE_READS: LazyLock<BundleReads> = LazyLock::new(|| BundleReads::new(2));
+
+/// Reads of stored DAR bundles, a few at a time and one per peer.
+///
+/// A bundle can take most of the request-body limit, so at most `permits`
+/// reads hold one in memory at once. A further read waits until one of them
+/// ends. This happens when several peers or invitation previews ask at once.
+/// Each peer holds at most one place in that wait, so a peer that sends many
+/// requests at once delays only itself.
+struct BundleReads {
+    permits: Semaphore,
+    peers: std::sync::Mutex<HashMap<String, Arc<Mutex<()>>>>,
+}
+
+impl BundleReads {
+    fn new(permits: usize) -> Self {
+        Self {
+            permits: Semaphore::new(permits),
+            peers: std::sync::Mutex::default(),
+        }
+    }
+
+    /// The DAR named `filename` whose SHA-256 is `hash`, from the stored
+    /// bundle of run `instance`, read for `peer`. Only that DAR is hashed and
+    /// copied out of the bundle.
+    async fn read(
+        &self,
+        db: &SqlitePool,
+        peer: &str,
+        instance: &str,
+        filename: &str,
+        hash: &str,
+    ) -> Result<Option<Vec<u8>>> {
+        let turn = {
+            let mut peers = self.peers.lock().unwrap_or_else(PoisonError::into_inner);
+            // Only the map holds an idle peer's entry, so the map stays as
+            // small as the reads in progress.
+            peers.retain(|_, turn| Arc::strong_count(turn) > 1);
+            Arc::clone(peers.entry(peer.to_owned()).or_default())
+        };
+        let _turn = turn.lock().await;
+        let _read = self
+            .permits
+            .acquire()
+            .await
+            .context("bundle reads are closed")?;
+        let bundle = workflow::dars::load_bundle(db, instance).await?;
+        Ok(utils::file_slices(&bundle)?
+            .into_iter()
+            .find(|(name, data)| *name == filename && workflow::validation::hash_dar(data) == hash)
+            .map(|(_, data)| data.to_vec()))
+    }
 }
 
 /// Answer a peer request with `payload`: inline while it fits one Noise frame,
@@ -3035,37 +3131,29 @@ async fn peer_payload_response(
     // anyway: it will fail at the transport, but the log says why.
     let Some(pk) = peer_pubkey_hex else {
         tracing::warn!(
-            "{what} is {} bytes (> {} chunk threshold) but the peer is \
-             unidentified; cannot chunk. Sending unchunked anyway, may fail at \
-             transport.",
+            "Cannot chunk {what} of {} bytes (> {} chunk threshold): the peer is \
+             unidentified. Sending it unchunked anyway; it may fail at the transport.",
             payload.len(),
             MAX_PAYLOAD_SIZE,
         );
         return inline(payload);
     };
 
-    // Symmetric with the client's `MAX_CHUNKED_TOTAL_SIZE`: keeps the per-peer
-    // cache bounded and the `usize → u32` casts below honest.
+    // A size that does not fit the metadata is far above any limit.
+    let total_size = u32::try_from(payload.len()).unwrap_or(u32::MAX);
+    let chunk_count = u32::try_from(payload.len().div_ceil(CHUNK_SIZE)).unwrap_or(u32::MAX);
+    // Above the client's `MAX_CHUNKED_TOTAL_SIZE`, the announcement alone
+    // tells the client the size, and the client refuses it before it fetches
+    // a chunk. Nothing is cached, so the per-peer cache stays bounded.
     if payload.len() > MAX_CHUNKED_TOTAL_SIZE {
-        tracing::error!(
-            "{what} is {} bytes; exceeds chunked cap {} — refusing to chunk",
+        tracing::warn!(
+            "Announcing only the size of {what} to peer {pk}: {} bytes, above the \
+             chunked cap of {}",
             payload.len(),
             MAX_CHUNKED_TOTAL_SIZE,
         );
-        let mut response = Response::new(Body::empty());
-        *response.status_mut() = StatusCode::INTERNAL_SERVER_ERROR;
-        return response;
-    }
-
-    // Casts are infallible against the cap checked just above.
-    let total_size = payload.len() as u32;
-    let chunk_count = payload.len().div_ceil(CHUNK_SIZE) as u32;
-    tracing::info!(
-        "{what} too large ({total_size} bytes), chunking into {chunk_count} \
-         chunks for peer {pk}",
-    );
-
-    {
+    } else {
+        tracing::info!("Serving {what} to peer {pk} as {chunk_count} chunks ({total_size} bytes)");
         let mut cache = cache.lock().await;
         cache.retain(|_, (_, t)| t.elapsed() < PEER_CHUNK_CACHE_TTL);
         cache.insert(pk.to_owned(), (payload, Instant::now()));
@@ -3145,12 +3233,23 @@ mod tests {
     }
 
     mod serving_a_dar_to_a_peer {
-        use super::super::dar_for_invited_peer;
+        use std::{
+            sync::{Arc, PoisonError},
+            time::Duration,
+        };
+
+        use super::super::{
+            BundleReads, PeerChunkCache, dar_for_invited_peer, peer_payload_response,
+        };
         use crate::{
             canton_id::CantonId,
             db::{
                 MIGRATOR,
                 schema::{Commitable, SchemaRead, SchemaWrite},
+            },
+            noise::{
+                CHUNK_SIZE, MAX_CHUNKED_TOTAL_SIZE, Message, MessageType, NoiseError,
+                check_chunked_metadata, parse_chunked_command_metadata,
             },
             server::types::{
                 RequestDarPayload, WorkflowKind, WorkflowProgress, WorkflowRole, WorkflowRun,
@@ -3158,6 +3257,7 @@ mod tests {
             workflow::{
                 DarListing, DarsConfig, bundle_of,
                 storage::{WorkflowStorage, artifact_kinds},
+                validation::hash_dar,
             },
         };
         use sqlx::SqlitePool;
@@ -3422,6 +3522,237 @@ mod tests {
 
             assert!(refused.is_err(), "there is no DAR at index 7");
             Ok(())
+        }
+
+        /// What `peer_payload_response` announces for `size` bytes, and how
+        /// many payloads it left in the per-peer cache.
+        async fn announce(size: usize) -> anyhow::Result<((MessageType, usize, usize), usize)> {
+            let cache = PeerChunkCache::default();
+            let response =
+                peer_payload_response(vec![7; size], Some("peer-key"), &cache, "the requested DAR")
+                    .await;
+            assert_eq!(response.status(), hyper::StatusCode::OK);
+            let body = hyper::body::to_bytes(response.into_body()).await?;
+            let message = Message::from_bytes(&body)?;
+            assert_eq!(message.msg_type, MessageType::ChunkedCommand);
+            let announced = parse_chunked_command_metadata(&message.payload)?;
+            let cached = cache.lock().await.len();
+            Ok((announced, cached))
+        }
+
+        /// The peer reads the size from the announcement and names the DAR,
+        /// its size and the limit. An empty 500 told it nothing.
+        #[tokio::test]
+        async fn a_dar_above_the_chunked_limit_is_announced_but_not_cached() -> anyhow::Result<()> {
+            let size = MAX_CHUNKED_TOTAL_SIZE + 1;
+
+            let ((kind, announced, chunks), cached) = announce(size).await?;
+
+            assert_eq!(kind, MessageType::Data);
+            assert_eq!(announced, size);
+            assert_eq!(chunks, size.div_ceil(CHUNK_SIZE));
+            assert!(
+                matches!(
+                    check_chunked_metadata(announced, chunks),
+                    Err(NoiseError::PayloadTooLarge { size: s, limit })
+                        if s == size && limit == MAX_CHUNKED_TOTAL_SIZE
+                ),
+                "the peer must refuse the announcement by its size"
+            );
+            assert_eq!(cached, 0, "a DAR no peer can fetch must not be cached");
+            Ok(())
+        }
+
+        #[tokio::test]
+        async fn a_dar_at_the_chunked_limit_is_cached_for_its_chunks() -> anyhow::Result<()> {
+            let ((_, announced, chunks), cached) = announce(MAX_CHUNKED_TOTAL_SIZE).await?;
+
+            assert_eq!(announced, MAX_CHUNKED_TOTAL_SIZE);
+            assert!(check_chunked_metadata(announced, chunks).is_ok());
+            assert_eq!(cached, 1);
+            Ok(())
+        }
+
+        /// Each read holds a whole bundle in memory, so a read waits while
+        /// every permit is taken.
+        #[sqlx::test(migrator = "MIGRATOR")]
+        async fn a_bundle_read_waits_for_a_free_permit(pool: SqlitePool) -> anyhow::Result<()> {
+            save_dars(&pool, &dars_run("dars-1", Vec::new())?).await?;
+            let hash = hash_dar(DAR);
+            let reads = BundleReads::new(1);
+
+            let taken = reads.permits.acquire().await?;
+            let waiting = tokio::time::timeout(
+                Duration::from_millis(200),
+                reads.read(&pool, "peer-a", "dars-1", "app.dar", &hash),
+            )
+            .await;
+            assert!(waiting.is_err(), "a read must wait while no permit is free");
+
+            drop(taken);
+            let read = reads
+                .read(&pool, "peer-a", "dars-1", "app.dar", &hash)
+                .await?;
+            assert_eq!(read.as_deref(), Some(DAR));
+            Ok(())
+        }
+
+        /// A peer that sends a second request before its first ends waits
+        /// behind every other peer that already waits.
+        #[sqlx::test(migrator = "MIGRATOR")]
+        async fn a_peer_holds_one_place_in_the_read_queue(pool: SqlitePool) -> anyhow::Result<()> {
+            save_dars(&pool, &dars_run("dars-1", Vec::new())?).await?;
+            let hash = hash_dar(DAR);
+            let reads = Arc::new(BundleReads::new(1));
+            let done = Arc::new(std::sync::Mutex::new(Vec::new()));
+
+            let taken = reads.permits.acquire().await?;
+            let mut tasks = Vec::new();
+            for (label, peer) in [("a1", "peer-a"), ("a2", "peer-a"), ("b1", "peer-b")] {
+                let (reads, done, pool, hash) =
+                    (reads.clone(), done.clone(), pool.clone(), hash.clone());
+                tasks.push(tokio::spawn(async move {
+                    let read = reads.read(&pool, peer, "dars-1", "app.dar", &hash).await;
+                    done.lock()
+                        .unwrap_or_else(PoisonError::into_inner)
+                        .push(label);
+                    read
+                }));
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
+            drop(taken);
+            for task in tasks {
+                assert_eq!(task.await??.as_deref(), Some(DAR));
+            }
+
+            let order = done.lock().unwrap_or_else(PoisonError::into_inner).clone();
+            assert_eq!(order, vec!["a1", "b1", "a2"]);
+            Ok(())
+        }
+
+        /// A read returns the DAR with the asked name and hash, and nothing
+        /// when either does not match a DAR of the bundle.
+        #[sqlx::test(migrator = "MIGRATOR")]
+        async fn a_bundle_read_returns_only_the_dar_with_the_name_and_hash(
+            pool: SqlitePool,
+        ) -> anyhow::Result<()> {
+            save(&pool, &dars_run("dars-2", Vec::new())?).await?;
+            let files = vec![
+                ("a.dar".to_string(), b"first".to_vec()),
+                ("b.dar".to_string(), b"second".to_vec()),
+            ];
+            pool.write_artifact(
+                "dars-2",
+                artifact_kinds::DARS_BUNDLE,
+                None,
+                &bundle_of(files),
+            )
+            .await?;
+            let reads = BundleReads::new(1);
+            let (second, third) = (hash_dar(b"second"), hash_dar(b"third"));
+
+            let found = reads
+                .read(&pool, "peer-a", "dars-2", "b.dar", &second)
+                .await?;
+            let absent = reads
+                .read(&pool, "peer-a", "dars-2", "b.dar", &third)
+                .await?;
+            let misnamed = reads
+                .read(&pool, "peer-a", "dars-2", "a.dar", &second)
+                .await?;
+
+            assert_eq!(found.as_deref(), Some(&b"second"[..]));
+            assert_eq!(absent, None);
+            assert_eq!(misnamed, None);
+            Ok(())
+        }
+    }
+
+    mod reading_a_json_body {
+        use actix_web::{App, HttpResponse, http::StatusCode, test, web};
+        use serde_json::Value;
+
+        use super::super::json_config;
+
+        async fn post(
+            limit: usize,
+            path: &'static str,
+            body: &'static str,
+        ) -> (StatusCode, Option<String>, String) {
+            let app = test::init_service(App::new().app_data(json_config(limit)).route(
+                path,
+                web::post().to(|_: web::Json<Value>| async { HttpResponse::Ok().finish() }),
+            ))
+            .await;
+            let request = test::TestRequest::post()
+                .uri(path)
+                .insert_header(("content-type", "application/json"))
+                .set_payload(body)
+                .to_request();
+            let response = test::call_service(&app, request).await;
+            let status = response.status();
+            let content_type = response
+                .headers()
+                .get("content-type")
+                .and_then(|v| v.to_str().ok())
+                .map(str::to_owned);
+            let body = test::read_body(response).await;
+            (
+                status,
+                content_type,
+                String::from_utf8_lossy(&body).into_owned(),
+            )
+        }
+
+        /// The web dialog shows the `error` field of a JSON reply. A plain
+        /// text 413 made it show a parse error instead.
+        #[actix_web::test]
+        async fn a_body_above_the_limit_gets_a_json_413_with_the_next_step() -> anyhow::Result<()> {
+            let body = r#"{"dar_files": "more than thirty-two bytes of JSON"}"#;
+
+            let (status, content_type, reply) = post(32, "/dars/distribute", body).await;
+
+            assert_eq!(status, StatusCode::PAYLOAD_TOO_LARGE, "{reply}");
+            assert_eq!(content_type.as_deref(), Some("application/json"));
+            let error = serde_json::from_str::<Value>(&reply)?["error"]
+                .as_str()
+                .map(str::to_owned)
+                .unwrap_or_default();
+            assert!(
+                error.contains(&format!("The request takes {} bytes", body.len())),
+                "{error}"
+            );
+            assert!(error.contains("at most 32 bytes"), "{error}");
+            assert!(
+                error.contains("split them over several requests"),
+                "{error}"
+            );
+            Ok(())
+        }
+
+        /// The DAR advice cannot help a request that carries no DARs.
+        #[actix_web::test]
+        async fn a_body_above_the_limit_elsewhere_gets_no_dar_advice() -> anyhow::Result<()> {
+            let body = r#"{"name": "more than thirty-two bytes of JSON here"}"#;
+
+            let (status, _, reply) = post(32, "/network-config", body).await;
+
+            assert_eq!(status, StatusCode::PAYLOAD_TOO_LARGE, "{reply}");
+            let error = serde_json::from_str::<Value>(&reply)?["error"]
+                .as_str()
+                .map(str::to_owned)
+                .unwrap_or_default();
+            assert!(error.contains("at most 32 bytes"), "{error}");
+            assert!(!error.contains("DAR"), "{error}");
+            Ok(())
+        }
+
+        #[actix_web::test]
+        async fn a_malformed_body_keeps_the_actix_reply() {
+            let (status, _, reply) = post(1024, "/dars/distribute", "{not json").await;
+
+            assert_eq!(status, StatusCode::BAD_REQUEST, "{reply}");
+            assert!(!reply.contains("several requests"), "{reply}");
         }
     }
 }
