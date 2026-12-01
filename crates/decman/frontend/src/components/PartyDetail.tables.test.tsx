@@ -6,10 +6,15 @@ import { SnackbarProvider } from "../contexts";
 import { PartyDetail } from "./PartyDetail";
 import type { ContractInfo, DecentralizedParty } from "../types";
 
+// A getter, so each test sets the access it runs under.
+const access = vi.hoisted(() => ({ admin: true }));
+
 vi.mock("../api", () => ({ authenticatedFetch: vi.fn() }));
 vi.mock("../constants", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../constants")>()),
-  ADMIN_ACCESS: true,
+  get ADMIN_ACCESS() {
+    return access.admin;
+  },
 }));
 
 const fetchMock = vi.mocked(authenticatedFetch);
@@ -45,6 +50,7 @@ const otherParty: DecentralizedParty = {
 };
 
 beforeEach(() => {
+  access.admin = true;
   fetchMock.mockReset();
   fetchMock.mockImplementation((input) => {
     const url = String(input);
@@ -119,15 +125,33 @@ describe("PartyDetail participants table", () => {
     renderDetail(party, { onOpenPeerConfig, onShowSharedParties });
 
     const bravoRow = participantRow(bravo);
+    // The chip waits on the party list, and the peer name and the
+    // not-a-peer note wait on the peer list. Each read answers on its own.
     const chip = await within(bravoRow).findByRole("button", { name: "2 shared" });
     expect(within(participantRow(self)).getByText(/\(You\)$/)).toBeTruthy();
-    expect(within(participantRow(charlie)).getByText("Not a configured peer")).toBeTruthy();
+    expect(await within(participantRow(charlie)).findByText("Not a configured peer")).toBeTruthy();
 
-    fireEvent.click(within(bravoRow).getByRole("button", { name: "Bravo" }));
+    fireEvent.click(await within(bravoRow).findByRole("button", { name: "Bravo" }));
     expect(onOpenPeerConfig).toHaveBeenCalledWith(bravo);
 
     fireEvent.click(chip);
     expect(onShowSharedParties).toHaveBeenCalledWith(bravo);
+  });
+
+  it("keeps every kick button off without admin access", () => {
+    access.admin = false;
+    const ownerKey = `1220${"d".repeat(64)}`;
+    renderDetail({ ...party, non_hosting_owners: [{ owner_key: ownerKey }] });
+
+    const kicks = [
+      within(participantRow(self)).getByRole("button", { name: "Cannot kick yourself" }),
+      within(participantRow(bravo)).getByRole("button", { name: "Kick participant" }),
+      within(participantRow(charlie)).getByRole("button", { name: "Kick participant" }),
+      within(screen.getByTestId("owner-only-row")).getByRole("button", { name: "Kick owner" }),
+    ];
+    for (const kick of kicks) {
+      expect((kick as HTMLButtonElement).disabled).toBe(true);
+    }
   });
 });
 
@@ -144,8 +168,16 @@ describe("PartyDetail contracts table", () => {
 
   const openContracts = () => fireEvent.click(screen.getByText("Contracts"));
 
+  /** The Contracts section card: the nearest element around its title that holds a table. */
+  const contractsSection = () => {
+    let el: HTMLElement | null = screen.getByText("Contracts");
+    while (el && !el.querySelector("table")) el = el.parentElement;
+    if (!el) throw new Error("no table in the Contracts section");
+    return el;
+  };
+
   const contractRows = () =>
-    within(screen.getAllByRole("table")[1])
+    within(within(contractsSection()).getByRole("table"))
       .getAllByRole("row")
       .slice(1)
       .map((row) => [...row.querySelectorAll("td")].map((cell) => cell.textContent));
@@ -173,7 +205,7 @@ describe("PartyDetail contracts table", () => {
       ]),
     );
     expect(
-      within(screen.getAllByRole("table")[1])
+      within(contractsSection())
         .getAllByRole("columnheader")
         .map((cell) => cell.textContent),
     ).toEqual(["Package", "Version", "Template", "Created", "Contract ID"]);
@@ -186,19 +218,19 @@ describe("PartyDetail contracts table", () => {
     openContracts();
 
     await waitFor(() => expect(contractRows()).toHaveLength(25));
-    expect(screen.getByText("1–25 of 26")).toBeTruthy();
+    expect(within(contractsSection()).getByText("1–25 of 26")).toBeTruthy();
 
-    fireEvent.click(screen.getByRole("button", { name: "Go to page 2" }));
+    fireEvent.click(within(contractsSection()).getByRole("button", { name: "Go to page 2" }));
 
     await waitFor(() => expect(contractRows()).toHaveLength(1));
     expect(contractRows()[0][2]).toBe(contracts[25].template_id);
-    expect(screen.getByText("26–26 of 26")).toBeTruthy();
+    expect(within(contractsSection()).getByText("26–26 of 26")).toBeTruthy();
   });
 
   it("leaves the section out when the party has no contracts", () => {
     renderDetail(party);
 
     expect(screen.queryByText("Contracts")).toBeNull();
-    expect(screen.getAllByRole("table")).toHaveLength(1);
+    expect(screen.queryByText("Contract ID")).toBeNull();
   });
 });
