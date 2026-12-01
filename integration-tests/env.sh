@@ -35,6 +35,11 @@ export DECPM_REWARD_AUTOMATION_INTERVAL_SECS=3
 # the same respawn reason as the reward tick above.
 export DECPM_EXTERNAL_PARTIES_TTL_SECS=3
 
+# The hosting-approval pass. The hosting-approval phase waits for a node to see,
+# decide and follow a proposal, and the 60s production default would make each
+# of those steps a minute long. Exported for the same respawn reason.
+export DECPM_HOSTING_APPROVAL_INTERVAL_SECS=2
+
 # The peer's coordinator-poll cadence, which quantizes every multi-step
 # workflow: 100% of the suite's waits >=2s floored to an even second on the 2s
 # default, and "onboarding reaches completed" was exactly 22.0s (11 polls) in

@@ -4854,6 +4854,7 @@ pub async fn list_external_parties(data: web::Data<AppState>) -> impl Responder 
                     permission: permission_from_proto(h.permission),
                 })
                 .collect(),
+            hosting_approval: p.hosting_approval,
         })
         .collect();
     HttpResponse::Ok().json(ExternalPartiesResponse {

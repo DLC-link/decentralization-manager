@@ -135,6 +135,11 @@ async fn governance_workflows_e2e() -> anyhow::Result<()> {
     // replicate, and transact from both. P2 joins rather than P3, because
     // add_party_missing_dar needs P3 to stay without orphan-marker.
     phases::local_party_decentralization::run(&mut f).await?;
+    // Hosting approval: P1 and P2 sign a decentralized party's hosting
+    // proposal that its owners submitted through P3. It drives Canton and the
+    // operator endpoints directly, and turns the feature off again before
+    // returning, so later proposals that name these nodes go unanswered.
+    phases::hosting_approval::run(&mut f).await?;
     phases::create_dec_party::run(&mut f).await?;
     // The tenant unhost must refuse a decentralized party, so it needs one.
     phases::external_party_unhost::refuses_a_decentralized_party(&mut f).await?;

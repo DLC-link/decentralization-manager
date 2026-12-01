@@ -248,6 +248,7 @@ The database file path can be overridden with the `--db` CLI flag.
 | `DECPM_REWARD_MAX_CREATES` | Output contracts one `Delegation_Assign` may create, which bounds the coupons per transaction. Lower it if assigns start failing | `100` |
 | `DECPM_REWARD_MIN_EXPIRY_MARGIN_SECS` | Time a coupon must have left before expiry to be assigned, in seconds. Guards against a coupon expiring mid-submission | `120` |
 | `DECPM_EXTERNAL_PARTIES_TTL_SECS` | How long the External Parties list serves requests before a request starts the next topology scan, in seconds. A scan reads the whole topology store, so keep this in minutes | `300` |
+| `DECPM_HOSTING_APPROVAL_INTERVAL_SECS` | How often the hosting-approval task reads the proposals that name this participant, in seconds. It reads nothing while the mode is off | `60` |
 
 All environment variables can also be passed as CLI arguments (e.g., `--canton-admin-host`).
 

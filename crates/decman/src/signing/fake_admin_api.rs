@@ -15,6 +15,12 @@
 //! service records each `Authorize` call and returns the proposed transaction
 //! unsigned, and it returns each transaction sent to `SignTransactions` as it
 //! came. That is what a participant that holds none of the keys would do.
+//!
+//! A test can also put proposals in the store. A read that asks for proposals
+//! lists those instead of the head state. An `Authorize` by transaction hash
+//! adds this participant's signature to the matching proposal. A test can make
+//! this participant the last authorizer, so that the proposal then goes in
+//! force.
 
 use std::{
     convert::Infallible,
@@ -30,8 +36,8 @@ use canton_proto_rs::com::digitalasset::canton::{
             generate_signing_key_response, private_key_metadata,
         },
         v30::{
-            CryptoKeyFormat, PublicKey, PublicKeyWithName, SigningKeySpec, SigningKeyUsage,
-            SigningKeysWithThreshold, SigningPublicKey, public_key,
+            CryptoKeyFormat, PublicKey, PublicKeyWithName, Signature, SigningKeySpec,
+            SigningKeyUsage, SigningKeysWithThreshold, SigningPublicKey, public_key,
         },
     },
     protocol::v30::{
@@ -40,7 +46,7 @@ use canton_proto_rs::com::digitalasset::canton::{
         party_to_participant::HostingParticipant, topology_mapping,
     },
     topology::admin::v30::{
-        AuthorizeRequest, AuthorizeResponse, BaseResult, GetIdRequest, GetIdResponse,
+        AuthorizeRequest, AuthorizeResponse, BaseQuery, BaseResult, GetIdRequest, GetIdResponse,
         ListAllRequest, ListAllResponse, ListDecentralizedNamespaceDefinitionRequest,
         ListDecentralizedNamespaceDefinitionResponse, ListNamespaceDelegationRequest,
         ListNamespaceDelegationResponse, ListPartyToKeyMappingRequest,
@@ -69,11 +75,12 @@ use crate::{
     canton_id::{CantonId, Fingerprint},
     config::NodeConfig,
     error::Result,
-    signing::custody::SoftwareKeys,
+    signing::{custody::SoftwareKeys, key_store::topology_transaction_hash},
     utils::compute_fingerprint,
     workflow::{
         onboarding::steps::generate_keys::encode_keys_payload,
         storage::{WorkflowStorage, identity_kinds},
+        topology_version,
     },
 };
 
@@ -206,6 +213,10 @@ struct Vault {
     authorize_held: tokio::sync::watch::Sender<bool>,
     /// The number of `Authorize` requests that reached the fake, held or not.
     authorize_arrivals: tokio::sync::watch::Sender<usize>,
+    /// This participant's signature is the last one a proposal needs.
+    last_authorizer: bool,
+    /// The name of each method DecMan called, in order.
+    calls: Vec<String>,
 }
 
 /// The synchronizer's head state: each mapping in force, with its serial.
@@ -217,6 +228,8 @@ struct Topology {
     namespaces: Vec<(i32, DecentralizedNamespaceDefinition)>,
     p2p: Vec<(i32, PartyToParticipant)>,
     party_to_key: Vec<(i32, PartyToKeyMapping)>,
+    /// Proposals pending in the store, as signed transactions.
+    proposals: Vec<SignedTopologyTransaction>,
 }
 
 /// The context of a head-state row that adds or replaces a mapping.
@@ -260,6 +273,48 @@ fn party_namespace(party: &str) -> &str {
     party
         .split_once("::")
         .map_or("", |(_, namespace)| namespace)
+}
+
+/// The transaction a signed proposal carries, if it decodes.
+fn proposed_transaction(proposal: &SignedTopologyTransaction) -> Option<TopologyTransaction> {
+    topology_version::decode_transaction(&proposal.transaction).ok()
+}
+
+fn proposed_mapping(proposal: &SignedTopologyTransaction) -> Option<topology_mapping::Mapping> {
+    proposed_transaction(proposal)?.mapping?.mapping
+}
+
+/// The namespace a proposal falls under, as `ListAll` filters it.
+fn proposal_namespace(proposal: &SignedTopologyTransaction) -> String {
+    match proposed_mapping(proposal) {
+        Some(topology_mapping::Mapping::PartyToParticipant(p2p)) => {
+            party_namespace(&p2p.party).to_string()
+        }
+        Some(topology_mapping::Mapping::DecentralizedNamespaceDefinition(def)) => {
+            def.decentralized_namespace
+        }
+        _ => String::new(),
+    }
+}
+
+/// The fingerprints of every key that signed `proposal`, in either field.
+fn signers(proposal: &SignedTopologyTransaction) -> Vec<String> {
+    proposal
+        .signatures
+        .iter()
+        .chain(
+            proposal
+                .multi_transaction_signatures
+                .iter()
+                .flat_map(|multi| multi.signatures.iter()),
+        )
+        .map(|signature| signature.signed_by.clone())
+        .collect()
+}
+
+/// Whether a read asks for proposals rather than the head state.
+fn wants_proposals(query: Option<&BaseQuery>) -> bool {
+    query.is_some_and(|query| query.proposals)
 }
 
 impl Vault {
@@ -379,6 +434,9 @@ impl Vault {
     }
 
     fn list_p2p(&self, request: ListPartyToParticipantRequest) -> ListPartyToParticipantResponse {
+        if wants_proposals(request.base_query.as_ref()) {
+            return self.list_p2p_proposals(&request);
+        }
         ListPartyToParticipantResponse {
             results: self
                 .topology
@@ -393,6 +451,45 @@ impl Vault {
                 })
                 .collect(),
         }
+    }
+
+    /// The pending `PartyToParticipant` proposals, filtered as Canton filters
+    /// them, each with its hash, serial and signers.
+    fn list_p2p_proposals(
+        &self,
+        request: &ListPartyToParticipantRequest,
+    ) -> ListPartyToParticipantResponse {
+        let results = self
+            .topology
+            .proposals
+            .iter()
+            .filter_map(|proposal| {
+                let transaction = proposed_transaction(proposal)?;
+                let Some(topology_mapping::Mapping::PartyToParticipant(p2p)) =
+                    transaction.mapping?.mapping
+                else {
+                    return None;
+                };
+                let names_participant = request.filter_participant.is_empty()
+                    || p2p.participants.iter().any(|host| {
+                        host.participant_uid
+                            .starts_with(&request.filter_participant)
+                    });
+                (p2p.party.starts_with(&request.filter_party) && names_participant).then(|| {
+                    list_party_to_participant_response::Result {
+                        context: Some(BaseResult {
+                            operation: transaction.operation,
+                            serial: i32::try_from(transaction.serial).unwrap_or(i32::MAX),
+                            transaction_hash: topology_transaction_hash(&proposal.transaction),
+                            signed_by_fingerprints: signers(proposal),
+                            ..Default::default()
+                        }),
+                        item: Some(list_party_to_participant_response::result::Item::V30(p2p)),
+                    }
+                })
+            })
+            .collect();
+        ListPartyToParticipantResponse { results }
     }
 
     fn list_party_to_key(
@@ -419,6 +516,21 @@ impl Vault {
 
     fn list_all(&self, request: ListAllRequest) -> Result<ListAllResponse, Status> {
         let filter = request.filter_namespace.as_str();
+        if wants_proposals(request.base_query.as_ref()) {
+            let items = self
+                .topology
+                .proposals
+                .iter()
+                .filter(|proposal| proposal_namespace(proposal).starts_with(filter))
+                .map(|proposal| topology_transactions::Item {
+                    transaction: versioned(proposal.encode_to_vec()),
+                    ..Default::default()
+                })
+                .collect();
+            return Ok(ListAllResponse {
+                result: Some(TopologyTransactions { items }),
+            });
+        }
         let namespaces = self
             .topology
             .namespaces
@@ -465,8 +577,12 @@ impl Vault {
                 "TOPOLOGY_NO_APPROPRIATE_SIGNING_KEY_IN_STORE",
             ));
         }
-        let Some(authorize_request::Type::Proposal(proposal)) = request.r#type else {
-            return Err(Status::unimplemented("the fake authorizes proposals only"));
+        let proposal = match request.r#type {
+            Some(authorize_request::Type::Proposal(proposal)) => proposal,
+            Some(authorize_request::Type::TransactionHash(hash)) => {
+                return self.authorize_hash(&hash);
+            }
+            None => return Err(Status::invalid_argument("AuthorizeRequest.type is not set")),
         };
         let Some(authorize_request::proposal::Mapping::V30(TopologyMapping {
             mapping: Some(mapping),
@@ -485,6 +601,43 @@ impl Vault {
             transaction: Some(
                 unsigned(serial, mapping).map_err(|e| Status::internal(e.to_string()))?,
             ),
+        })
+    }
+}
+
+impl Vault {
+    /// Sign the pending proposal whose hash is `hash` as this participant. As
+    /// the last authorizer, a `PartyToParticipant` then goes in force at its
+    /// serial and leaves the pending proposals.
+    fn authorize_hash(&mut self, hash: &str) -> Result<AuthorizeResponse, Status> {
+        let Some(index) = self.topology.proposals.iter().position(|proposal| {
+            hex::encode(topology_transaction_hash(&proposal.transaction)) == hash
+        }) else {
+            return Err(Status::not_found(format!(
+                "no pending proposal with hash {hash}"
+            )));
+        };
+        let participant_namespace = party_namespace(PARTICIPANT_ID).to_string();
+        let proposal = &mut self.topology.proposals[index];
+        proposal.signatures.push(Signature {
+            signed_by: participant_namespace,
+            ..Default::default()
+        });
+        let signed = proposal.clone();
+        if self.last_authorizer {
+            self.topology.proposals.remove(index);
+            let transaction = proposed_transaction(&signed)
+                .ok_or_else(|| Status::internal("the proposal does not decode"))?;
+            if let Some(topology_mapping::Mapping::PartyToParticipant(p2p)) =
+                transaction.mapping.and_then(|m| m.mapping)
+            {
+                let serial = i32::try_from(transaction.serial)
+                    .map_err(|e| Status::internal(e.to_string()))?;
+                self.topology.p2p.push((serial, p2p));
+            }
+        }
+        Ok(AuthorizeResponse {
+            transaction: Some(signed),
         })
     }
 }
@@ -518,6 +671,8 @@ impl FakeAdminApi {
             authorized_count: tokio::sync::watch::Sender::new(0),
             authorize_held: tokio::sync::watch::Sender::new(false),
             authorize_arrivals: tokio::sync::watch::Sender::new(0),
+            last_authorizer: false,
+            calls: Vec::new(),
         }));
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
         let port = listener.local_addr()?.port();
@@ -653,6 +808,36 @@ impl FakeAdminApi {
         let _ = arrived.wait_for(|n| *n >= count).await;
     }
 
+    /// Put `proposal` in the store as a pending proposal.
+    pub fn propose(&self, proposal: SignedTopologyTransaction) {
+        lock(&self.vault).topology.proposals.push(proposal);
+    }
+
+    /// The proposals still pending, with the signatures they carry.
+    pub fn proposals(&self) -> Vec<SignedTopologyTransaction> {
+        lock(&self.vault).topology.proposals.clone()
+    }
+
+    /// Take every pending proposal out of the store.
+    pub fn withdraw_proposals(&self) {
+        lock(&self.vault).topology.proposals.clear();
+    }
+
+    /// The name of each method DecMan called, in order.
+    pub fn calls(&self) -> Vec<String> {
+        lock(&self.vault).calls.clone()
+    }
+
+    /// Make this participant the last authorizer every proposal needs.
+    pub fn sign_last(&self) {
+        lock(&self.vault).last_authorizer = true;
+    }
+
+    /// This participant's id, as the fake reports it.
+    pub fn participant_id() -> &'static str {
+        PARTICIPANT_ID
+    }
+
     /// A node whose participant is this fake, following `rule` for party keys
     /// outside KMS. `store` turns DecMan's key store on with a key file.
     pub async fn node(&self, rule: SoftwareKeys, store: bool) -> Result<TestNode> {
@@ -742,6 +927,9 @@ where
 
 async fn dispatch(vault: Shared, request: http::Request<Body>) -> http::Response<Body> {
     let path = request.uri().path().to_string();
+    if let Some((_, method)) = path.rsplit_once('/') {
+        lock(&vault).calls.push(method.to_string());
+    }
     match path.rsplit_once('/').map(|(_, method)| method) {
         Some("ListMyKeys") => {
             unary(request, move |r: ListMyKeysRequest| {

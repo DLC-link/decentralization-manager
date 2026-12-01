@@ -308,6 +308,11 @@ pub enum Commands {
         /// whole topology store, so keep this in minutes. Defaults to 300.
         #[arg(long, env = "DECPM_EXTERNAL_PARTIES_TTL_SECS")]
         external_parties_ttl_secs: Option<u64>,
+        /// How often the hosting-approval task reads the proposals that name
+        /// this participant, in seconds. It reads nothing while the mode is
+        /// off. Defaults to 60.
+        #[arg(long, env = "DECPM_HOSTING_APPROVAL_INTERVAL_SECS")]
+        hosting_approval_interval_secs: Option<u64>,
         /// Output contracts one Delegation_Assign may create, bounding the
         /// coupons per transaction. Raise stepwise to find the ledger's real
         /// ceiling; set too high, assigns fail and nothing is assigned.

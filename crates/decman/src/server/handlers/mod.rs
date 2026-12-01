@@ -2,6 +2,7 @@ mod auth;
 mod config;
 mod former_parties;
 mod governance;
+mod hosting_approval;
 mod invitations;
 mod keys;
 mod parties;
@@ -36,6 +37,10 @@ pub(crate) use governance::{
 pub(crate) use governance::{get_party_credentials, packages};
 // Server startup forces the governance action counter through this.
 pub(crate) use governance::register_metrics as register_governance_metrics;
+pub(crate) use hosting_approval::{
+    approve_hosting_request, decline_hosting_request, get_hosting_approval_config,
+    list_hosting_requests, put_hosting_approval_config,
+};
 pub(crate) use invitations::{
     accept_invitation, decline_invitation, get_invitation_dar, get_invitations,
     list_handled_invitations,

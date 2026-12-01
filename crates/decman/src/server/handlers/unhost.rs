@@ -310,3 +310,104 @@ mod tests {
         assert_eq!(response.audit_id, 3);
     }
 }
+
+/// The operator's stop-hosting preview for a decentralized party, against a
+/// fake participant.
+#[cfg(test)]
+mod decentralized_party_preview {
+    use actix_web::{App, http::StatusCode, test as actix_test};
+    use canton_proto_rs::com::digitalasset::canton::protocol::v30::{
+        DecentralizedNamespaceDefinition, PartyToParticipant, enums::ParticipantPermission,
+        party_to_participant::HostingParticipant,
+    };
+    use common::api::{HostingRequestDetails, HostingRequestState};
+    use sqlx::SqlitePool;
+
+    use super::*;
+    use crate::{
+        db::MIGRATOR,
+        server::middleware::AuthMiddleware,
+        signing::{custody::SoftwareKeys, fake_admin_api::FakeAdminApi},
+        workflow::hosting_approval::db::{NewRequest, insert_request},
+    };
+
+    fn namespace() -> String {
+        format!("1220{}", "dd".repeat(32))
+    }
+
+    fn party() -> String {
+        format!("dapp-party::{}", namespace())
+    }
+
+    async fn preview_status(db: SqlitePool) -> anyhow::Result<StatusCode> {
+        let fake = FakeAdminApi::start(Vec::new()).await?;
+        fake.publish_namespace(
+            1,
+            DecentralizedNamespaceDefinition {
+                decentralized_namespace: namespace(),
+                threshold: 1,
+                owners: vec![format!("1220{}", "e1".repeat(32))],
+            },
+        );
+        let host = |uid: &str| HostingParticipant {
+            participant_uid: uid.to_string(),
+            permission: ParticipantPermission::Confirmation as i32,
+            onboarding: None,
+        };
+        fake.publish_p2p(
+            1,
+            PartyToParticipant {
+                party: party(),
+                threshold: 1,
+                participants: vec![host(FakeAdminApi::participant_id()), host("other::1220bb")],
+                party_signing_keys: None,
+            },
+        );
+        let node = fake.node(SoftwareKeys::Allowed, false).await?;
+        let (state, _) = AppState::test_state(None, db);
+        let data = web::Data::new(AppState {
+            config: node.config.clone(),
+            ..state
+        });
+        let app = actix_test::init_service(
+            App::new()
+                .app_data(data)
+                .wrap(AuthMiddleware)
+                .service(preview_unhost_external_party),
+        )
+        .await;
+        let request = actix_test::TestRequest::get()
+            .uri(&format!("/external-parties/{}/unhost/preview", party()))
+            .insert_header(("Authorization", "Bearer spa.user.token"))
+            .to_request();
+        Ok(actix_test::call_service(&app, request).await.status())
+    }
+
+    #[sqlx::test(migrator = "MIGRATOR")]
+    async fn an_approved_party_can_be_previewed(db: SqlitePool) -> anyhow::Result<()> {
+        let details = HostingRequestDetails {
+            party_id: party(),
+            serial: 1,
+            ..Default::default()
+        };
+        insert_request(
+            &db,
+            &NewRequest {
+                transaction_hash: "1220aa",
+                details: &details,
+                check_result: "seeded",
+                state: HostingRequestState::Active,
+            },
+        )
+        .await?;
+
+        assert_eq!(preview_status(db).await?, StatusCode::OK);
+        Ok(())
+    }
+
+    #[sqlx::test(migrator = "MIGRATOR")]
+    async fn a_governance_party_is_refused(db: SqlitePool) -> anyhow::Result<()> {
+        assert_eq!(preview_status(db).await?, StatusCode::BAD_REQUEST);
+        Ok(())
+    }
+}

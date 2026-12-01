@@ -269,6 +269,10 @@ pub struct NodeConfig {
     /// How long (seconds) the external-parties snapshot serves requests before
     /// a request starts the next topology scan. Default 300s.
     pub external_parties_ttl_secs: u64,
+    /// How often (seconds) the hosting-approval task reads the proposals that
+    /// name this participant. The task reads nothing while the mode is off.
+    /// Default 60s.
+    pub hosting_approval_interval_secs: u64,
     /// Output contracts one `Delegation_Assign` may create, which bounds the
     /// coupons per transaction (`/ beneficiary_count`). The ledger's real
     /// ceiling for this transaction shape is unmeasured — configurable so it can
@@ -352,6 +356,7 @@ impl Default for NodeConfig {
             reward_automation_interval_secs: 300,
             reward_expiry_read_interval_secs: 3600,
             external_parties_ttl_secs: 300,
+            hosting_approval_interval_secs: 60,
             reward_max_creates: 100,
             reward_min_expiry_margin_secs: 120,
             metrics_port: 9464,

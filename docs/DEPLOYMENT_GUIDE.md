@@ -17,6 +17,7 @@ This guide assumes:
 3. **Apply the manifests** and let the node start clean.
 4. **Share public keys** with the other participants and add them as peers in the UI.
 5. **Enter party credentials** (per-party IdP client info) through the UI.
+6. **Optionally turn on hosting approval**, so owners can ask this node to host their party.
 
 The longest step is usually the cross-team coordination needed to exchange Noise public keys once everyone is deployed.
 
@@ -529,6 +530,48 @@ Repeat with every participant. The "Participants Status" indicators turn green w
 
 For each decentralized party your node manages, open the "Party Config" dialog and enter the Keycloak settings (URL, realm, client ID, client secret). The application uses these to obtain Canton ledger tokens on behalf of each party.
 
+## 6 — Hosting approval (optional)
+
+Hosting approval lets this node host a party whose owners ask for it on the
+synchronizer. The owners sign a hosting proposal that names this participant.
+The node finds it, checks it, and signs it under your policy.
+
+The feature starts off, and in off mode the node reads no proposals. To turn
+it on, open the **Configuration** tab and find **Hosting approval**.
+
+1. Choose a mode. **Manual** queues every valid proposal for you. **Automatic**
+   signs every valid proposal that passes the policy.
+2. Set the policy rules you need. An empty list or a blank limit means the
+   rule is not set.
+3. Choose what automatic mode does when the policy fails. It can wait for you,
+   or ignore the proposal.
+4. Save. Only an admin can change these settings.
+
+| Rule | Meaning |
+|---|---|
+| Allowed owners | Every owner of the party's namespace is in this list of namespace fingerprints |
+| Allowed co-hosts | Every other host of the party is in this list of participant ids |
+| Minimum hosts | The party has at least this many hosts |
+| Largest number of parties | This node hosts fewer approved parties than this |
+| Approvals per day | This node signs fewer than this many proposals automatically in any 24 hours |
+
+Requests appear in the **Approvals** tab, above the feed. Each one shows the
+party, its owners, the other hosts, the thresholds and the result of the
+checks. Approve signs the proposal after the node checks it again. Decline is
+final: the node never signs that proposal.
+
+The node never signs a proposal that fails a structure check. It refuses a
+proposal that gives it more than Confirmation permission. It waits until the
+party's owners have signed. It refuses a party when it holds a key of one of
+the owners.
+
+A party that the node hosts this way appears under **Parties → External
+Parties**. Its stop-hosting action works as for any external party.
+
+The node reads proposals every `DECPM_HOSTING_APPROVAL_INTERVAL_SECS` seconds.
+Each read lists every pending proposal that names this participant. On a busy
+network, a longer interval lowers that load.
+
 ## Configuration reference
 
 Most variables have a default that's only useful for local development (loopback Canton, devnet, etc.). For a Kubernetes deployment you should set every variable in the "Set for K8s" column even when there is a code default — the defaults shown are what the binary falls back to if the variable is unset, not what your cluster wants.
@@ -544,6 +587,7 @@ Most variables have a default that's only useful for local development (loopback
 | `DECPM_REWARD_MAX_CREATES` | `100` | optional | Output contracts one `Delegation_Assign` may create, bounding the coupons per transaction. Lower it if assigns start failing |
 | `DECPM_REWARD_MIN_EXPIRY_MARGIN_SECS` | `120` | optional | Time a coupon must have left before expiry to be assigned |
 | `DECPM_EXTERNAL_PARTIES_TTL_SECS` | `300` | optional | How long the External Parties list serves requests before a request starts the next topology scan. A scan reads the whole topology store, so keep this in minutes |
+| `DECPM_HOSTING_APPROVAL_INTERVAL_SECS` | `60` | optional | How often the hosting-approval task reads the proposals that name this participant. It reads nothing while the mode is off. See [Hosting approval](#6--hosting-approval-optional) |
 | `DECPM_PUBLIC_ADDRESS` | falls back to `DECPM_LISTEN_ADDRESS` | **yes** | Hostname peers use to reach this node from the public internet |
 | `DECPM_CANTON_ADMIN_HOST` | `127.0.0.1` | **yes** | Canton Admin API host |
 | `DECPM_CANTON_ADMIN_PORT` | `5002` | optional | Canton Admin API port |

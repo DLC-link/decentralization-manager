@@ -63,7 +63,9 @@ use crate::{
                 self, AuditStatus, NewAttempt, RequestedVia, UnhostAuditRow, UnhostStep,
             },
         },
+        hosting_approval,
         party_replication::relay::{HoldRefused, PartyHold, RelaySessions},
+        signing_keys::namespaces_held,
         topology,
         topology_version::ProposalFormat,
     },
@@ -422,7 +424,7 @@ async fn run(
     let current = read_hosted(env.config, party_id)
         .await
         .map_err(UnhostError::from)?;
-    refuse_a_decentralized_party(env.config, party_id).await?;
+    refuse_a_decentralized_party(env, party_id, request.requested_via).await?;
     progress.serial_before = current.serial;
     unhost_audit::set_serial_before(env.db, progress.audit_id, current.serial)
         .await
@@ -513,24 +515,32 @@ fn namespace_of(party_id: &str) -> Option<&str> {
     party_id.rsplit_once("::").map(|(_, namespace)| namespace)
 }
 
-/// Refuse a decentralized party.
+/// Refuse a decentralized party, unless an operator ends hosting that this
+/// node took on through hosting approval.
 ///
-/// Its hosts change only through its governance: a host leaves it by a kick
-/// its members vote for. Without this check, anyone holding a tenant key could
-/// make this node leave a governance party on this node's key alone, because
-/// Canton accepts a single host's departure from any party.
+/// A governance party's hosts change only through its governance: a host
+/// leaves it by a kick its members vote for. Without this check, anyone
+/// holding a tenant key could make this node leave a governance party on this
+/// node's key alone, because Canton accepts a single host's departure from any
+/// party.
+///
+/// A party this node approved as a covalidator is the operator's to end. The
+/// node holds no key of the party's owners then, so its departure is its own
+/// and never an owner's vote.
 ///
 /// # Errors
 /// [`UnhostError::Refused`] for a decentralized party, and
-/// [`UnhostError::Internal`] when the topology read fails.
+/// [`UnhostError::Internal`] when a read fails.
 async fn refuse_a_decentralized_party(
-    config: &NodeConfig,
+    env: &UnhostEnv<'_>,
     party_id: &str,
+    via: RequestedVia,
 ) -> Result<(), UnhostError> {
     let Some(namespace) = namespace_of(party_id) else {
         return Ok(());
     };
-    let decentralized = async {
+    let config = env.config;
+    let definition = async {
         let synchronizer_id = utils::get_synchronizer_id(config).await?;
         let mut client = TopologyManagerReadServiceClient::new(config.admin_channel().await?)
             .max_decoding_message_size(utils::MAX_GRPC_MESSAGE_SIZE);
@@ -544,22 +554,40 @@ async fn refuse_a_decentralized_party(
             .await
             .context("ListDecentralizedNamespaceDefinition RPC failed")?
             .into_inner();
-        anyhow::Ok(response.results.iter().any(|result| {
-            result
-                .item
-                .as_ref()
-                .is_some_and(|definition| definition.decentralized_namespace == namespace)
-        }))
+        anyhow::Ok(
+            response
+                .results
+                .into_iter()
+                .filter_map(|result| result.item)
+                .find(|definition| definition.decentralized_namespace == namespace),
+        )
     }
     .await
     .map_err(UnhostError::Internal)?;
-    if decentralized {
-        return Err(UnhostError::Refused(format!(
-            "{party_id} is a decentralized party; its hosts change only through its governance, \
-             so remove a member with a kick instead"
-        )));
+    let Some(definition) = definition else {
+        return Ok(());
+    };
+    if via == RequestedVia::Operator
+        && hosting_approval::db::hosts_through_approval(env.db, party_id)
+            .await
+            .map_err(UnhostError::Internal)?
+    {
+        let held = namespaces_held(config, &definition.owners)
+            .await
+            .map_err(UnhostError::Internal)?;
+        return match held.first() {
+            None => Ok(()),
+            Some(owner) => Err(UnhostError::Refused(format!(
+                "this node holds a key of {owner}, which owns the namespace of {party_id}; its \
+                 departure would also count as that owner's vote, so the party's governance \
+                 must remove it"
+            ))),
+        };
     }
-    Ok(())
+    Err(UnhostError::Refused(format!(
+        "{party_id} is a decentralized party; its hosts change only through its governance, \
+         so remove a member with a kick instead"
+    )))
 }
 
 /// Does the mapping list `me`, at any permission?
@@ -1083,7 +1111,7 @@ pub async fn preview(
 ) -> Result<ExternalPartyUnhostPreview, UnhostError> {
     let me = env.config.participant_id().to_string();
     let current = read_hosted(env.config, party_id).await?;
-    refuse_a_decentralized_party(env.config, party_id).await?;
+    refuse_a_decentralized_party(env, party_id, RequestedVia::Operator).await?;
     if !hosts(&current.mapping, &me) {
         return Err(UnhostError::NotHosted {
             party: party_id.to_string(),
@@ -1524,5 +1552,209 @@ mod tests {
             UnhostError::from(anyhow::anyhow!("rpc failed")),
             UnhostError::Internal(_)
         ));
+    }
+}
+
+/// Who may make this node leave a decentralized party, against a fake
+/// participant.
+#[cfg(test)]
+mod decentralized_party_refusal {
+    use canton_proto_rs::com::digitalasset::canton::protocol::v30::DecentralizedNamespaceDefinition;
+    use common::api::{HostingRequestDetails, HostingRequestState};
+
+    use super::*;
+    use crate::{
+        db::MIGRATOR,
+        signing::{
+            custody::SoftwareKeys,
+            fake_admin_api::{FakeAdminApi, TestNode, VaultKey},
+        },
+        workflow::hosting_approval::db::{NewRequest, insert_request},
+    };
+
+    fn namespace() -> String {
+        format!("1220{}", "dd".repeat(32))
+    }
+
+    fn party() -> String {
+        format!("dapp-party::{}", namespace())
+    }
+
+    fn owner(tag: u8) -> String {
+        format!("1220{}", format!("e{tag}").repeat(32))
+    }
+
+    /// A participant hosting a 2-of-3 decentralized party at threshold 1,
+    /// with `extra_owner` among its namespace owners.
+    async fn participant(
+        vault: Vec<VaultKey>,
+        extra_owner: String,
+    ) -> anyhow::Result<(FakeAdminApi, TestNode)> {
+        let fake = FakeAdminApi::start(vault).await?;
+        fake.publish_namespace(
+            1,
+            DecentralizedNamespaceDefinition {
+                decentralized_namespace: namespace(),
+                threshold: 2,
+                owners: vec![owner(1), owner(2), extra_owner],
+            },
+        );
+        let host = |uid: &str| HostingParticipant {
+            participant_uid: uid.to_string(),
+            permission: ParticipantPermission::Confirmation as i32,
+            onboarding: None,
+        };
+        fake.publish_p2p(
+            1,
+            PartyToParticipant {
+                party: party(),
+                threshold: 1,
+                participants: vec![
+                    host(FakeAdminApi::participant_id()),
+                    host("other-1::1220bb"),
+                    host("other-2::1220cc"),
+                ],
+                party_signing_keys: None,
+            },
+        );
+        let node = fake.node(SoftwareKeys::Allowed, false).await?;
+        Ok((fake, node))
+    }
+
+    async fn approved_here(db: &SqlitePool, state: HostingRequestState) -> anyhow::Result<()> {
+        let details = HostingRequestDetails {
+            party_id: party(),
+            serial: 1,
+            ..Default::default()
+        };
+        insert_request(
+            db,
+            &NewRequest {
+                transaction_hash: "1220aa",
+                details: &details,
+                check_result: "seeded",
+                state,
+            },
+        )
+        .await?;
+        Ok(())
+    }
+
+    async fn refusal(
+        node: &TestNode,
+        db: &SqlitePool,
+        via: RequestedVia,
+    ) -> Result<(), UnhostError> {
+        let relay_sessions = Arc::new(RelaySessions::new());
+        let env = UnhostEnv {
+            config: &node.config,
+            db,
+            relay_sessions: &relay_sessions,
+            auth: None,
+            on_departed: None,
+        };
+        refuse_a_decentralized_party(&env, &party(), via).await
+    }
+
+    /// The operator may end hosting this node took on as a covalidator.
+    #[sqlx::test(migrator = "MIGRATOR")]
+    async fn an_operator_may_end_an_approved_hosting(db: SqlitePool) -> anyhow::Result<()> {
+        let (_fake, node) = participant(Vec::new(), owner(3)).await?;
+        approved_here(&db, HostingRequestState::Active).await?;
+
+        let result = refusal(&node, &db, RequestedVia::Operator).await;
+
+        assert!(result.is_ok(), "{result:?}");
+        Ok(())
+    }
+
+    #[sqlx::test(migrator = "MIGRATOR")]
+    async fn the_tenant_route_still_refuses_an_approved_party(
+        db: SqlitePool,
+    ) -> anyhow::Result<()> {
+        let (_fake, node) = participant(Vec::new(), owner(3)).await?;
+        approved_here(&db, HostingRequestState::Active).await?;
+
+        let result = refusal(&node, &db, RequestedVia::Tenant).await;
+
+        assert!(matches!(result, Err(UnhostError::Refused(_))), "{result:?}");
+        Ok(())
+    }
+
+    /// A governance party has no hosting-approval row: its members leave
+    /// through a kick.
+    #[sqlx::test(migrator = "MIGRATOR")]
+    async fn a_governance_party_is_still_refused(db: SqlitePool) -> anyhow::Result<()> {
+        let (_fake, node) = participant(Vec::new(), owner(3)).await?;
+
+        let result = refusal(&node, &db, RequestedVia::Operator).await;
+
+        let Err(UnhostError::Refused(message)) = result else {
+            panic!("a governance party must be refused, got {result:?}");
+        };
+        assert!(message.contains("kick"), "{message}");
+        Ok(())
+    }
+
+    #[sqlx::test(migrator = "MIGRATOR")]
+    async fn a_request_that_was_never_signed_does_not_lift_the_refusal(
+        db: SqlitePool,
+    ) -> anyhow::Result<()> {
+        let (_fake, node) = participant(Vec::new(), owner(3)).await?;
+        approved_here(&db, HostingRequestState::Queued).await?;
+
+        let result = refusal(&node, &db, RequestedVia::Operator).await;
+
+        assert!(matches!(result, Err(UnhostError::Refused(_))), "{result:?}");
+        Ok(())
+    }
+
+    /// A node that holds an owner's key would leave as that owner too.
+    #[sqlx::test(migrator = "MIGRATOR")]
+    async fn a_co_owned_party_is_still_refused(db: SqlitePool) -> anyhow::Result<()> {
+        let owner_key = VaultKey::software("owner", 21);
+        let (_fake, node) =
+            participant(vec![owner_key.clone()], owner_key.fingerprint().to_string()).await?;
+        approved_here(&db, HostingRequestState::Active).await?;
+
+        let result = refusal(&node, &db, RequestedVia::Operator).await;
+
+        let Err(UnhostError::Refused(message)) = result else {
+            panic!("a co-owned party must be refused, got {result:?}");
+        };
+        assert!(message.contains("holds a key"), "{message}");
+        Ok(())
+    }
+
+    #[sqlx::test(migrator = "MIGRATOR")]
+    async fn a_single_key_party_is_never_refused_here(db: SqlitePool) -> anyhow::Result<()> {
+        let fake = FakeAdminApi::start(Vec::new()).await?;
+        let node = fake.node(SoftwareKeys::Allowed, false).await?;
+
+        let result = refusal(&node, &db, RequestedVia::Tenant).await;
+
+        assert!(result.is_ok(), "{result:?}");
+        Ok(())
+    }
+
+    /// The operator's preview shows the departure instead of a refusal.
+    #[sqlx::test(migrator = "MIGRATOR")]
+    async fn the_preview_shows_an_approved_party(db: SqlitePool) -> anyhow::Result<()> {
+        let (_fake, node) = participant(Vec::new(), owner(3)).await?;
+        approved_here(&db, HostingRequestState::Active).await?;
+        let relay_sessions = Arc::new(RelaySessions::new());
+        let env = UnhostEnv {
+            config: &node.config,
+            db: &db,
+            relay_sessions: &relay_sessions,
+            auth: None,
+            on_departed: None,
+        };
+
+        let preview = preview(&env, &party()).await.map_err(anyhow::Error::from)?;
+
+        assert_eq!(preview.remaining_hosts.len(), 2);
+        assert_eq!(preview.blocker, None);
+        Ok(())
     }
 }

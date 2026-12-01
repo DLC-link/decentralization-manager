@@ -293,6 +293,16 @@ export const ExternalPartyList = ({
               dataAttrs={{ "data-testid": "external-party-row" }}
             >
               <PartyIdText partyId={party.party_id} />
+              {party.hosting_approval && (
+                <Tooltip title="This node hosts the party because it approved the owners' hosting proposal.">
+                  <Chip
+                    label="Hosting approval"
+                    size="small"
+                    variant="outlined"
+                    sx={{ flexShrink: 0 }}
+                  />
+                </Tooltip>
+              )}
               {/* Live means this node holds the party's contracts and confirms
                 * for it. Onboarding means the party is assigned here but still
                 * carries Canton's onboarding marker, so it holds none of them
