@@ -4,6 +4,7 @@
 use crate::db::rows::DecPartyTopologyVersion;
 
 mod audit;
+mod connect;
 mod credentials;
 mod fixtures;
 mod former_parties;
