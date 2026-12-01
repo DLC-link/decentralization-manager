@@ -1,5 +1,5 @@
 //! The HTTP API that `start_server` mounts: the method and path of each
-//! route.
+//! route, and the auth check that each guarded handler runs first.
 //!
 //! The tests reach each handler as `handlers::<name>`, the path that
 //! `start_server` mounts it by, so a lost re-export fails to compile here.
@@ -10,10 +10,11 @@ use actix_web::{
     test::{self as actix_test, TestRequest},
     web,
 };
-use serde_json::Value;
+use serde_json::{Value, json};
 use utoipa_actix_web::AppExt;
 
-use super::handlers;
+use super::{AppState, handlers, middleware::AuthMiddleware};
+use crate::{canton_id::CantonId, config::PartyCredentials};
 
 /// Every route that `start_server` mounts, as `METHOD path`.
 const ROUTES: [&str; 113] = [
@@ -264,6 +265,270 @@ fn request_path(route: &str) -> String {
         .join("/")
 }
 
+fn party() -> String {
+    format!("dec-party::1220{}", "ab".repeat(32))
+}
+
+fn host() -> String {
+    format!("participant-2::1220{}", "cd".repeat(32))
+}
+
+/// Party credentials on the node, so `PUT /party-config` is past its
+/// first-run bootstrap and checks the admin role.
+async fn configure_a_party(data: &web::Data<AppState>) -> anyhow::Result<()> {
+    let party = CantonId::parse(&party())?;
+    data.party_credentials.write().await.push(PartyCredentials {
+        dec_party_id: party.clone(),
+        member_party_id: party,
+        user_id: "user".to_string(),
+        keycloak: Default::default(),
+        auth0: None,
+        packages: Default::default(),
+    });
+    Ok(())
+}
+
+/// A request to each route whose handler refuses a caller without the
+/// admin role, with a body its extractors accept. `GET /governance/confirmations`
+/// is not here: it serves every caller and only withholds payloads.
+fn admin_calls() -> Vec<(&'static str, TestRequest)> {
+    let p = party();
+    let post = |uri: &str, body: Value| TestRequest::post().uri(uri).set_json(body);
+    let action = json!({"type": "governance_set_threshold", "new_threshold": 1});
+    vec![
+        (
+            "DELETE /acs-import-quarantine",
+            TestRequest::delete().uri(&format!(
+                "/acs-import-quarantine?party_id={p}&participant_id={}",
+                host()
+            )),
+        ),
+        (
+            "POST /add-party",
+            post(
+                "/add-party",
+                json!({
+                    "decentralized_party_id": p,
+                    "new_participant_id": host(),
+                    "new_threshold": 2,
+                }),
+            ),
+        ),
+        (
+            "POST /add-party/cancel",
+            TestRequest::post().uri("/add-party/cancel"),
+        ),
+        (
+            "POST /auth/grant-rights",
+            post(
+                "/auth/grant-rights",
+                json!({
+                    "dec_party_id": p,
+                    "admin_client_id": "id",
+                    "admin_client_secret": "secret",
+                }),
+            ),
+        ),
+        (
+            "POST /change-threshold",
+            post(
+                "/change-threshold",
+                json!({"decentralized_party_id": p, "new_threshold": 2}),
+            ),
+        ),
+        (
+            "POST /change-threshold/cancel",
+            TestRequest::post().uri("/change-threshold/cancel"),
+        ),
+        (
+            "POST /contracts",
+            post(
+                "/contracts",
+                json!({
+                    "decentralized_party_id": p,
+                    "participant_ids": [],
+                    "participant_parties": [],
+                    "operator_party": p,
+                }),
+            ),
+        ),
+        (
+            "POST /contracts/cancel",
+            TestRequest::post().uri("/contracts/cancel"),
+        ),
+        ("POST /dars/cancel", TestRequest::post().uri("/dars/cancel")),
+        (
+            "POST /dars/distribute",
+            post("/dars/distribute", json!({"dar_files": []})),
+        ),
+        (
+            "POST /dars/distribute-package",
+            post(
+                "/dars/distribute-package",
+                json!({"package_id": "pkg", "peer_ids": []}),
+            ),
+        ),
+        (
+            "POST /dars/upload",
+            post("/dars/upload", json!({"dar_files": []})),
+        ),
+        (
+            "POST /external-parties/{party_id}/unhost",
+            post(
+                &format!("/external-parties/{p}/unhost"),
+                json!({"base_serial": 1}),
+            ),
+        ),
+        (
+            "GET /external-parties/{party_id}/unhost/preview",
+            TestRequest::get().uri(&format!("/external-parties/{p}/unhost/preview")),
+        ),
+        (
+            "DELETE /former-parties",
+            TestRequest::delete().uri(&format!("/former-parties?party_id={p}")),
+        ),
+        (
+            "POST /former-parties/purge",
+            post("/former-parties/purge", json!({"party_id": p})),
+        ),
+        (
+            "GET /former-parties/purge-preview",
+            TestRequest::get().uri(&format!("/former-parties/purge-preview?party_id={p}")),
+        ),
+        (
+            "POST /former-parties/reconnect",
+            post("/former-parties/reconnect", json!({"party_id": p})),
+        ),
+        (
+            "POST /governance/cancel",
+            post(
+                "/governance/cancel",
+                json!({"party_id": p, "confirmation_cid": "00confirmation"}),
+            ),
+        ),
+        (
+            "POST /governance/cancel-proposal",
+            post(
+                "/governance/cancel-proposal",
+                json!({"party_id": p, "proposal_cid": "00proposal"}),
+            ),
+        ),
+        (
+            "POST /governance/confirm",
+            post(
+                "/governance/confirm",
+                json!({"party_id": p, "rules_contract_id": "00rules", "action": action}),
+            ),
+        ),
+        (
+            "POST /governance/execute",
+            post(
+                "/governance/execute",
+                json!({
+                    "party_id": p,
+                    "rules_contract_id": "00rules",
+                    "action": action,
+                    "confirmation_cids": [],
+                }),
+            ),
+        ),
+        (
+            "POST /governance/expire",
+            post(
+                "/governance/expire",
+                json!({
+                    "party_id": p,
+                    "rules_contract_id": "00rules",
+                    "confirmation_cid": "00confirmation",
+                }),
+            ),
+        ),
+        (
+            "POST /governance/propose",
+            post(
+                "/governance/propose",
+                json!({
+                    "party_id": p,
+                    "rules_contract_id": "00rules",
+                    "proposal": {"type": "generic_vote", "description": "a vote"},
+                }),
+            ),
+        ),
+        (
+            "POST /invitations/accept",
+            post("/invitations/accept", json!({"id": "invitation"})),
+        ),
+        (
+            "POST /invitations/decline",
+            post("/invitations/decline", json!({"id": "invitation"})),
+        ),
+        (
+            "GET /invitations/{id}/dars/{index}",
+            TestRequest::get().uri("/invitations/invitation/dars/0"),
+        ),
+        (
+            "POST /kick",
+            post(
+                "/kick",
+                json!({"decentralized_party_id": p, "participant_id": host(), "new_threshold": 1}),
+            ),
+        ),
+        ("POST /kick/cancel", TestRequest::post().uri("/kick/cancel")),
+        ("POST /network-config", post("/network-config", json!([]))),
+        (
+            "POST /onboarding",
+            post(
+                "/onboarding",
+                json!({"party_id_prefix": "alice", "peer_ids": []}),
+            ),
+        ),
+        (
+            "POST /onboarding/cancel",
+            TestRequest::post().uri("/onboarding/cancel"),
+        ),
+        (
+            "PUT /party-config",
+            TestRequest::put().uri("/party-config").set_json(json!({
+                "dec_party_id": p,
+                "member_party_id": p,
+                "user_id": "user",
+            })),
+        ),
+        (
+            "POST /party-config/discover-member-party",
+            post("/party-config/discover-member-party", json!({})),
+        ),
+        (
+            "POST /rotate-key",
+            post("/rotate-key", json!({"decentralized_party_id": p})),
+        ),
+        (
+            "POST /rotate-key/cancel",
+            TestRequest::post().uri("/rotate-key/cancel"),
+        ),
+        (
+            "GET /tenant-call-audit",
+            TestRequest::get().uri("/tenant-call-audit"),
+        ),
+        (
+            "POST /token-standard-contracts",
+            post("/token-standard-contracts", json!({})),
+        ),
+        (
+            "POST /workflows/{instance_name}/cancel",
+            TestRequest::post().uri("/workflows/run/cancel"),
+        ),
+        (
+            "POST /workflows/{instance_name}/dismiss",
+            TestRequest::post().uri("/workflows/run/dismiss"),
+        ),
+        (
+            "POST /workflows/{instance_name}/retry",
+            TestRequest::post().uri("/workflows/run/retry"),
+        ),
+    ]
+}
+
 /// The OpenAPI document lists the same method and path for each route as
 /// the actix attribute that mounts it, so it gives the whole route table.
 #[test]
@@ -331,6 +596,65 @@ async fn the_router_hands_each_route_to_a_handler() -> anyhow::Result<()> {
             status,
             StatusCode::IM_A_TEAPOT,
             "PATCH {path} reached a handler"
+        );
+    }
+    Ok(())
+}
+
+/// Without the middleware no principal is attached, so the admin check in
+/// each handler must refuse the call before the handler acts on it.
+#[actix_web::test]
+async fn every_admin_route_refuses_a_caller_without_a_principal() -> anyhow::Result<()> {
+    let data = AppState::for_test(None).await?;
+    configure_a_party(&data).await?;
+    let (app, _) =
+        mount_every_route!(App::new().app_data(data).into_utoipa_app()).split_for_parts();
+    let app = actix_test::init_service(app).await;
+
+    let calls = admin_calls();
+    assert_eq!(calls.len(), 41);
+    for (route, request) in calls {
+        assert!(ROUTES.contains(&route), "{route} is not a route");
+        let response = actix_test::call_service(&app, request.to_request()).await;
+        let status = response.status();
+        let body = actix_test::read_body(response).await;
+        assert_eq!(
+            status,
+            StatusCode::UNAUTHORIZED,
+            "{route}: {}",
+            String::from_utf8_lossy(&body)
+        );
+    }
+    Ok(())
+}
+
+/// A valid token whose principal lacks the admin role passes the
+/// middleware, and each admin handler must then refuse it.
+#[actix_web::test]
+async fn every_admin_route_refuses_a_caller_without_the_admin_role() -> anyhow::Result<()> {
+    let data = AppState::for_test_as_non_admin().await?;
+    configure_a_party(&data).await?;
+    let (app, _) = mount_every_route!(
+        App::new()
+            .app_data(data)
+            .wrap(AuthMiddleware)
+            .into_utoipa_app()
+    )
+    .split_for_parts();
+    let app = actix_test::init_service(app).await;
+
+    for (route, request) in admin_calls() {
+        let request = request
+            .insert_header(("Authorization", "Bearer viewer.token"))
+            .to_request();
+        let response = actix_test::call_service(&app, request).await;
+        let status = response.status();
+        let body = actix_test::read_body(response).await;
+        assert_eq!(
+            status,
+            StatusCode::FORBIDDEN,
+            "{route}: {}",
+            String::from_utf8_lossy(&body)
         );
     }
     Ok(())
