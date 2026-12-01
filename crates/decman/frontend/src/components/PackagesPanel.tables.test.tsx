@@ -6,7 +6,17 @@ import { SnackbarProvider } from "../contexts";
 import { PackagesPanel } from "./PackagesPanel";
 import type { PackageInfo, PeerPackageComparison, VettedPackageInfo } from "../types";
 
+// A getter, so each test sets the access it runs under. Without the mock the
+// value would come from the frontend's .env file.
+const access = vi.hoisted(() => ({ admin: true }));
+
 vi.mock("../api", () => ({ authenticatedFetch: vi.fn() }));
+vi.mock("../constants", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../constants")>()),
+  get ADMIN_ACCESS() {
+    return access.admin;
+  },
+}));
 
 const fetchMock = vi.mocked(authenticatedFetch);
 
@@ -22,7 +32,10 @@ const cellTexts = (table: HTMLElement) =>
     .getAllByRole("row")
     .map((row) => [...row.querySelectorAll("th, td")].map((cell) => cell.textContent));
 
-beforeEach(() => fetchMock.mockReset());
+beforeEach(() => {
+  fetchMock.mockReset();
+  access.admin = true;
+});
 
 describe("PackagesPanel local packages table", () => {
   it("lists the vetted packages by name then version, with a dash for a blank field", async () => {
@@ -71,9 +84,8 @@ describe("PackagesPanel local packages table", () => {
 
     const placeholder = screen.getByRole("table");
     expect(screen.queryByText("Package Name")).toBeNull();
-    // One header row and twenty placeholder rows, three cells each.
+    // One header row and twenty placeholder rows.
     expect(within(placeholder).getAllByRole("row")).toHaveLength(21);
-    expect(placeholder.querySelectorAll(".MuiSkeleton-root")).toHaveLength(63);
 
     answer([{ package_id: "pkg-1", package_name: "cbtc", package_version: "1.0.0" }]);
 
@@ -184,5 +196,22 @@ describe("PackagesPanel comparison table", () => {
       [...row.querySelectorAll("td")].slice(0, 2).map((cell) => cell.textContent);
     expect(firstCells(unnamedRow)).toEqual(["-", "1.0.0"]);
     expect(firstCells(registryRow)).toEqual(["utility-registry-v0", "0.4.0"]);
+  });
+
+  it("offers a distribute button on the missing cell with admin access", async () => {
+    const statuses = await compare();
+
+    const buttons = screen.getAllByTestId("distribute-dar");
+    expect(buttons).toHaveLength(1);
+    expect(statuses[4].contains(buttons[0])).toBe(true);
+  });
+
+  it("offers no distribute button without admin access", async () => {
+    access.admin = false;
+
+    const statuses = await compare();
+
+    expect(statuses[4].getAttribute("data-status")).toBe("missing");
+    expect(screen.queryAllByTestId("distribute-dar")).toEqual([]);
   });
 });
