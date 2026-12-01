@@ -1,21 +1,27 @@
-//! Pins what splitting `utils.rs` and `config.rs` must not change.
+//! Pins what splitting `utils.rs`, `config.rs` and `noise/mod.rs` must not
+//! change.
 //!
 //! - Every public item still resolves at its old path. The compile is that
 //!   check: an item that loses its re-export fails this file with an
 //!   unresolved import.
-//! - The moved fingerprint code logs under the module path the split
-//!   documents. A `tracing` call without an explicit target logs under its
-//!   module path, and log filters match on that target.
+//! - The moved functions log under the module paths the split documents. A
+//!   `tracing` call without an explicit target logs under its module path,
+//!   and log filters match on that target.
 
 use std::fmt;
+use std::os::unix::fs::PermissionsExt;
 use std::sync::{Arc, Mutex, PoisonError};
 
 use canton_proto_rs::com::digitalasset::canton::crypto::v30::{
     CryptoKeyFormat, SigningKeySpec, SigningPublicKey,
 };
 use common::fingerprint::fingerprint_from_public_key;
+use dec_party_manager::config::NoiseRetryConfig;
+use dec_party_manager::noise::{Message, MessageType};
+use dec_party_manager::noise::{load_or_generate_keypair, send_noise_message_with_retry};
 use dec_party_manager::utils::compute_fingerprint;
 use tracing::field::{Field, Visit};
+use tracing::instrument::WithSubscriber;
 use tracing::span::{Attributes, Id};
 use tracing::{Event, Metadata, Subscriber};
 
@@ -115,4 +121,97 @@ fn every_config_item_keeps_its_old_path() {
         KeycloakConfig, KeycloakDefaults, Network, NetworkConfig, NodeConfig, NodeInfo,
         NoiseRetryConfig, PackageConfig, PartyCredentials, Peer, Timeouts, default_package_config,
     };
+}
+
+/// Every public item that `noise/mod.rs` declared before the split.
+#[test]
+fn every_noise_item_keeps_its_old_path() {
+    #[allow(unused_imports)]
+    use dec_party_manager::noise::{
+        ACS_BLOCK_SIZE, CHUNK_SIZE, MAX_ACS_BLOCK_SIZE, MAX_CHUNK_COUNT, MAX_CHUNKED_TOTAL_SIZE,
+        MAX_PAYLOAD_SIZE, MAX_REPLY_SIZE, Message, MessageType, NOISE_ACS_BLOCK_TIMEOUT,
+        NOISE_CHUNK_TIMEOUT, NOISE_HANDLER_TIMEOUT, NOISE_REQUEST_TIMEOUT, NoiseError,
+        NoiseKeypair, NoiseSecretKey, WIRE_VERSION, acs_block_size, client,
+        load_or_generate_keypair, parse_flexible_uri, parse_public_key, send_noise_message,
+        send_noise_message_with_retry, server,
+    };
+}
+
+#[tokio::test]
+async fn keypair_generation_and_reload_log_under_the_keypair_module() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let path = dir.path().join("noise.key");
+    let captured = Captured::default();
+
+    let generated = load_or_generate_keypair(&path)
+        .with_subscriber(captured.clone())
+        .await
+        .expect("a missing key file generates a keypair");
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644))
+        .expect("loosen the key file");
+    let loaded = load_or_generate_keypair(&path)
+        .with_subscriber(captured.clone())
+        .await
+        .expect("the saved key file loads");
+
+    assert_eq!(loaded.public_key_hex(), generated.public_key_hex());
+    let mode = std::fs::metadata(&path)
+        .expect("key file")
+        .permissions()
+        .mode();
+    assert_eq!(mode & 0o777, 0o600);
+    let keypair = ["dec_party_manager::noise::keypair"];
+    assert_eq!(captured.targets_of("No Noise keypair found"), keypair);
+    assert_eq!(
+        captured.targets_of("Loading existing Noise keypair"),
+        keypair
+    );
+    assert_eq!(
+        captured.targets_of("Tightening permissions on key file"),
+        keypair
+    );
+}
+
+#[test]
+fn an_oversized_instance_logs_under_the_message_module() {
+    let captured = Captured::default();
+    let message = Message::new(MessageType::Ping, b"payload".to_vec());
+    let instance = "i".repeat(usize::from(u16::MAX) + 1);
+
+    let frame = tracing::subscriber::with_default(captured.clone(), || {
+        message.encode_with_instance(&instance)
+    });
+
+    let decoded = Message::from_bytes(&frame).expect("the frame stays decodable");
+    assert_eq!(decoded.instance, "");
+    assert_eq!(decoded.payload, b"payload");
+    assert_eq!(
+        captured.targets_of("Message.instance is"),
+        ["dec_party_manager::noise::message"]
+    );
+}
+
+#[tokio::test]
+async fn an_unreachable_peer_logs_under_the_transport_module() {
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind a free port");
+    let port = listener.local_addr().expect("local addr").port();
+    drop(listener);
+    let config = NoiseRetryConfig {
+        per_attempt_timeout_secs: 1,
+        max_attempts: 1,
+        backoff_ms: 0,
+    };
+    let message = Message::new_empty(MessageType::Ping);
+    let captured = Captured::default();
+
+    let result =
+        send_noise_message_with_retry("127.0.0.1", port, &[7; 32], b"me", &message, &config)
+            .with_subscriber(captured.clone())
+            .await;
+
+    assert!(result.is_err(), "nothing listens on port {port}");
+    assert_eq!(
+        captured.targets_of("noise: peer unreachable after retry exhaustion"),
+        ["dec_party_manager::noise::transport"]
+    );
 }
