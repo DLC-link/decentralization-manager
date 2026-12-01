@@ -8,6 +8,7 @@
 //!   fingerprint fallback, the key file round trip, the frame encoder's
 //!   length guard and the failed send.
 
+#[cfg(unix)]
 use std::os::unix::fs::PermissionsExt;
 
 use canton_proto_rs::com::digitalasset::canton::crypto::v30::{
@@ -74,21 +75,38 @@ fn every_noise_item_keeps_its_old_path() {
     };
 }
 
-/// A generated key reloads as the same key, and loading tightens a key file
-/// left with a looser mode to 0600.
+/// A generated key saves to disk and reloads as the same key.
 #[tokio::test]
-async fn a_saved_keypair_reloads_as_the_same_key_at_mode_0600() {
+async fn a_saved_keypair_reloads_as_the_same_key() {
     let dir = tempfile::tempdir().expect("temp dir");
     let path = dir.path().join("noise.key");
 
     let generated = load_or_generate_keypair(&path)
         .await
         .expect("a missing key file generates a keypair");
-    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644))
-        .expect("loosen the key file");
     let loaded = load_or_generate_keypair(&path)
         .await
         .expect("the saved key file loads");
+
+    assert_eq!(loaded.public_key_hex(), generated.public_key_hex());
+}
+
+/// Loading a key file left with a looser mode tightens it to 0600. File modes
+/// are Unix-only, like the code that sets them.
+#[cfg(unix)]
+#[tokio::test]
+async fn loading_a_loose_key_file_tightens_it_to_0600() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let path = dir.path().join("noise.key");
+    let generated = load_or_generate_keypair(&path)
+        .await
+        .expect("a missing key file generates a keypair");
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644))
+        .expect("loosen the key file");
+
+    let loaded = load_or_generate_keypair(&path)
+        .await
+        .expect("the loose key file still loads");
 
     assert_eq!(loaded.public_key_hex(), generated.public_key_hex());
     let mode = std::fs::metadata(&path)
