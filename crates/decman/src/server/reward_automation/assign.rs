@@ -134,7 +134,7 @@ fn verified_delegation_template(
 
 /// Exercise `Delegation_Assign` as a plain ledger command (no governance
 /// round). Adapted from `execute_confirm_action`
-/// (`handlers/governance.rs:2107`); the differences are the target contract
+/// (`handlers/governance/submit.rs`); the differences are the target contract
 /// (the delegation cid), the choice (`Delegation_Assign`), the template
 /// (`Governance.Rewards.CouponReassignmentDelegation`), and `act_as =
 /// [assigner]` / `read_as = [decparty]`, because the two are co-hosted.

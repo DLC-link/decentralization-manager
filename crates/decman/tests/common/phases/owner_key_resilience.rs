@@ -7,7 +7,7 @@
 //!   flag that is `true` while the background `refresh_and_cache_parties`
 //!   task is in progress;
 //! - the server's 60s staleness threshold in
-//!   `get_decentralized_parties` (`src/server/handlers/parties.rs`), which
+//!   `get_decentralized_parties` (`src/server/handlers/parties/list.rs`), which
 //!   this phase crosses by backdating `dec_party.updated_at` rather than by
 //!   waiting it out.
 //!
