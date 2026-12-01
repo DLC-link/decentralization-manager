@@ -555,6 +555,145 @@ fn admin_calls() -> Vec<(&'static str, TestRequest)> {
     ]
 }
 
+/// A request to each tenant route, with a body its extractors accept.
+fn tenant_calls() -> Vec<(&'static str, TestRequest)> {
+    let p = party();
+    let post = |uri: &str, body: Value| TestRequest::post().uri(uri).set_json(body);
+    let hosts = json!({
+        "party_id": p,
+        "permission": "submission",
+        "new_hosts": [host()],
+        "base_serial": 1,
+    });
+    let signed = json!({
+        "party_id": p,
+        "base_serial": 1,
+        "topology_transactions": ["AQID"],
+        "signatures": ["BAU="],
+        "signed_by": "1220aa",
+    });
+    let public_key = "BwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwc=";
+    vec![
+        (
+            "POST /v0/tenant/add-hosts/authorize",
+            post("/v0/tenant/add-hosts/authorize", hosts.clone()),
+        ),
+        (
+            "POST /v0/tenant/add-hosts/execute",
+            post("/v0/tenant/add-hosts/execute", signed.clone()),
+        ),
+        (
+            "POST /v0/tenant/add-hosts/import",
+            post(
+                "/v0/tenant/add-hosts/import",
+                json!({"party_id": p, "base_serial": 1, "seq": 1, "chunk": "AQID", "end": false}),
+            ),
+        ),
+        (
+            "POST /v0/tenant/add-hosts/prepare",
+            post("/v0/tenant/add-hosts/prepare", hosts.clone()),
+        ),
+        (
+            "POST /v0/tenant/add-hosts/publish",
+            post(
+                "/v0/tenant/add-hosts/publish",
+                json!({
+                    "party_id": p,
+                    "permission": "submission",
+                    "new_hosts": [host()],
+                    "base_serial": 1,
+                    "signed_topology_transactions": ["AQID"],
+                }),
+            ),
+        ),
+        (
+            "POST /v0/tenant/add-hosts/stage",
+            post("/v0/tenant/add-hosts/stage", hosts),
+        ),
+        (
+            "POST /v0/tenant/execute",
+            post(
+                "/v0/tenant/execute",
+                json!({
+                    "party_hint": "alice",
+                    "public_key": public_key,
+                    "topology_transactions": ["AQID"],
+                    "signatures": ["BAU="],
+                    "signed_by": "1220aa",
+                }),
+            ),
+        ),
+        (
+            "POST /v0/tenant/local-party/adopt-key/execute",
+            post(
+                "/v0/tenant/local-party/adopt-key/execute",
+                json!({
+                    "party_id": p,
+                    "base_serial": 1,
+                    "public_key": public_key,
+                    "topology_transactions": ["AQID"],
+                    "signatures": ["BAU="],
+                    "signed_by": "1220aa",
+                }),
+            ),
+        ),
+        (
+            "POST /v0/tenant/local-party/adopt-key/prepare",
+            post(
+                "/v0/tenant/local-party/adopt-key/prepare",
+                json!({"party_id": p, "public_key": public_key, "base_serial": 1}),
+            ),
+        ),
+        (
+            "POST /v0/tenant/prepare",
+            post(
+                "/v0/tenant/prepare",
+                json!({"party_hint": "alice", "public_key": public_key, "hosting_peers": [host()]}),
+            ),
+        ),
+        (
+            "POST /v0/tenant/threshold/authorize",
+            post(
+                "/v0/tenant/threshold/authorize",
+                json!({"party_id": p, "new_threshold": 1, "base_serial": 1}),
+            ),
+        ),
+        (
+            "POST /v0/tenant/threshold/execute",
+            post("/v0/tenant/threshold/execute", signed),
+        ),
+        (
+            "POST /v0/tenant/threshold/prepare",
+            post(
+                "/v0/tenant/threshold/prepare",
+                json!({"party_id": p, "new_threshold": 1, "base_serial": 1}),
+            ),
+        ),
+        (
+            "POST /v0/tenant/unhost",
+            post(
+                "/v0/tenant/unhost",
+                json!({"party_id": p, "participant_id": host(), "base_serial": 1}),
+            ),
+        ),
+        (
+            "GET /v0/tenant/{party}/acs/{target}",
+            TestRequest::get().uri(&format!(
+                "/v0/tenant/{p}/acs/{}?base_serial=1&seq=1",
+                host()
+            )),
+        ),
+        (
+            "GET /v0/tenant/{party}/state",
+            TestRequest::get().uri(&format!("/v0/tenant/{p}/state")),
+        ),
+        (
+            "GET /v0/tenant/{party}/status",
+            TestRequest::get().uri(&format!("/v0/tenant/{p}/status")),
+        ),
+    ]
+}
+
 /// The OpenAPI document lists the same method and path for each route as
 /// the actix attribute that mounts it, so it gives the whole route table.
 #[test]
@@ -679,6 +818,38 @@ async fn every_admin_route_refuses_a_caller_without_the_admin_role() -> anyhow::
         assert_eq!(
             status,
             StatusCode::FORBIDDEN,
+            "{route}: {}",
+            String::from_utf8_lossy(&body)
+        );
+    }
+    Ok(())
+}
+
+/// The middleware attaches the tenant key it admitted. A call that reaches a
+/// tenant handler without one must be refused before the handler acts on it.
+#[actix_web::test]
+async fn every_tenant_route_refuses_a_call_without_an_admitted_key() -> anyhow::Result<()> {
+    let data = AppState::for_test(None).await?;
+    let (app, _) =
+        mount_every_route!(App::new().app_data(data).into_utoipa_app()).split_for_parts();
+    let app = actix_test::init_service(app).await;
+
+    let calls = tenant_calls();
+    let mut called: Vec<&str> = calls.iter().map(|(route, _)| *route).collect();
+    called.sort_unstable();
+    let mut tenant_routes: Vec<&str> = ROUTES
+        .into_iter()
+        .filter(|route| route.contains(" /v0/tenant/"))
+        .collect();
+    tenant_routes.sort_unstable();
+    assert_eq!(called, tenant_routes);
+    for (route, request) in calls {
+        let response = actix_test::call_service(&app, request.to_request()).await;
+        let status = response.status();
+        let body = actix_test::read_body(response).await;
+        assert_eq!(
+            status,
+            StatusCode::UNAUTHORIZED,
             "{route}: {}",
             String::from_utf8_lossy(&body)
         );
