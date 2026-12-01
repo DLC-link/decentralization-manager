@@ -3,65 +3,78 @@
 use std::{
     collections::VecDeque,
     sync::{
-        Mutex, MutexGuard,
+        Arc, Mutex, MutexGuard,
         atomic::{AtomicUsize, Ordering},
     },
     time::{Duration, Instant},
 };
 
+use anyhow::Context;
 use canton_proto_rs::com::digitalasset::canton::admin::participant::v30::{
     UploadDarRequest, UploadDarResponse,
 };
 use hyper::{Body, Response, header::HeaderValue};
 use prost::Message as _;
+use sqlx::SqlitePool;
 use tokio::{net::TcpListener, task::JoinHandle};
 use tokio_noise::handshakes::nn_psk2::Responder;
 
-use super::add_party::AddPartyStep;
-use super::*;
+use super::start_peer;
 use crate::{
-    noise::{CHUNK_SIZE, MAX_PAYLOAD_SIZE, Message, NoiseKeypair, server::NoiseServer},
-    server::RequestDarPayload,
+    canton_id::CantonId,
+    config::{NetworkConfig, NodeConfig, Peer},
+    consts::MAX_CONSECUTIVE_STEP_FAILURES,
+    error::Result,
+    noise::{
+        CHUNK_SIZE, MAX_PAYLOAD_SIZE, Message, MessageType, NoiseKeypair, server::NoiseServer,
+    },
+    server::{DeclineInvitationPayload, RequestDarPayload, WorkflowKind},
+    utils,
+    workflow::{
+        add_party::{self, AddPartyStep},
+        kick,
+        storage::WorkflowStorage,
+    },
 };
 
 /// The coordinator's run instance, as the accepted invitation names it.
-pub(super) const COORDINATOR_RUN: &str = "coordinator-run";
+pub(in crate::workflow) const COORDINATOR_RUN: &str = "coordinator-run";
 
 /// What the scripted coordinator saw of one peer run.
-pub(super) struct PeerRun {
-    pub(super) result: Result,
-    pub(super) polls: Vec<Instant>,
-    pub(super) completions: usize,
+pub(in crate::workflow) struct PeerRun {
+    pub(in crate::workflow) result: Result,
+    pub(in crate::workflow) polls: Vec<Instant>,
+    pub(in crate::workflow) completions: usize,
     /// Failure reports the peer sent after giving up.
-    pub(super) reports: Vec<DeclineInvitationPayload>,
+    pub(in crate::workflow) reports: Vec<DeclineInvitationPayload>,
     /// The DARs the peer asked for with `RequestDar`, in order.
-    pub(super) dar_requests: Vec<RequestDarPayload>,
+    pub(in crate::workflow) dar_requests: Vec<RequestDarPayload>,
     /// Chunks the peer read of a chunked command's payload.
-    pub(super) command_chunks: usize,
+    pub(in crate::workflow) command_chunks: usize,
     /// The DARs the peer uploaded to its participant, as (description, bytes).
-    pub(super) uploads: Vec<(String, Vec<u8>)>,
+    pub(in crate::workflow) uploads: Vec<(String, Vec<u8>)>,
 }
 
 /// A scripted coordinator's side of one peer run.
 #[derive(Default)]
-pub(super) struct Script {
+pub(in crate::workflow) struct Script {
     /// Answers to the peer's polls, in order. `Disconnect` once they run out.
-    pub(super) commands: Vec<Message>,
+    pub(in crate::workflow) commands: Vec<Message>,
     /// The DAR filenames of the accepted invitation.
-    pub(super) dar_filenames: Vec<String>,
+    pub(in crate::workflow) dar_filenames: Vec<String>,
     /// The DAR hashes of the accepted invitation.
-    pub(super) dar_hashes: Vec<String>,
+    pub(in crate::workflow) dar_hashes: Vec<String>,
     /// The payload of a chunked command, read by a `GetChunk` routed to the run.
-    pub(super) command_payload: Vec<u8>,
+    pub(in crate::workflow) command_payload: Vec<u8>,
     /// The run's DARs, served by index to `RequestDar`.
-    pub(super) dars: Vec<(String, Vec<u8>)>,
+    pub(in crate::workflow) dars: Vec<(String, Vec<u8>)>,
     /// A real AddParty coordinator that answers the peer in place of the
     /// script.
-    pub(super) route: Option<Arc<NoiseServer<AddPartyStep>>>,
+    pub(in crate::workflow) route: Option<Arc<NoiseServer<AddPartyStep>>>,
     /// The coordinator database that answers `AddPartyReceipt`. While it is
     /// set, the script refuses every status update, and a poll that no route
     /// answers gets a 503.
-    pub(super) receipt_path: Option<std::path::PathBuf>,
+    pub(in crate::workflow) receipt_path: Option<std::path::PathBuf>,
 }
 
 /// The scripted coordinator, shared by every connection the peer opens.
@@ -87,7 +100,7 @@ struct Coordinator {
 
 /// How the scripted coordinator answers a `RequestDar`.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub(super) enum DarReply {
+pub(in crate::workflow) enum DarReply {
     /// Inline while the DAR fits one frame, chunked above that.
     #[default]
     Served,
@@ -178,7 +191,7 @@ fn lock<T>(mutex: &Mutex<T>) -> Result<MutexGuard<'_, T>> {
 }
 
 /// `ChunkedCommand` metadata that announces `size` bytes of `command`.
-pub(super) fn chunked_meta(command: MessageType, size: usize) -> Result<Vec<u8>> {
+pub(in crate::workflow) fn chunked_meta(command: MessageType, size: usize) -> Result<Vec<u8>> {
     let mut meta = command.to_u16().to_be_bytes().to_vec();
     meta.extend_from_slice(&u32::try_from(size)?.to_be_bytes());
     meta.extend_from_slice(&u32::try_from(size.div_ceil(CHUNK_SIZE))?.to_be_bytes());
@@ -388,9 +401,9 @@ async fn serve(node: &NodeConfig, state: Arc<Coordinator>) -> Result<(Peer, Join
 
 /// A peer node and a scripted coordinator that serves DARs, for tests that
 /// fetch DARs without the peer loop.
-pub(super) struct DarServer {
-    pub(super) node: NodeConfig,
-    pub(super) coordinator: Peer,
+pub(in crate::workflow) struct DarServer {
+    pub(in crate::workflow) node: NodeConfig,
+    pub(in crate::workflow) coordinator: Peer,
     state: Arc<Coordinator>,
     server: JoinHandle<Result>,
     _root: tempfile::TempDir,
@@ -400,7 +413,10 @@ impl DarServer {
     /// Serve `dars` by index. Each `RequestDar` answer waits `hold` after
     /// the coordinator cached the DAR, so a second request can replace the
     /// cache before the first reads its chunks.
-    pub(super) async fn start(dars: Vec<(String, Vec<u8>)>, hold: Duration) -> Result<Self> {
+    pub(in crate::workflow) async fn start(
+        dars: Vec<(String, Vec<u8>)>,
+        hold: Duration,
+    ) -> Result<Self> {
         Self::with(Coordinator {
             dars,
             dar_hold: hold,
@@ -410,7 +426,10 @@ impl DarServer {
     }
 
     /// Serve `dars` by index, each `RequestDar` answered as `reply` says.
-    pub(super) async fn replying(dars: Vec<(String, Vec<u8>)>, reply: DarReply) -> Result<Self> {
+    pub(in crate::workflow) async fn replying(
+        dars: Vec<(String, Vec<u8>)>,
+        reply: DarReply,
+    ) -> Result<Self> {
         Self::with(Coordinator {
             dars,
             dar_reply: reply,
@@ -435,12 +454,12 @@ impl DarServer {
     }
 
     /// The DARs asked for so far, in order.
-    pub(super) fn requests(&self) -> Result<Vec<RequestDarPayload>> {
+    pub(in crate::workflow) fn requests(&self) -> Result<Vec<RequestDarPayload>> {
         Ok(lock(&self.state.dar_requests)?.clone())
     }
 
     /// How many chunks of a DAR the coordinator served.
-    pub(super) fn dar_chunks_served(&self) -> usize {
+    pub(in crate::workflow) fn dar_chunks_served(&self) -> usize {
         self.state.dar_chunks_served.load(Ordering::Relaxed)
     }
 }
@@ -468,7 +487,7 @@ async fn run_commands(kind: WorkflowKind, commands: Vec<Message>) -> Result<Peer
 ///
 /// Each run opens its own database, so concurrent runs never wait on one
 /// SQLite write lock.
-pub(super) async fn run_script(kind: WorkflowKind, script: Script) -> Result<PeerRun> {
+pub(in crate::workflow) async fn run_script(kind: WorkflowKind, script: Script) -> Result<PeerRun> {
     let root = tempfile::tempdir()?;
     let participant = Participant::start().await?;
     let mut node = NodeConfig::default().with_root_dir(root.path());
@@ -609,7 +628,7 @@ async fn run_script_on(node: NodeConfig, row: PeerRow, script: Script) -> Result
 }
 
 /// Check that a peer which gave up told the coordinator, once, and why.
-pub(super) fn assert_reported(run: &PeerRun, kind: WorkflowKind) {
+pub(in crate::workflow) fn assert_reported(run: &PeerRun, kind: WorkflowKind) {
     let [report] = run.reports.as_slice() else {
         panic!("expected one failure report, got {}", run.reports.len());
     };
