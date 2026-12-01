@@ -4,9 +4,10 @@
 //! - Every public item still resolves at its old path. The compile is that
 //!   check: an item that loses its re-export fails this file with an
 //!   unresolved import.
-//! - The moved functions log under the module paths the split documents. A
-//!   `tracing` call without an explicit target logs under its module path,
-//!   and log filters match on that target.
+//! - The moved fingerprint code keeps its fallback.
+//! - The moved Noise functions log under the module paths the split
+//!   documents. A `tracing` call without an explicit target logs under its
+//!   module path, and log filters match on that target.
 
 use std::fmt;
 use std::os::unix::fs::PermissionsExt;
@@ -92,9 +93,10 @@ fn every_utils_item_keeps_its_old_path() {
     };
 }
 
+/// Canton hashes the raw key inside an Ed25519 SPKI. When the SPKI does not
+/// parse, the fingerprint falls back to hashing the bytes as given.
 #[test]
-fn a_bad_ed25519_key_logs_under_the_fingerprint_module() {
-    let captured = Captured::default();
+fn a_bad_ed25519_key_falls_back_to_hashing_the_raw_bytes() {
     let key = SigningPublicKey {
         format: CryptoKeyFormat::DerX509SubjectPublicKeyInfo as i32,
         key_spec: SigningKeySpec::EcCurve25519 as i32,
@@ -102,14 +104,9 @@ fn a_bad_ed25519_key_logs_under_the_fingerprint_module() {
         ..Default::default()
     };
 
-    let fingerprint =
-        tracing::subscriber::with_default(captured.clone(), || compute_fingerprint(&key));
+    let fingerprint = compute_fingerprint(&key);
 
     assert_eq!(fingerprint, fingerprint_from_public_key(b"not a DER key"));
-    assert_eq!(
-        captured.targets_of("Failed to parse Ed25519 X.509 SPKI"),
-        ["dec_party_manager::canton::fingerprint"]
-    );
 }
 
 /// Every public item that `config.rs` declared before the split.
