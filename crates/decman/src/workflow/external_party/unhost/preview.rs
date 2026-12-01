@@ -1,3 +1,5 @@
+//! Preview: what an unhost would do right now, without writing anything.
+
 use common::api::ExternalPartyUnhostPreview;
 
 use super::{

@@ -1,3 +1,6 @@
+//! Splice cleanup: archive the `ValidatorRight` and cancel the live
+//! `TransferPreapproval`s that the node's operator holds for the party.
+
 use anyhow::Context;
 use canton_proto_rs::com::daml::ledger::api::v2::{
     Command, Commands, CreatedEvent, ExerciseCommand, Identifier, Record, RecordField,

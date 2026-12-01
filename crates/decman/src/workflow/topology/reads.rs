@@ -1,3 +1,5 @@
+//! Shared head-state topology reads.
+
 use std::collections::HashSet;
 
 use canton_proto_rs::com::digitalasset::canton::{
