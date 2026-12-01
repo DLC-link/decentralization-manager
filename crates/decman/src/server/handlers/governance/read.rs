@@ -417,4 +417,58 @@ mod tests {
         assert_eq!(wire["proposal_cid"], "00proposal");
         Ok(())
     }
+
+    /// The next batch resumes at the offset and page token of the cursor that
+    /// the last batch issued. The cursor travels in a query string, so it
+    /// must be URL safe. A string the feed did not issue is no cursor.
+    #[test]
+    fn a_cursor_round_trips_and_a_foreign_string_is_no_cursor() -> anyhow::Result<()> {
+        use anyhow::Context;
+
+        let issued = AcsCursor {
+            offset: 42,
+            page_token: vec![0xfb, 0xff, 0x00, 0x3e, 0x3f],
+        };
+        let encoded = encode_cursor(&issued).context("the cursor does not encode")?;
+        assert!(
+            encoded
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_'),
+            "{encoded} is not URL safe"
+        );
+        let decoded = decode_cursor(&encoded).context("the issued cursor does not decode")?;
+        assert_eq!(decoded.offset, issued.offset);
+        assert_eq!(decoded.page_token, issued.page_token);
+
+        let missing_token =
+            base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(br#"{"offset":42}"#);
+        for foreign in ["not a cursor", "e30", missing_token.as_str()] {
+            assert!(decode_cursor(foreign).is_none(), "{foreign} decoded");
+        }
+        Ok(())
+    }
+
+    /// A cursor the feed did not issue gets a 400 before any ledger read.
+    #[actix_web::test]
+    async fn the_proposals_feed_refuses_a_cursor_it_did_not_issue() -> anyhow::Result<()> {
+        use actix_web::{App, http::StatusCode, test as actix_test};
+
+        let app = actix_test::init_service(
+            App::new()
+                .app_data(AppState::for_test(None).await?)
+                .service(get_proposals_page),
+        )
+        .await;
+        let party = format!("dec-party::1220{}", "ab".repeat(32));
+        let request = actix_test::TestRequest::get()
+            .uri(&format!(
+                "/governance/proposals?party_id={party}&cursor=e30"
+            ))
+            .to_request();
+
+        let response = actix_test::call_service(&app, request).await;
+
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+        Ok(())
+    }
 }
