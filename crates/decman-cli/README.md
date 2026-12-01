@@ -237,7 +237,8 @@ the secret out of the body and use the node settings above.
 # Distribute a DAR to two peers and wait for the run to end.
 # One DAR can be at most 16 MiB, and one run carries about 75 MiB.
 # A set above 16 MiB needs every peer to run a DecMan version that
-# pulls each DAR on its own. Split a larger set into several runs.
+# pulls each DAR on its own. Split a set above about 75 MiB into
+# several runs.
 decman-cli -p devnet dars distribute my-app-1.0.0.dar \
   --peer PAR::1220aa... --peer PAR::1220bb... --wait
 
