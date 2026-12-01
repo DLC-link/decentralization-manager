@@ -287,6 +287,8 @@ pub struct NodeConfig {
     /// Port serving Prometheus metrics at `/metrics`, on its own listener rather
     /// than the API port. 0 serves no metrics. Default 9464.
     pub metrics_port: u16,
+    /// HTTP idle connection timeout in seconds (0 disables keep-alive). Defaults to 75.
+    pub http_keep_alive_secs: u64,
     /// Top-level Keycloak config for frontend website gating
     pub keycloak: Option<KeycloakConfig>,
     /// Top-level Auth0 config for frontend website gating (mutually exclusive
@@ -308,6 +310,13 @@ pub struct NodeConfig {
     /// by its index without recording the key.
     #[serde(skip)]
     pub tenant_api_keys: Vec<String>,
+    /// Bearer API keys for this node's own operator on the `/v0/tenant/*`
+    /// endpoints. An operator key works on every tenant call. Only an operator
+    /// key may act on a party whose namespace is this node's participant
+    /// namespace, because the node signs for that party with its own key.
+    /// Ordered as configured, like `tenant_api_keys`. Not serialized.
+    #[serde(skip)]
+    pub operator_api_keys: Vec<String>,
     /// Requests per minute that one tenant API key may make to the metered
     /// `/v0/tenant/*` endpoints. 0 disables the limit. Default 120. Not
     /// serialized.
@@ -346,11 +355,13 @@ impl Default for NodeConfig {
             reward_max_creates: 100,
             reward_min_expiry_margin_secs: 120,
             metrics_port: 9464,
+            http_keep_alive_secs: 75,
             keycloak: None,
             auth0: None,
             insecure: false,
             insecure_auth: InsecureAuthConfig::default(),
             tenant_api_keys: Vec::new(),
+            operator_api_keys: Vec::new(),
             tenant_rate_limit_per_minute: 120,
             validator_operator_party: None,
             key_store_key_file: None,

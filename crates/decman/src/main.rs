@@ -43,9 +43,9 @@ fn apply_tls_overrides(tls: &mut CantonTlsConfig, overrides: TlsOverrides<'_>) {
     }
 }
 
-/// Split `DECPM_TENANT_API_KEYS` into keys, in the order configured. A repeat
-/// keeps its first position, so the index an audit row records for a key
-/// always names the same key.
+/// Split `DECPM_TENANT_API_KEYS` or `DECPM_OPERATOR_API_KEYS` into keys, in the
+/// order configured. A repeat keeps its first position, so the index an audit
+/// row records for a key always names the same key.
 fn parse_tenant_api_keys(raw: &str) -> Vec<String> {
     let mut keys: Vec<String> = Vec::new();
     for key in raw.split(',').map(str::trim).filter(|k| !k.is_empty()) {
@@ -194,12 +194,14 @@ async fn run() -> Result {
             reward_max_creates,
             reward_min_expiry_margin_secs,
             metrics_port,
+            http_keep_alive_secs,
             db_encryption_key,
             insecure,
             canton_hmac_secret,
             canton_hmac_audience,
             canton_hmac_subject,
             tenant_api_keys,
+            operator_api_keys,
             tenant_rate_limit_per_minute,
             validator_operator_party,
             key_store_key_file,
@@ -349,11 +351,18 @@ async fn run() -> Result {
             if let Some(v) = reward_min_expiry_margin_secs {
                 config.reward_min_expiry_margin_secs = *v;
             }
+            if let Some(v) = http_keep_alive_secs {
+                config.http_keep_alive_secs = *v;
+            }
             if let Some(v) = metrics_port {
                 config.metrics_port = *v;
             }
 
             config.tenant_api_keys = tenant_api_keys
+                .as_deref()
+                .map(parse_tenant_api_keys)
+                .unwrap_or_default();
+            config.operator_api_keys = operator_api_keys
                 .as_deref()
                 .map(parse_tenant_api_keys)
                 .unwrap_or_default();
