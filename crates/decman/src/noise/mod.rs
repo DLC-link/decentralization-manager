@@ -1,4 +1,6 @@
 pub mod client;
+#[cfg(test)]
+mod old_paths_tests;
 pub mod server;
 
 #[cfg(unix)]
