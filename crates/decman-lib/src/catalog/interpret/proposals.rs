@@ -298,6 +298,137 @@ mod tests {
     use crate::catalog::interpret::fixtures::{ALICE, BOB, GOV, cid, proposal_created_event};
     use crate::catalog::interpret::fixtures::{created_event, record_of};
     use crate::framework::encode::{field, make_int64, make_party, make_text};
+    use crate::framework::encode::{make_numeric, make_record};
+    use canton_proto_rs::com::daml::ledger::api::v2::InterfaceView;
+    use canton_proto_rs::com::daml::ledger::api::v2::RecordField;
+
+    /// A proposal whose view carries `description` and passes every other
+    /// check, so the parse keeps it.
+    fn proposal_with_description(description: &str) -> CreatedEvent {
+        let view = governable_action_interface_view(vec![
+            field("description", make_text(description)),
+            field("proposer", make_party(ALICE)),
+            field("governanceParty", make_party(GOV)),
+        ]);
+        proposal_created_event("proposal-long", vec![view], None, None)
+    }
+
+    #[test]
+    fn a_description_at_the_preview_limit_is_kept_whole() {
+        let description = "d".repeat(DESCRIPTION_PREVIEW_BYTES);
+
+        let (_, info) = extract_proposal_info(&proposal_with_description(&description), &cid(GOV))
+            .expect("parses");
+
+        assert_eq!(info.description, Some(description));
+    }
+
+    #[test]
+    fn a_long_description_is_cut_on_a_character_boundary_and_marked() {
+        // One ASCII byte, then two-byte characters, so byte 4096 falls inside
+        // a character and the cut has to step back one byte.
+        let description = format!("a{}", "é".repeat(DESCRIPTION_PREVIEW_BYTES));
+
+        let (_, info) = extract_proposal_info(&proposal_with_description(&description), &cid(GOV))
+            .expect("parses");
+
+        let expected = format!("a{}…", "é".repeat((DESCRIPTION_PREVIEW_BYTES - 2) / 2));
+        assert_eq!(info.description, Some(expected));
+    }
+
+    /// A created event whose `TransferInstruction` view (or the interface
+    /// that `module` and `entity` name) carries `transfer` as its only field.
+    fn transfer_instruction_event(
+        module: &str,
+        entity: &str,
+        transfer: Vec<RecordField>,
+    ) -> CreatedEvent {
+        let view = InterfaceView {
+            interface_id: Some(Identifier {
+                package_id: "#splice-api-token-transfer-instruction-v1".to_string(),
+                module_name: module.to_string(),
+                entity_name: entity.to_string(),
+            }),
+            view_status: None,
+            view_value: Some(record_of(vec![field("transfer", make_record(transfer))])),
+            ..Default::default()
+        };
+        CreatedEvent {
+            contract_id: "instruction-1".to_string(),
+            interface_views: vec![view],
+            ..Default::default()
+        }
+    }
+
+    fn transfer_fields(sender: &str, amount: &str) -> Vec<RecordField> {
+        vec![
+            field("sender", make_party(sender)),
+            field("receiver", make_party(BOB)),
+            field("amount", make_numeric(amount)),
+            field(
+                "instrumentId",
+                make_record(vec![
+                    field("admin", make_party(GOV)),
+                    field("id", make_text("CBTC")),
+                ]),
+            ),
+        ]
+    }
+
+    const TRANSFER_INSTRUCTION_MODULE: &str = "Splice.Api.Token.TransferInstructionV1";
+
+    #[test]
+    fn accept_transfer_details_read_the_transfer_instruction_view() {
+        let created = transfer_instruction_event(
+            TRANSFER_INSTRUCTION_MODULE,
+            "TransferInstruction",
+            transfer_fields(ALICE, "12.5"),
+        );
+
+        let details = extract_accept_transfer_details_from_view(&created).expect("view parses");
+
+        assert_eq!(details.sender, cid(ALICE));
+        assert_eq!(details.receiver, cid(BOB));
+        assert_eq!(
+            details.amount,
+            DamlDecimal::parse("12.5").expect("valid decimal")
+        );
+        assert_eq!(details.instrument_admin, cid(GOV));
+        assert_eq!(details.instrument_id, "CBTC");
+    }
+
+    #[test]
+    fn accept_transfer_details_ignore_a_view_of_another_interface() {
+        for (module, entity) in [
+            (TRANSFER_INSTRUCTION_MODULE, "TransferFactory"),
+            ("Splice.Api.Token.AllocationV1", "TransferInstruction"),
+        ] {
+            let created = transfer_instruction_event(module, entity, transfer_fields(ALICE, "1"));
+
+            assert_eq!(
+                extract_accept_transfer_details_from_view(&created),
+                None,
+                "{module}:{entity} is not the transfer instruction interface"
+            );
+        }
+    }
+
+    #[test]
+    fn accept_transfer_details_need_a_valid_sender_and_amount() {
+        for (sender, amount) in [("not-a-party", "1"), (ALICE, "not-a-number")] {
+            let created = transfer_instruction_event(
+                TRANSFER_INSTRUCTION_MODULE,
+                "TransferInstruction",
+                transfer_fields(sender, amount),
+            );
+
+            assert_eq!(
+                extract_accept_transfer_details_from_view(&created),
+                None,
+                "sender {sender}, amount {amount}"
+            );
+        }
+    }
 
     #[test]
     fn interface_view_proposal_parses_label_description_and_proposer() {
