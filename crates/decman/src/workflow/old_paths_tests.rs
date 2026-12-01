@@ -12,7 +12,7 @@ use crate::workflow::external_party::add_hosts::{
     PreparedAddHosts, TENANT_ADD_HOSTS_ARTIFACTS, replication_instance, validate_add_hosts_topology,
 };
 #[allow(unused_imports)]
-use crate::workflow::external_party::steps::HostedExternalPartyHost;
+use crate::workflow::external_party::steps::{HostedExternalPartyHost, PreparedTopology};
 #[allow(unused_imports)]
 use crate::workflow::party_replication::acs::record_acs_progress;
 #[allow(unused_imports)]
