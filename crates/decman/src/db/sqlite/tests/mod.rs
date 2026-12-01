@@ -1,6 +1,7 @@
 //! Tests for the SQLite store.
 
 mod audit;
+mod connect;
 mod credentials;
 mod fixtures;
 mod former_parties;
