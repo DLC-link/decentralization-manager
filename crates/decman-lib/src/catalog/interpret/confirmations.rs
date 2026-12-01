@@ -335,6 +335,22 @@ mod tests {
         assert_eq!(parse_domain_confirmation(&domain_created), None);
     }
 
+    #[test]
+    fn missing_action_skips_the_confirmation() {
+        let with_action = record_of(vec![
+            field("action", cbtc_set_threshold(1)),
+            field("confirmingParty", make_party(ALICE)),
+        ]);
+        let complete = created_event("confirmation-4", with_action, 1_700_000_500);
+        let no_action = record_of(vec![field("confirmingParty", make_party(ALICE))]);
+        let without_action = created_event("confirmation-5", no_action, 1_700_000_600);
+
+        // The same record parses once it carries an action, so the skip below
+        // comes from the missing field and nothing else.
+        assert!(parse_confirmation(&complete).is_some());
+        assert_eq!(parse_confirmation(&without_action), None);
+    }
+
     fn unit_value() -> Value {
         Value {
             sum: Some(value::Sum::Unit(())),
