@@ -1,3 +1,5 @@
+//! Shared DNS + P2P proposal steps (kick / add-party / change-threshold).
+
 use std::{
     collections::{HashMap, HashSet},
     future::Future,

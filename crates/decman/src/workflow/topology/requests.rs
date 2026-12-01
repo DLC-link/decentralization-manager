@@ -1,3 +1,5 @@
+//! Shared topology-transaction request builders.
+
 use canton_proto_rs::com::digitalasset::canton::{
     protocol::v30::{PartyToParticipant, SignedTopologyTransaction},
     topology::admin::v30::{

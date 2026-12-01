@@ -1,3 +1,5 @@
+//! Topology: the write that takes this node off the party's `PartyToParticipant`.
+
 use std::time::Duration;
 
 use anyhow::Context;

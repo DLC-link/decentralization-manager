@@ -1,3 +1,5 @@
+//! Seeding a temporary store with the party's history, replayed in order.
+
 use std::collections::BTreeSet;
 
 use canton_proto_rs::com::digitalasset::canton::{

@@ -1,3 +1,5 @@
+//! Store lifecycle: opening, closing and dropping the temporary topology stores.
+
 use std::{
     future::Future,
     time::{SystemTime, UNIX_EPOCH},

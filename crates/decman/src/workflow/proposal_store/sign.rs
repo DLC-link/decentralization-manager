@@ -1,3 +1,5 @@
+//! Signing the party's DNS and P2P proposals.
+
 use std::collections::BTreeSet;
 
 use canton_proto_rs::com::digitalasset::canton::{
