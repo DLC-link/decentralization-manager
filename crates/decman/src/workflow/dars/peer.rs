@@ -19,6 +19,7 @@ use crate::{
         send_noise_message_within, shown,
     },
     server::RequestDarPayload,
+    utils::{Round, mib},
     workflow::validation::hash_dar,
 };
 
@@ -118,28 +119,6 @@ pub enum PullRefused {
          coordinator must send the bundle or be upgraded"
     )]
     NotPullable,
-}
-
-/// Which way [`mib`] rounds a size that does not fill its last tenth.
-#[derive(Clone, Copy, Debug)]
-enum Round {
-    Up,
-    Down,
-}
-
-/// `bytes` in MiB: whole when it divides evenly, else to one decimal. A
-/// total rounds up and a cap rounds down, so a total above the cap never
-/// reads as equal to it.
-fn mib(bytes: usize, round: Round) -> String {
-    const MIB: usize = 1024 * 1024;
-    if bytes.is_multiple_of(MIB) {
-        return (bytes / MIB).to_string();
-    }
-    let tenths = match round {
-        Round::Up => (bytes * 10).div_ceil(MIB),
-        Round::Down => bytes * 10 / MIB,
-    };
-    format!("{}.{}", tenths / 10, tenths % 10)
 }
 
 /// What a peer needs to read the DARs of its accepted invitation one by one.

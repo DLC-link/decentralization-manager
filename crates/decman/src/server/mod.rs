@@ -50,7 +50,7 @@ use std::{
 };
 
 use actix_cors::Cors;
-use actix_web::{App, HttpServer, web};
+use actix_web::{App, HttpServer, error::JsonPayloadError, web};
 use anyhow::{Context, bail};
 use canton_proto_rs::com::digitalasset::canton::{
     crypto::{
@@ -120,6 +120,39 @@ pub use types::{
 /// TTL for a cached chunked response (per peer): a DAR a peer asked to read
 /// before accepting its invite.
 const PEER_CHUNK_CACHE_TTL: Duration = Duration::from_secs(30);
+
+/// The largest request body the API reads. DAR uploads set it: base64 makes
+/// each DAR a third larger in the request.
+pub(crate) const MAX_REQUEST_BODY: usize = 100 * 1024 * 1024;
+
+/// The JSON settings of the API, for bodies of at most `limit` bytes.
+///
+/// A larger body gets a 413 with an [`ErrorResponse`] that states the sizes
+/// and the next step, so a client that shows `error` can show it. Every other
+/// JSON error keeps the actix response.
+pub(crate) fn json_config(limit: usize) -> web::JsonConfig {
+    web::JsonConfig::default()
+        .limit(limit)
+        .error_handler(move |err, req| {
+            let size = match &err {
+                JsonPayloadError::OverflowKnownLength { length, .. } => format!(
+                    "The request takes {length} bytes ({} MiB).",
+                    utils::mib(*length, utils::Round::Up)
+                ),
+                JsonPayloadError::Overflow { .. } => "The request is too large.".to_string(),
+                _ => return err.into(),
+            };
+            let error = format!(
+                "{size} DecMan reads at most {limit} bytes ({} MiB) in one request. To send \
+                 DARs, send them in several runs. Each DAR takes a third more room in the \
+                 request than on disk.",
+                utils::mib(limit, utils::Round::Down)
+            );
+            tracing::warn!("Refused a request to {}: {error}", req.path());
+            let response = actix_web::HttpResponse::PayloadTooLarge().json(ErrorResponse { error });
+            actix_web::error::InternalError::from_response(err, response).into()
+        })
+}
 
 /// Per-peer entry in the chunk cache: `(payload bytes, last-access time)`.
 /// The `Instant` is updated on every successful chunk read (see `MessageType::GetChunk`
@@ -1532,9 +1565,8 @@ pub async fn start_server(
             None => Cors::default(),
         };
 
-        // Increase payload limit to 100MB for DAR file uploads
-        let json_config = web::JsonConfig::default().limit(100 * 1024 * 1024);
-        let payload_config = web::PayloadConfig::default().limit(100 * 1024 * 1024);
+        let json_config = json_config(MAX_REQUEST_BODY);
+        let payload_config = web::PayloadConfig::default().limit(MAX_REQUEST_BODY);
 
         // Build app with utoipa-actix-web: each .service() call both registers
         // the actix route AND collects its OpenAPI path automatically.
@@ -2021,7 +2053,7 @@ async fn handle_incoming_connection(
                                 dar,
                                 peer_pubkey_hex.as_deref(),
                                 &triggers.peer_chunk_cache,
-                                "Requested DAR",
+                                "the requested DAR",
                             )
                             .await);
                         }
@@ -3015,12 +3047,31 @@ async fn dar_for_invited_peer(
     }
     // The bundle is sorted by name, so the DAR is found by its hash rather
     // than by its index. The hash also tells apart two DARs with one name.
-    let bundle = workflow::dars::load_bundle(db, &request.workflow_instance).await?;
-    utils::decode_files(&bundle)?
-        .into_iter()
-        .find(|(_, data)| workflow::validation::hash_dar(data) == file.hash)
-        .map(|(_, data)| data)
+    stored_dar(db, &BUNDLE_READS, &request.workflow_instance, &file.hash)
+        .await?
         .with_context(|| format!("the stored DARs of this run lack {}", file.filename))
+}
+
+/// The most stored DAR bundles that `RequestDar` answers hold at once. A
+/// bundle can take most of the request-body limit, so a peer that sends many
+/// requests at once waits instead of multiplying that memory.
+static BUNDLE_READS: Semaphore = Semaphore::const_new(2);
+
+/// The DAR whose SHA-256 is `hash`, from the stored bundle of run `instance`.
+/// Only that DAR is copied out of the bundle, and a permit of `reads` is held
+/// while the bundle is in memory.
+async fn stored_dar(
+    db: &SqlitePool,
+    reads: &Semaphore,
+    instance: &str,
+    hash: &str,
+) -> Result<Option<Vec<u8>>> {
+    let _read = reads.acquire().await.context("bundle reads are closed")?;
+    let bundle = workflow::dars::load_bundle(db, instance).await?;
+    Ok(utils::file_slices(&bundle)?
+        .into_iter()
+        .find(|(_, data)| workflow::validation::hash_dar(data) == hash)
+        .map(|(_, data)| data.to_vec()))
 }
 
 /// Answer a peer request with `payload`: inline while it fits one Noise frame,
@@ -3046,9 +3097,8 @@ async fn peer_payload_response(
     // anyway: it will fail at the transport, but the log says why.
     let Some(pk) = peer_pubkey_hex else {
         tracing::warn!(
-            "{what} is {} bytes (> {} chunk threshold) but the peer is \
-             unidentified; cannot chunk. Sending unchunked anyway, may fail at \
-             transport.",
+            "Cannot chunk {what} of {} bytes (> {} chunk threshold): the peer is \
+             unidentified. Sending it unchunked anyway; it may fail at the transport.",
             payload.len(),
             MAX_PAYLOAD_SIZE,
         );
@@ -3063,16 +3113,13 @@ async fn peer_payload_response(
     // a chunk. Nothing is cached, so the per-peer cache stays bounded.
     if payload.len() > MAX_CHUNKED_TOTAL_SIZE {
         tracing::warn!(
-            "{what} is {} bytes; exceeds chunked cap {}. Announcing the size without \
-             serving chunks.",
+            "Announcing only the size of {what} to peer {pk}: {} bytes, above the \
+             chunked cap of {}",
             payload.len(),
             MAX_CHUNKED_TOTAL_SIZE,
         );
     } else {
-        tracing::info!(
-            "{what} too large ({total_size} bytes), chunking into {chunk_count} \
-             chunks for peer {pk}",
-        );
+        tracing::info!("Serving {what} to peer {pk} as {chunk_count} chunks ({total_size} bytes)",);
         let mut cache = cache.lock().await;
         cache.retain(|_, (_, t)| t.elapsed() < PEER_CHUNK_CACHE_TTL);
         cache.insert(pk.to_owned(), (payload, Instant::now()));
@@ -3152,7 +3199,11 @@ mod tests {
     }
 
     mod serving_a_dar_to_a_peer {
-        use super::super::{PeerChunkCache, dar_for_invited_peer, peer_payload_response};
+        use std::time::Duration;
+
+        use super::super::{
+            PeerChunkCache, dar_for_invited_peer, peer_payload_response, stored_dar,
+        };
         use crate::{
             canton_id::CantonId,
             db::{
@@ -3172,6 +3223,7 @@ mod tests {
             },
         };
         use sqlx::SqlitePool;
+        use tokio::sync::Semaphore;
 
         const DAR: &[u8] = b"not really a DAR, but bytes are bytes";
 
@@ -3440,7 +3492,7 @@ mod tests {
         async fn announce(size: usize) -> anyhow::Result<((MessageType, usize, usize), usize)> {
             let cache = PeerChunkCache::default();
             let response =
-                peer_payload_response(vec![7; size], Some("peer-key"), &cache, "Requested DAR")
+                peer_payload_response(vec![7; size], Some("peer-key"), &cache, "the requested DAR")
                     .await;
             assert_eq!(response.status(), hyper::StatusCode::OK);
             let body = hyper::body::to_bytes(response.into_body()).await?;
@@ -3482,6 +3534,121 @@ mod tests {
             assert!(check_chunked_metadata(announced, chunks).is_ok());
             assert_eq!(cached, 1);
             Ok(())
+        }
+
+        /// Each read holds a whole bundle in memory, so a read waits while
+        /// every permit is taken.
+        #[sqlx::test(migrator = "MIGRATOR")]
+        async fn a_bundle_read_waits_for_a_free_permit(pool: SqlitePool) -> anyhow::Result<()> {
+            save_dars(&pool, &dars_run("dars-1", Vec::new())?).await?;
+            let hash = crate::workflow::validation::hash_dar(DAR);
+            let reads = Semaphore::new(1);
+
+            let taken = reads.acquire().await?;
+            let waiting = tokio::time::timeout(
+                Duration::from_millis(200),
+                stored_dar(&pool, &reads, "dars-1", &hash),
+            )
+            .await;
+            assert!(waiting.is_err(), "a read must wait while no permit is free");
+
+            drop(taken);
+            let read = stored_dar(&pool, &reads, "dars-1", &hash).await?;
+            assert_eq!(read.as_deref(), Some(DAR));
+            Ok(())
+        }
+
+        /// A read returns the DAR with the asked hash, and nothing for a hash
+        /// that the bundle does not hold.
+        #[sqlx::test(migrator = "MIGRATOR")]
+        async fn a_bundle_read_returns_only_the_dar_with_the_hash(
+            pool: SqlitePool,
+        ) -> anyhow::Result<()> {
+            save(&pool, &dars_run("dars-2", Vec::new())?).await?;
+            let files = vec![
+                ("a.dar".to_string(), b"first".to_vec()),
+                ("b.dar".to_string(), b"second".to_vec()),
+            ];
+            pool.write_artifact(
+                "dars-2",
+                artifact_kinds::DARS_BUNDLE,
+                None,
+                &bundle_of(files),
+            )
+            .await?;
+            let reads = Semaphore::new(1);
+            let hash_of = crate::workflow::validation::hash_dar;
+
+            let second = stored_dar(&pool, &reads, "dars-2", &hash_of(b"second")).await?;
+            let absent = stored_dar(&pool, &reads, "dars-2", &hash_of(b"third")).await?;
+
+            assert_eq!(second.as_deref(), Some(&b"second"[..]));
+            assert_eq!(absent, None);
+            Ok(())
+        }
+    }
+
+    mod reading_a_json_body {
+        use actix_web::{App, HttpResponse, http::StatusCode, test, web};
+        use serde_json::Value;
+
+        use super::super::json_config;
+
+        async fn post(limit: usize, body: &'static str) -> (StatusCode, Option<String>, String) {
+            let app = test::init_service(App::new().app_data(json_config(limit)).route(
+                "/",
+                web::post().to(|_: web::Json<Value>| async { HttpResponse::Ok().finish() }),
+            ))
+            .await;
+            let request = test::TestRequest::post()
+                .uri("/")
+                .insert_header(("content-type", "application/json"))
+                .set_payload(body)
+                .to_request();
+            let response = test::call_service(&app, request).await;
+            let status = response.status();
+            let content_type = response
+                .headers()
+                .get("content-type")
+                .and_then(|v| v.to_str().ok())
+                .map(str::to_owned);
+            let body = test::read_body(response).await;
+            (
+                status,
+                content_type,
+                String::from_utf8_lossy(&body).into_owned(),
+            )
+        }
+
+        /// The web dialog shows the `error` field of a JSON reply. A plain
+        /// text 413 made it show a parse error instead.
+        #[actix_web::test]
+        async fn a_body_above_the_limit_gets_a_json_413_with_the_next_step() -> anyhow::Result<()> {
+            let body = r#"{"dar_files": "more than thirty-two bytes of JSON"}"#;
+
+            let (status, content_type, reply) = post(32, body).await;
+
+            assert_eq!(status, StatusCode::PAYLOAD_TOO_LARGE, "{reply}");
+            assert_eq!(content_type.as_deref(), Some("application/json"));
+            let error = serde_json::from_str::<Value>(&reply)?["error"]
+                .as_str()
+                .map(str::to_owned)
+                .unwrap_or_default();
+            assert!(
+                error.contains(&format!("The request takes {} bytes", body.len())),
+                "{error}"
+            );
+            assert!(error.contains("at most 32 bytes"), "{error}");
+            assert!(error.contains("several runs"), "{error}");
+            Ok(())
+        }
+
+        #[actix_web::test]
+        async fn a_malformed_body_keeps_the_actix_reply() {
+            let (status, _, reply) = post(1024, "{not json").await;
+
+            assert_eq!(status, StatusCode::BAD_REQUEST, "{reply}");
+            assert!(!reply.contains("several runs"), "{reply}");
         }
     }
 }

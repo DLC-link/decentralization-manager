@@ -752,8 +752,10 @@ impl<S: WorkflowStep + 'static> NoiseServer<S> {
             } else {
                 // Larger than one frame: announce the size and the chunk count
                 // instead. A peer that pulls each DAR fetches none of the chunks.
-                let total_size = payload.len() as u32;
-                let chunk_count = payload.len().div_ceil(CHUNK_SIZE) as u32;
+                // A size that does not fit the metadata is far above any limit.
+                let total_size = u32::try_from(payload.len()).unwrap_or(u32::MAX);
+                let chunk_count =
+                    u32::try_from(payload.len().div_ceil(CHUNK_SIZE)).unwrap_or(u32::MAX);
                 tracing::info!(
                     "Announcing the {command:?} payload to {peer_id} as {chunk_count} chunks ({total_size} bytes) instead of sending it inline"
                 );

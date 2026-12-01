@@ -607,7 +607,12 @@ bytes per file. A bundle above 16 MiB needs every invited peer to list
 `per-dar-pull`. Otherwise the coordinator refuses the run with a 409 that names
 those peers. The request body of `POST /dars/distribute` is at most 100 MiB,
 and base64 makes the DARs a third larger. One run therefore carries about
-75 MiB of DARs.
+75 MiB of DARs. A larger body gets a 413 with an `ErrorResponse` that states
+the sizes and says to send the files in several runs.
+
+Each `RequestDar` answer reads the run's bundle from the database and copies
+out only the asked DAR. At most two answers hold a bundle in memory at once.
+A peer that sends many requests at once waits for its turn.
 
 A new peer skips the bundle in step 3. It pulls each DAR with `RequestDar`, by
 its index in the invitation, when the invitation carries the coordinator's run
