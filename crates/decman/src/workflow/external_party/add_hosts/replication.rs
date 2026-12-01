@@ -141,4 +141,37 @@ mod tests {
         let longer = replication_instance("alice::123", &participant(3), 4);
         assert!(!instance_is_for_party(&longer, "alice::12"));
     }
+
+    /// A tenant add-hosts keys its captured offsets by the replication's run
+    /// name, and those rows are never deleted. Every host must derive the same
+    /// name and artifact keys, or a retry would not find the offsets an earlier
+    /// attempt captured. A re-add at another serial must get a name of its own.
+    #[test]
+    fn a_replication_keeps_its_run_name_and_keys() -> Result {
+        let party = format!("alice::1220{}", "a".repeat(64));
+        let target = participant(3);
+
+        let instance = replication_instance(&party, &target, 4);
+        assert_eq!(instance, format!("tenant-add-hosts:{party}:{target}:4"));
+        assert!(instance_is_for_party(&instance, &party));
+        assert_ne!(instance, replication_instance(&party, &target, 5));
+
+        let replication = replication_target(&party, &target, 4)?;
+        assert_eq!(replication.party_id.to_string(), party);
+        assert_eq!(replication.target_participant_id, target);
+        assert_eq!(replication.instance_name, instance);
+        assert_eq!(replication.store, ArtifactStore::Tenant);
+        let keys = |artifacts: ReplicationArtifacts| {
+            (
+                artifacts.export_offset,
+                artifacts.pre_activation_offset,
+                artifacts.import_inflight,
+            )
+        };
+        assert_eq!(
+            keys(replication.artifacts),
+            keys(TENANT_ADD_HOSTS_ARTIFACTS)
+        );
+        Ok(())
+    }
 }
