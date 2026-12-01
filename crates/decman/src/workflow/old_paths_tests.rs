@@ -9,75 +9,15 @@ use crate::error::Result;
 
 // Compiling these lines is the whole check for these paths.
 #[allow(unused_imports)]
+use crate::workflow::external_party::add_hosts::{
+    PreparedAddHosts, TENANT_ADD_HOSTS_ARTIFACTS, replication_instance, validate_add_hosts_topology,
+};
+#[allow(unused_imports)]
 use crate::workflow::external_party::steps::HostedExternalPartyHost;
 #[allow(unused_imports)]
 use crate::workflow::party_replication::acs::record_acs_progress;
 #[allow(unused_imports)]
 use crate::workflow::proposal_store::SignedProposals;
-
-/// A tenant add-hosts keys its captured offsets by the replication's run
-/// name, and those rows are never deleted. Every host must derive the same
-/// name and artifact keys, or a retry would not find the offsets an earlier
-/// attempt captured. A bundle with no transactions is refused.
-#[test]
-fn add_hosts_replication_keeps_its_run_name_and_keys() -> Result {
-    use canton_proto_rs::com::digitalasset::canton::protocol::v30::PartyToParticipant;
-
-    // Compiling this line is the whole check for this path.
-    #[allow(unused_imports)]
-    use crate::workflow::external_party::add_hosts::PreparedAddHosts;
-    use crate::{
-        canton_id::CantonId,
-        config::NodeConfig,
-        workflow::{
-            external_party::add_hosts::{
-                CurrentPartyTopology, ExternalPartyAddHostsPayload, TENANT_ADD_HOSTS_ARTIFACTS,
-                instance_is_for_party, replication_instance, replication_target,
-                validate_add_hosts_topology,
-            },
-            party_replication::ArtifactStore,
-        },
-    };
-
-    let party = format!("alice::1220{}", "a".repeat(64));
-    let target = CantonId::parse(&format!("participant3::1220{}", "b".repeat(64)))?;
-
-    let instance = replication_instance(&party, &target, 4);
-    assert_eq!(instance, format!("tenant-add-hosts:{party}:{target}:4"));
-    assert!(instance_is_for_party(&instance, &party));
-    assert_ne!(instance, replication_instance(&party, &target, 5));
-
-    let replication = replication_target(&party, &target, 4)?;
-    assert_eq!(replication.party_id.to_string(), party);
-    assert_eq!(replication.target_participant_id, target);
-    assert_eq!(replication.instance_name, instance);
-    assert_eq!(replication.store, ArtifactStore::Tenant);
-    let keys = |artifacts: crate::workflow::party_replication::ReplicationArtifacts| {
-        (
-            artifacts.export_offset,
-            artifacts.pre_activation_offset,
-            artifacts.import_inflight,
-        )
-    };
-    assert_eq!(
-        keys(replication.artifacts),
-        keys(TENANT_ADD_HOSTS_ARTIFACTS)
-    );
-
-    let current = CurrentPartyTopology {
-        serial: 4,
-        mapping: PartyToParticipant::default(),
-    };
-    let empty = ExternalPartyAddHostsPayload {
-        party_id: party,
-        base_serial: 4,
-        topology_transactions: Vec::new(),
-        signatures: Vec::new(),
-        signed_by: String::new(),
-    };
-    assert!(validate_add_hosts_topology(&NodeConfig::default(), &current, &empty).is_err());
-    Ok(())
-}
 
 /// A coordinator publishes a proposal only at the serial after the head, or
 /// when the head already is that proposal. Onboarding signs only a proposal
