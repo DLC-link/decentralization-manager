@@ -3904,6 +3904,7 @@ pub async fn get_contracts_status(data: web::Data<AppState>) -> impl Responder {
         (status = 200, description = "DARs uploaded to local node", body = SuccessResponse),
         (status = 401, description = "Unauthorized", body = ErrorResponse),
         (status = 403, description = "Forbidden: admin role required", body = ErrorResponse),
+        (status = 413, description = "The request body is above 100 MiB", body = ErrorResponse),
         (status = 500, description = "Upload failed", body = ErrorResponse)
     )
 )]
@@ -4213,8 +4214,8 @@ fn format_peers_without_invitation(missing: &[(String, &str)]) -> String {
         .collect::<Vec<_>>()
         .join("; ");
     format!(
-        "Cannot start the run: these peers cannot get an invitation: {list}. Add each one to \
-         the peer list with its public key, then start the run again."
+        "Cannot start the run. These peers cannot get an invitation: {list}. Add a missing \
+         peer to the peer list, or fix its public key. Or leave these peers out of the run."
     )
 }
 
@@ -9585,7 +9586,10 @@ mod tests {
             "{body}"
         );
         assert!(!body.contains(&known.to_string()), "{body}");
-        assert!(body.contains("Add each one to the peer list"), "{body}");
+        assert!(
+            body.contains("Or leave these peers out of the run."),
+            "{body}"
+        );
         assert!(
             pool.get_workflow_runs_by_kind(WorkflowKind::Dars)
                 .await?
