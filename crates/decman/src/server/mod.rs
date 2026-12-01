@@ -42,6 +42,8 @@ mod workflow_registry;
 #[cfg(test)]
 mod peer_failure_tests;
 #[cfg(test)]
+mod route_tests;
+#[cfg(test)]
 mod serde_snapshots;
 
 pub(crate) mod health;
