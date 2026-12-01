@@ -9,6 +9,10 @@ use sqlx::SqlitePool;
 
 use crate::error::Result;
 
+// Compiling this line is the whole check for this path.
+#[allow(unused_imports)]
+use crate::workflow::proposal_store::SignedProposals;
+
 async fn insert_run(db: &SqlitePool, instance_name: &str) -> Result {
     sqlx::query(
         "INSERT INTO workflow_runs
