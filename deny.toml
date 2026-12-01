@@ -43,4 +43,16 @@ ignore = [
   # time here alone would still leave chrono in the graph. Drop this once
   # canton-lib and this workspace have both moved off chrono.
   "RUSTSEC-2026-0543",
+  # curve25519-dalek can compute a wrong scalar multiplication on its AVX-512
+  # backend (RUSTSEC-2026-0620). The 5.x copy that ed25519-dalek pulls in is
+  # fixed by the 5.1.0 update that accompanies this ignore.
+  #
+  # The 4.1.3 copy arrives via snow 0.9.6 in tokio-noise, and no fixed 4.x
+  # release exists. Version 4 uses the AVX-512 backend only when a nightly
+  # compiler builds it. CI and the release build use stable Rust, so that
+  # backend is never compiled in.
+  #
+  # Drop this once tokio-noise moves to a snow release on a fixed
+  # curve25519-dalek, or the Noise transport goes (#451).
+  "RUSTSEC-2026-0620",
 ]
