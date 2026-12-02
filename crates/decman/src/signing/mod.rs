@@ -33,6 +33,7 @@ mod error;
 #[cfg(test)]
 pub(crate) mod fake_admin_api;
 pub mod key_store;
+pub mod kms_check;
 pub mod migration;
 mod signer;
 pub mod vault_export;

@@ -1107,6 +1107,46 @@ pub struct KeyStatusResponse {
     pub public_key: Option<String>,
 }
 
+/// What the KMS signing check found for one party.
+#[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+#[serde(rename_all = "snake_case")]
+#[cfg_attr(feature = "typegen", derive(ts_rs::TS), ts(optional_fields))]
+pub enum KmsSignOutcome {
+    /// KMS signed the test message, and the signature matches the party's key.
+    Signed,
+    /// KMS refused the test signature. A policy may deny DecMan's role `kms:Sign`.
+    Refused,
+    /// The key is not in KMS, so DecMan signs without KMS.
+    NotInKms,
+    /// DecMan could not finish the check, for example because it found no key.
+    Failed,
+}
+
+/// The KMS signing check of this node's Daml key for one party.
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+#[cfg_attr(feature = "typegen", derive(ts_rs::TS), ts(optional_fields))]
+pub struct KmsSignCheck {
+    pub party_id: CantonId,
+    /// Fingerprint of this node's Daml key for the party, when DecMan found it.
+    pub key_fingerprint: Option<String>,
+    /// The AWS KMS key id of a key that KMS holds.
+    pub kms_key_id: Option<String>,
+    pub outcome: KmsSignOutcome,
+    /// Why the check did not pass. It holds AWS's error code, never AWS's
+    /// message, because that message can name the AWS account and role.
+    pub detail: Option<String>,
+}
+
+/// Response for `POST /keys/kms-check`: one check per party this node hosts.
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+#[cfg_attr(feature = "typegen", derive(ts_rs::TS), ts(optional_fields))]
+pub struct KmsSignCheckResponse {
+    pub checks: Vec<KmsSignCheck>,
+}
+
 /// Payload sent inside an `InviteOnboarding` Noise message.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]

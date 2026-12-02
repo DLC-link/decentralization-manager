@@ -14,8 +14,8 @@ use std::time::Duration;
 use anyhow::{Context, Result, bail};
 use clap::{ArgGroup, Args, Subcommand, ValueEnum};
 use common::api::{
-    AddPartyRequest, ChangeThresholdRequest, GrantRightsRequest, KickRequest, OnboardingRequest,
-    RotateKeyRequest,
+    AddPartyRequest, ChangeThresholdRequest, GrantRightsRequest, KickRequest, KmsSignCheckResponse,
+    KmsSignOutcome, OnboardingRequest, RotateKeyRequest,
 };
 use common::canton_id::CantonId;
 use reqwest::{Method, StatusCode};
@@ -158,6 +158,9 @@ pub enum NodeCommand {
     Health,
     /// Status of this node's Noise key.
     Keys,
+    /// Sign a test message with this node's KMS key of each hosted party.
+    /// Exits non-zero when DecMan cannot sign with one of them.
+    KmsCheck,
     /// The operator party of this node.
     Operator,
     /// The DSO party and amulet rules of the network.
@@ -981,6 +984,7 @@ fn run_api(client: &mut DecmanClient, args: &ApiArgs) -> Result<Outcome> {
 
 fn run_node(client: &mut DecmanClient, command: &NodeCommand) -> Result<Outcome> {
     let path = match command {
+        NodeCommand::KmsCheck => return run_kms_check(client),
         NodeCommand::Config => "/node-config",
         NodeCommand::Health => "/node-health",
         NodeCommand::Keys => "/keys/status",
@@ -988,6 +992,21 @@ fn run_node(client: &mut DecmanClient, command: &NodeCommand) -> Result<Outcome>
         NodeCommand::NetworkInfo => "/network-info",
     };
     get(client, path, &[])
+}
+
+/// The check succeeds when every key in KMS signed. A key outside KMS needs
+/// no KMS access, so it does not fail the check.
+fn run_kms_check(client: &mut DecmanClient) -> Result<Outcome> {
+    let value = client.request(Method::POST, "/keys/kms-check", &[], None)?;
+    let response: KmsSignCheckResponse = serde_json::from_value(value.clone())
+        .context("the /keys/kms-check response did not parse")?;
+    let success = response.checks.iter().all(|check| {
+        matches!(
+            check.outcome,
+            KmsSignOutcome::Signed | KmsSignOutcome::NotInKms
+        )
+    });
+    Ok(Outcome { value, success })
 }
 
 fn run_peers(client: &mut DecmanClient, command: PeersCommand) -> Result<Outcome> {

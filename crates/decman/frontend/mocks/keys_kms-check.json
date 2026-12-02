@@ -1,0 +1,22 @@
+{
+  "checks": [
+    {
+      "party_id": "cbtc-network::1220b1cfb0b06e502d45400a5b7bd6b2c4d8c8ea377cd022c8d45b4ccb4f2eede33b",
+      "key_fingerprint": "1220a3c4b1d2e5f60718293a4b5c6d7e8f90a1b2c3d4e5f60718293a4b5c6d7e8f90",
+      "kms_key_id": "1234abcd-12ab-34cd-56ef-1234567890ab",
+      "outcome": "signed"
+    },
+    {
+      "party_id": "governance-core::12207c6069f4e2396e1ca65deddfe9781c4e4b07b77206c23dd29a47a1ebd4fa7970",
+      "key_fingerprint": "1220b4d5c2e3f60718293a4b5c6d7e8f90a1b2c3d4e5f60718293a4b5c6d7e8f90a1",
+      "kms_key_id": "1234abcd-12ab-34cd-56ef-1234567890cd",
+      "outcome": "refused",
+      "detail": "KMS refused the test signature with AccessDeniedException"
+    },
+    {
+      "party_id": "ibtc-admin::12206b74fe7904ce2f7e9458941081a2cdbb85529f1ef1716d9a8a22efb46f15714c",
+      "key_fingerprint": "1220c5e6d3f4a70718293a4b5c6d7e8f90a1b2c3d4e5f60718293a4b5c6d7e8f90a1",
+      "outcome": "not_in_kms"
+    }
+  ]
+}
