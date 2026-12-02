@@ -1,11 +1,12 @@
 //! The HTTP API that `start_server` mounts.
 //!
 //! `with_every_handler!` names each handler that `start_server` mounts, in its
-//! order. `start_server` cannot run in a test, so one test reads its chain of
-//! `.service(handlers::…)` calls from `startup.rs`. It checks that the chain
-//! names the same handlers in the same order, and that the source wraps the
-//! app in `AuthMiddleware`. The other tests mount those handlers on an app of
-//! their own and check that:
+//! order. `start_server` cannot run in a test, so one test reads every mount
+//! call in `startup.rs`. Each must be a `.service(handlers::…)` call for one of
+//! those handlers, in the same order, or one of the non-API mounts that
+//! `OTHER_MOUNTS` names. The test also checks that the source wraps the app in
+//! `AuthMiddleware` exactly once. The other tests mount the handlers on an app
+//! of their own and check that:
 //! - each route keeps the method and path that `ROUTES` lists;
 //! - the router hands each route to a handler;
 //! - each route is an admin, a tenant or an open route, and only one;
@@ -840,28 +841,69 @@ async fn the_router_hands_each_route_to_a_handler() -> anyhow::Result<()> {
     Ok(())
 }
 
+/// The lines of `startup.rs` that mount something other than an API handler.
+/// Each is named in full, so any other kind of mount fails the test below.
+const OTHER_MOUNTS: [&str; 3] = [
+    // The Swagger UI, mounted only in insecure mode.
+    r#".service(SwaggerUi::new("/swagger-ui/{_:.*}").url("/api-docs/openapi.json", api));"#,
+    // The embedded frontend, the catch-all after every API route.
+    "app.service(assets::serve_frontend)",
+    // `/metrics`, on the metrics server, which is not the API server.
+    r#"HttpServer::new(|| App::new().route("/metrics", web::get().to(handlers::metrics)))"#,
+];
+
 /// `start_server` mounts the handlers that these tests mount, in the same
-/// order, and wraps them in the auth middleware. Its route chain is read from
-/// the source, because `start_server` cannot run without a node.
+/// order, and nothing else but `OTHER_MOUNTS`, each once. It wraps the app in
+/// the auth middleware once. `start_server` cannot run without a node, so the
+/// test reads `startup.rs`, without its comments and its test module.
 #[test]
 fn start_server_mounts_the_handlers_these_tests_check() {
+    const MOUNT_CALLS: [&str; 5] = [
+        ".service(",
+        ".route(",
+        ".configure(",
+        ".default_service(",
+        "web::scope(",
+    ];
     let source = include_str!("startup.rs");
-    let mounted: Vec<&str> = source
+    let code: Vec<&str> = source
+        .split_once("\n#[cfg(test)]\nmod tests {")
+        .map_or(source, |(code, _)| code)
         .lines()
-        .filter_map(|line| {
-            line.trim()
-                .strip_prefix(".service(handlers::")?
-                .strip_suffix(')')
-        })
+        .map(str::trim)
+        .filter(|line| !line.starts_with("//"))
         .collect();
 
-    assert_eq!(mounted, with_every_handler!(names!()));
-    assert!(
-        source
-            .lines()
-            .any(|line| !line.trim_start().starts_with("//")
-                && line.contains(".wrap(AuthMiddleware)")),
-        "startup.rs does not wrap the app in AuthMiddleware"
+    let mut handlers = Vec::new();
+    let mut others = Vec::new();
+    for line in code.iter().copied() {
+        if !MOUNT_CALLS.iter().any(|call| line.contains(call)) {
+            continue;
+        }
+        if let Some(name) = line
+            .strip_prefix(".service(handlers::")
+            .and_then(|rest| rest.strip_suffix(')'))
+            .filter(|name| name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_'))
+        {
+            handlers.push(name);
+        } else {
+            assert!(
+                OTHER_MOUNTS.contains(&line),
+                "startup.rs mounts something these tests do not check: {line}"
+            );
+            others.push(line);
+        }
+    }
+    assert_eq!(handlers, with_every_handler!(names!()));
+    assert_eq!(others, OTHER_MOUNTS);
+
+    let wraps: usize = code
+        .iter()
+        .map(|line| line.matches(".wrap(AuthMiddleware)").count())
+        .sum();
+    assert_eq!(
+        wraps, 1,
+        "startup.rs must wrap the app in AuthMiddleware once"
     );
 }
 
