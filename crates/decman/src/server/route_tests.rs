@@ -1,5 +1,16 @@
-//! The HTTP API that `start_server` mounts: the method and path of each
-//! route, and the auth check that each guarded handler runs first.
+//! The HTTP API that `start_server` mounts.
+//!
+//! `with_every_handler!` names each handler that `start_server` mounts, in its
+//! order. `start_server` cannot run in a test, so one test reads its chain of
+//! `.service(handlers::…)` calls from `startup.rs`. It checks that the chain
+//! names the same handlers in the same order, and that the source wraps the
+//! app in `AuthMiddleware`. The other tests mount those handlers on an app of
+//! their own and check that:
+//! - each route keeps the method and path that `ROUTES` lists;
+//! - the router hands each route to a handler;
+//! - each admin route refuses a caller without a principal, and one without
+//!   the admin role;
+//! - each tenant route refuses a call that the key check did not admit.
 //!
 //! The tests reach each handler as `handlers::<name>`, the path that
 //! `start_server` mounts it by, so a lost re-export fails to compile here.
@@ -133,122 +144,147 @@ const ROUTES: [&str; 113] = [
     "POST /workflows/{instance_name}/retry",
 ];
 
+/// Calls `$then!` with the tokens `$args`, then the name of every handler
+/// that `start_server` mounts, in its order.
+macro_rules! with_every_handler {
+    ($then:ident!($($args:tt)*)) => {
+        $then!(
+            $($args)*
+            healthz,
+            get_network_config,
+            save_network_config,
+            get_node_config,
+            get_decentralized_parties,
+            get_participants_status,
+            get_node_health,
+            compare_peer_packages,
+            get_vetted_packages,
+            get_expected_versions,
+            clear_acs_import_quarantine,
+            list_former_parties,
+            preview_former_party_purge,
+            purge_former_party,
+            reconnect_after_purge,
+            dismiss_former_party,
+            start_kick,
+            get_kick_status,
+            cancel_kick,
+            start_add_party,
+            get_add_party_status,
+            cancel_add_party,
+            start_change_threshold,
+            get_change_threshold_status,
+            cancel_change_threshold,
+            start_rotate_key,
+            get_rotate_key_status,
+            cancel_rotate_key,
+            list_external_parties,
+            unhost_external_party,
+            preview_unhost_external_party,
+            get_unhost_audit,
+            get_tenant_call_audit,
+            tenant_prepare,
+            tenant_execute,
+            tenant_add_hosts_prepare,
+            tenant_add_hosts_authorize,
+            tenant_add_hosts_execute,
+            tenant_add_hosts_stage,
+            tenant_add_hosts_publish,
+            tenant_acs_snapshot,
+            tenant_acs_import,
+            tenant_threshold_prepare,
+            tenant_threshold_authorize,
+            tenant_threshold_execute,
+            tenant_local_party_adopt_prepare,
+            tenant_local_party_adopt_execute,
+            tenant_party_state,
+            tenant_unhost,
+            tenant_status,
+            start_onboarding,
+            get_onboarding_status,
+            cancel_onboarding,
+            start_contracts,
+            get_contracts_status,
+            cancel_contracts,
+            upload_dars_local,
+            start_dars,
+            start_dars_for_package,
+            get_dars_status,
+            cancel_dars,
+            list_workflows,
+            dismiss_workflow,
+            retry_workflow,
+            cancel_workflow_instance,
+            get_key_status,
+            get_invitations,
+            list_handled_invitations,
+            get_invitation_dar,
+            accept_invitation,
+            decline_invitation,
+            get_auth_config,
+            get_auth_status,
+            test_auth,
+            grant_rights,
+            get_governance,
+            get_governance_state,
+            get_proposals_page,
+            get_known_members,
+            get_provider_services_handler,
+            get_user_services_handler,
+            get_credential_offers_handler,
+            get_credentials_handler,
+            get_registrar_service_requests_handler,
+            get_provider_configurations_handler,
+            get_block_list_shards_handler,
+            get_registrar_services_handler,
+            get_instruments_handler,
+            get_transfer_instructions_handler,
+            get_mint_requests_handler,
+            get_burn_requests_handler,
+            get_transfer_preapprovals_handler,
+            get_transfer_factories_handler,
+            get_holdings_handler,
+            query_contracts_handler,
+            get_packages,
+            propose_action,
+            confirm_action,
+            execute_action,
+            expire_confirmation,
+            cancel_confirmation,
+            cancel_proposal,
+            get_governance_audit,
+            get_governance_chain_audit,
+            get_token_standard_contracts,
+            get_coupon_reassignment_delegation,
+            get_reward_status,
+            get_network_info,
+            get_open_mining_round,
+            get_operator_info,
+            get_party_config,
+            save_party_config,
+            discover_member_party,
+        )
+    };
+}
+
+/// `$app` with each named handler mounted, in order.
+macro_rules! mount {
+    ($app:expr; $($name:ident),* $(,)?) => {
+        $app$(.service(handlers::$name))*
+    };
+}
+
+/// The names of the handlers, in order.
+macro_rules! names {
+    ($($name:ident),* $(,)?) => {
+        [$(stringify!($name)),*]
+    };
+}
+
 /// Mounts every handler on a utoipa app, in the order `start_server` uses.
 macro_rules! mount_every_route {
     ($app:expr) => {
-        $app.service(handlers::healthz)
-            .service(handlers::get_network_config)
-            .service(handlers::save_network_config)
-            .service(handlers::get_node_config)
-            .service(handlers::get_decentralized_parties)
-            .service(handlers::get_participants_status)
-            .service(handlers::get_node_health)
-            .service(handlers::compare_peer_packages)
-            .service(handlers::get_vetted_packages)
-            .service(handlers::get_expected_versions)
-            .service(handlers::clear_acs_import_quarantine)
-            .service(handlers::list_former_parties)
-            .service(handlers::preview_former_party_purge)
-            .service(handlers::purge_former_party)
-            .service(handlers::reconnect_after_purge)
-            .service(handlers::dismiss_former_party)
-            .service(handlers::start_kick)
-            .service(handlers::get_kick_status)
-            .service(handlers::cancel_kick)
-            .service(handlers::start_add_party)
-            .service(handlers::get_add_party_status)
-            .service(handlers::cancel_add_party)
-            .service(handlers::start_change_threshold)
-            .service(handlers::get_change_threshold_status)
-            .service(handlers::cancel_change_threshold)
-            .service(handlers::start_rotate_key)
-            .service(handlers::get_rotate_key_status)
-            .service(handlers::cancel_rotate_key)
-            .service(handlers::list_external_parties)
-            .service(handlers::unhost_external_party)
-            .service(handlers::preview_unhost_external_party)
-            .service(handlers::get_unhost_audit)
-            .service(handlers::get_tenant_call_audit)
-            .service(handlers::tenant_prepare)
-            .service(handlers::tenant_execute)
-            .service(handlers::tenant_add_hosts_prepare)
-            .service(handlers::tenant_add_hosts_authorize)
-            .service(handlers::tenant_add_hosts_execute)
-            .service(handlers::tenant_add_hosts_stage)
-            .service(handlers::tenant_add_hosts_publish)
-            .service(handlers::tenant_acs_snapshot)
-            .service(handlers::tenant_acs_import)
-            .service(handlers::tenant_threshold_prepare)
-            .service(handlers::tenant_threshold_authorize)
-            .service(handlers::tenant_threshold_execute)
-            .service(handlers::tenant_local_party_adopt_prepare)
-            .service(handlers::tenant_local_party_adopt_execute)
-            .service(handlers::tenant_party_state)
-            .service(handlers::tenant_unhost)
-            .service(handlers::tenant_status)
-            .service(handlers::start_onboarding)
-            .service(handlers::get_onboarding_status)
-            .service(handlers::cancel_onboarding)
-            .service(handlers::start_contracts)
-            .service(handlers::get_contracts_status)
-            .service(handlers::cancel_contracts)
-            .service(handlers::upload_dars_local)
-            .service(handlers::start_dars)
-            .service(handlers::start_dars_for_package)
-            .service(handlers::get_dars_status)
-            .service(handlers::cancel_dars)
-            .service(handlers::list_workflows)
-            .service(handlers::dismiss_workflow)
-            .service(handlers::retry_workflow)
-            .service(handlers::cancel_workflow_instance)
-            .service(handlers::get_key_status)
-            .service(handlers::get_invitations)
-            .service(handlers::list_handled_invitations)
-            .service(handlers::get_invitation_dar)
-            .service(handlers::accept_invitation)
-            .service(handlers::decline_invitation)
-            .service(handlers::get_auth_config)
-            .service(handlers::get_auth_status)
-            .service(handlers::test_auth)
-            .service(handlers::grant_rights)
-            .service(handlers::get_governance)
-            .service(handlers::get_governance_state)
-            .service(handlers::get_proposals_page)
-            .service(handlers::get_known_members)
-            .service(handlers::get_provider_services_handler)
-            .service(handlers::get_user_services_handler)
-            .service(handlers::get_credential_offers_handler)
-            .service(handlers::get_credentials_handler)
-            .service(handlers::get_registrar_service_requests_handler)
-            .service(handlers::get_provider_configurations_handler)
-            .service(handlers::get_block_list_shards_handler)
-            .service(handlers::get_registrar_services_handler)
-            .service(handlers::get_instruments_handler)
-            .service(handlers::get_transfer_instructions_handler)
-            .service(handlers::get_mint_requests_handler)
-            .service(handlers::get_burn_requests_handler)
-            .service(handlers::get_transfer_preapprovals_handler)
-            .service(handlers::get_transfer_factories_handler)
-            .service(handlers::get_holdings_handler)
-            .service(handlers::query_contracts_handler)
-            .service(handlers::get_packages)
-            .service(handlers::propose_action)
-            .service(handlers::confirm_action)
-            .service(handlers::execute_action)
-            .service(handlers::expire_confirmation)
-            .service(handlers::cancel_confirmation)
-            .service(handlers::cancel_proposal)
-            .service(handlers::get_governance_audit)
-            .service(handlers::get_governance_chain_audit)
-            .service(handlers::get_token_standard_contracts)
-            .service(handlers::get_coupon_reassignment_delegation)
-            .service(handlers::get_reward_status)
-            .service(handlers::get_network_info)
-            .service(handlers::get_open_mining_round)
-            .service(handlers::get_operator_info)
-            .service(handlers::get_party_config)
-            .service(handlers::save_party_config)
-            .service(handlers::discover_member_party)
+        with_every_handler!(mount!($app;))
     };
 }
 
@@ -738,6 +774,31 @@ async fn the_router_hands_each_route_to_a_handler() -> anyhow::Result<()> {
         );
     }
     Ok(())
+}
+
+/// `start_server` mounts the handlers that these tests mount, in the same
+/// order, and wraps them in the auth middleware. Its route chain is read from
+/// the source, because `start_server` cannot run without a node.
+#[test]
+fn start_server_mounts_the_handlers_these_tests_check() {
+    let source = include_str!("startup.rs");
+    let mounted: Vec<&str> = source
+        .lines()
+        .filter_map(|line| {
+            line.trim()
+                .strip_prefix(".service(handlers::")?
+                .strip_suffix(')')
+        })
+        .collect();
+
+    assert_eq!(mounted, with_every_handler!(names!()));
+    assert!(
+        source
+            .lines()
+            .any(|line| !line.trim_start().starts_with("//")
+                && line.contains(".wrap(AuthMiddleware)")),
+        "startup.rs does not wrap the app in AuthMiddleware"
+    );
 }
 
 /// Without the middleware no principal is attached, so the admin check in
