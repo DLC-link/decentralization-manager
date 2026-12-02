@@ -635,6 +635,162 @@ fn governance_confirm_resolves_the_party_and_sends_the_frontend_body() {
     assert_eq!(outcome.value, json!({ "message": "confirmed" }));
 }
 
+/// The reads a typed governance write makes before it posts: resolve the
+/// party, then load its pending actions. This node has confirmed one self
+/// action and one proposal.
+fn mount_pending_governance(fake: &Fake) {
+    fake.token_grant("password", "a-1", 1);
+    fake.mount(
+        Mock::given(method("GET"))
+            .and(path("/decentralized-parties"))
+            .and(query_param("prefix", "alpha"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                "parties": [{ "party_id": ALPHA, "threshold": 2 }],
+            })))
+            .expect(1),
+    );
+    fake.mount(
+        Mock::given(method("GET"))
+            .and(path("/governance/confirmations"))
+            .and(query_param("party_id", ALPHA))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                "threshold": 2,
+                "rules_contract_id": "rules-1",
+                "member_party_id": "me::1220",
+                "actions": [{
+                    "action": { "type": "governance_set_threshold", "new_threshold": 3 },
+                    "confirmations": [
+                        { "contract_id": "c-self-me", "confirming_party": "me::1220", "expires_at": 0 },
+                    ],
+                    "executable_confirmation_cids": [],
+                    "confirmation_count": 1,
+                    "can_execute": false,
+                }],
+                "domain_actions": [{
+                    "proposal_cid": "p-1",
+                    "action_label": "SetupUtility",
+                    "confirmations": [
+                        { "contract_id": "c-dom-me", "confirming_party": "me::1220", "expires_at": 0 },
+                    ],
+                    "confirmation_count": 1,
+                    "can_execute": false,
+                }],
+            })))
+            .expect(1),
+    );
+}
+
+/// `POST route` with exactly `body` answers `{"message": "done"}`, once.
+fn expect_post(fake: &Fake, route: &str, body: Value) {
+    fake.mount(
+        Mock::given(method("POST"))
+            .and(path(route))
+            .and(body_json(body))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({ "message": "done" })))
+            .expect(1),
+    );
+}
+
+#[test]
+fn governance_revoke_posts_this_nodes_confirmation_to_cancel() {
+    // Arrange
+    let fake = Fake::start();
+    mount_pending_governance(&fake);
+    expect_post(
+        &fake,
+        "/governance/cancel",
+        json!({
+            "party_id": ALPHA,
+            "confirmation_cid": "c-dom-me",
+            "governance_type": "core_domain",
+        }),
+    );
+
+    // Act
+    let outcome = run_command(
+        &fake,
+        parse(&[
+            "governance",
+            "revoke",
+            "--party",
+            "alpha",
+            "--proposal",
+            "p-1",
+        ]),
+    )
+    .unwrap();
+
+    // Assert
+    assert_eq!(outcome.value, json!({ "message": "done" }));
+}
+
+#[test]
+fn governance_expire_posts_the_confirmation_and_the_rules_contract() {
+    // Arrange
+    let fake = Fake::start();
+    mount_pending_governance(&fake);
+    expect_post(
+        &fake,
+        "/governance/expire",
+        json!({
+            "party_id": ALPHA,
+            "rules_contract_id": "rules-1",
+            "confirmation_cid": "c-self-me",
+            "governance_type": "core_self",
+        }),
+    );
+
+    // Act
+    let outcome = run_command(
+        &fake,
+        parse(&[
+            "governance",
+            "expire",
+            "--party",
+            "alpha",
+            "--confirmation",
+            "c-self-me",
+        ]),
+    )
+    .unwrap();
+
+    // Assert
+    assert_eq!(outcome.value, json!({ "message": "done" }));
+}
+
+#[test]
+fn governance_cancel_proposal_posts_the_proposal_with_this_nodes_confirmation() {
+    // Arrange
+    let fake = Fake::start();
+    mount_pending_governance(&fake);
+    expect_post(
+        &fake,
+        "/governance/cancel-proposal",
+        json!({
+            "party_id": ALPHA,
+            "proposal_cid": "p-1",
+            "confirmation_cid": "c-dom-me",
+        }),
+    );
+
+    // Act
+    let outcome = run_command(
+        &fake,
+        parse(&[
+            "governance",
+            "cancel-proposal",
+            "--party",
+            "alpha",
+            "--proposal",
+            "p-1",
+        ]),
+    )
+    .unwrap();
+
+    // Assert
+    assert_eq!(outcome.value, json!({ "message": "done" }));
+}
+
 #[cfg(unix)]
 #[test]
 fn grant_rights_takes_the_admin_client_from_the_profile() {
