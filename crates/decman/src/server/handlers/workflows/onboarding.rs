@@ -393,14 +393,14 @@ pub async fn get_onboarding_status(data: web::Data<AppState>) -> impl Responder 
 /// Interpret a peer's reply to a workflow invite.
 ///
 /// Current peers accept invites unconditionally (workflows are multi-instance
-/// now — see the invite arm in `server::mod`), so a current peer always replies
-/// `Ack`, and a pre-`Ack` build is refused by the version gate before it can
-/// reach an invite. The `Busy` arm is therefore a defensive safety net no
-/// current-version peer triggers: were a peer ever to report `Busy`, treating it
-/// as a hard error makes the coordinator fail fast (the spawning task marks the
-/// run Failed with a clear reason) instead of waiting on a peer that will never
-/// join. Any other non-`Ack` reply, or an unparseable one, is logged but
-/// tolerated.
+/// now — see the invite arm in `server::peer_listener::connection`), so a
+/// current peer always replies `Ack`, and a pre-`Ack` build is refused by the
+/// version gate before it can reach an invite. The `Busy` arm is therefore a
+/// defensive safety net no current-version peer triggers: were a peer ever to
+/// report `Busy`, treating it as a hard error makes the coordinator fail fast
+/// (the spawning task marks the run Failed with a clear reason) instead of
+/// waiting on a peer that will never join. Any other non-`Ack` reply, or an
+/// unparseable one, is logged but tolerated.
 pub(super) fn interpret_invite_reply(peer_id: &CantonId, kind: &str, response: &[u8]) -> Result {
     match Message::from_bytes(response) {
         Ok(msg) if msg.msg_type == MessageType::Ack => {
