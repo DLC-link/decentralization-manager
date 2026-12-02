@@ -27,6 +27,7 @@ import { Sidebar, SIDEBAR_WIDTH, SIDEBAR_WIDTH_COLLAPSED } from "./components/Si
 import { PartyList } from "./components/PartyList";
 import { PartyDetail } from "./components/PartyDetail";
 import { FormerPartyDetail } from "./components/FormerPartyDetail";
+import { KmsSignCheckSection } from "./components/KmsSignCheckSection";
 import { NodeHealthCard } from "./components/NodeHealthCard";
 import { NetworkConfigAccordion } from "./components/NetworkConfigAccordion";
 import { BANNER_OFFSET, VersionBanner } from "./components/VersionBanner";
@@ -1552,6 +1553,10 @@ const App = () => {
                   health={nodeHealth}
                   selfLatency={selfLatency}
                 />
+              </Box>
+              <Divider />
+              <Box sx={{ px: "var(--content-pad)", py: 2 }}>
+                <KmsSignCheckSection />
               </Box>
               <Divider />
               {networkConfig ? (

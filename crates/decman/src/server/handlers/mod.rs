@@ -40,7 +40,7 @@ pub(crate) use invitations::{
     accept_invitation, decline_invitation, get_invitation_dar, get_invitations,
     list_handled_invitations,
 };
-pub(crate) use keys::get_key_status;
+pub(crate) use keys::{check_kms_signing, get_key_status};
 pub(crate) use parties::{
     Discovery, DiscoveryGate, MAX_CONCURRENT_DISCOVERIES, clear_acs_import_quarantine,
     compare_peer_packages, discover_and_cache, get_decentralized_parties, get_expected_versions,
