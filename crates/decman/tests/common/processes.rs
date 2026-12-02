@@ -202,7 +202,7 @@ async fn healthz_ok(client: &reqwest::Client, http_port: u16) -> bool {
 ///
 /// HTTP-only by design — the Noise *invite* listener's bound state is not
 /// a reliable signal that DecMan is healthy after a chaos restart. DecMan's
-/// restart-resume path (`src/server/mod.rs`) detects in-progress
+/// restart-resume path (`src/server/recovery.rs`) detects in-progress
 /// `workflow_runs` rows and resumes them as coordinators, which pauses the
 /// Noise invite listener and drops its TCP socket — workflow-specific Noise
 /// servers take exclusive control of port 9000 instead. On devnet, where
@@ -212,7 +212,7 @@ async fn healthz_ok(client: &reqwest::Client, http_port: u16) -> bool {
 /// "ports not bound: http=true noise=false" on G1 (restart_coordinator_resume).
 ///
 /// HTTP listener coming up is the right "DecMan completed bootstrap" signal:
-/// it's bound exactly once in src/server/mod.rs after Canton's participant
+/// it's bound exactly once in src/server/startup.rs after Canton's participant
 /// ID lookup, DB migrations, and the auth/workflow-state init pass. From
 /// that point forward, DecMan is reachable on the HTTP plane; the Noise plane
 /// might or might not be bound depending on what workflow_runs were

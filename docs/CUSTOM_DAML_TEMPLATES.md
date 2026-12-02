@@ -18,7 +18,7 @@ A custom template is fully supported by DecMan when:
 4. It can be confirmed via `POST /governance/confirm` with `governance_type: "core_domain"` (no DecMan code change needed — confirmation works on the `ContractId GovernableAction` produced by step 3).
 5. It can be executed via `POST /governance/execute` with `governance_type: "core_domain"`, producing a `GovernanceExecutionResult` audit record.
 
-Anything beyond that — for example a bespoke proposal type wired into `POST /governance/propose` — requires a server-side change and is out of scope for a "custom" template: a payload struct with its `TemplateInfo` / `DamlProtoEncode` / `Validate` impls under `crates/decman-lib/src/catalog/proposals/`, plus a matching `ProposalType` variant (and its `validate` / `grpc_payload` arms) in `crates/decman/src/server/types.rs`.
+Anything beyond that — for example a bespoke proposal type wired into `POST /governance/propose` — requires a server-side change and is out of scope for a "custom" template: a payload struct with its `TemplateInfo` / `DamlProtoEncode` / `Validate` impls under `crates/decman-lib/src/catalog/proposals/`, plus a matching `ProposalType` variant (and its `validate` / `grpc_payload` arms) in `crates/decman/src/server/types/proposal.rs`.
 
 > **One `GovernanceRules` handles every custom action.** You do **not** deploy a new `GovernanceRules` per new template. A single instance bound to a `governanceParty` matches *any* `ContractId GovernableAction` whose view's `governanceParty` field equals its own — regardless of the underlying template's package, module, or entity name. Custom templates extend an existing governance domain at zero infrastructure cost; the engine is universal.
 
@@ -532,7 +532,7 @@ curl -X POST http://localhost:8080/governance/execute \
 
 If your `executeImpl` exercises a choice on a contract that the governance party can't see by default (typically choice-context entries from an external registry — Canton Coin transfer rules are the canonical case), populate `disclosed_contracts` with the relevant blobs. The standard transfer / accept-transfer proposal paths fetch these from the network registry automatically; bespoke executions need to pass them explicitly.
 
-The wire shape — defined as `DisclosedContractInput` in [`crates/decman/src/server/types.rs`](../crates/decman/src/server/types.rs) — is just `contract_id` plus the base64-encoded `created_event_blob` under the key `blob`. The template id is recovered from the blob server-side; you do not pass it:
+The wire shape — defined as `DisclosedContractInput` in [`crates/decman/src/server/types/mod.rs`](../crates/decman/src/server/types/mod.rs) — is just `contract_id` plus the base64-encoded `created_event_blob` under the key `blob`. The template id is recovered from the blob server-side; you do not pass it:
 
 ```json
 "disclosed_contracts": [
