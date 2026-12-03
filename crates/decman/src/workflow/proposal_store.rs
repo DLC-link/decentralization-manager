@@ -53,9 +53,9 @@ use canton_proto_rs::com::digitalasset::canton::{
         topology_manager_write_service_client::TopologyManagerWriteServiceClient,
     },
 };
-use tonic::transport::Channel;
 
 use crate::{
+    auth::admin_api::AdminChannel,
     canton_id::CantonId,
     config::NodeConfig,
     error::Result,
@@ -379,7 +379,7 @@ enum Attempt {
 
 /// Sign the DNS and then the P2P in `store`, each when there is one.
 async fn sign(
-    channel: &Channel,
+    channel: &AdminChannel,
     store: &StoreId,
     (new_dns, new_p2p): (
         Option<DecentralizedNamespaceDefinition>,
@@ -516,7 +516,7 @@ trait StoreAdmin: Clone + Send + Sync + 'static {
 
 #[derive(Clone)]
 struct CantonStores {
-    channel: Channel,
+    channel: AdminChannel,
 }
 
 impl StoreAdmin for CantonStores {
@@ -768,7 +768,7 @@ fn proposal_request(
 /// synchronizer-store paths: the store holds exactly what the replay put in,
 /// so a missing key will not appear by waiting.
 async fn authorize(
-    channel: &Channel,
+    channel: &AdminChannel,
     request: AuthorizeRequest,
 ) -> Result<SignedTopologyTransaction> {
     TopologyManagerWriteServiceClient::new(channel.clone())
@@ -822,7 +822,7 @@ struct HistoryItem {
 /// A transaction the store refuses is logged and skipped;
 /// [`ensure_seeded_to`] decides afterwards whether the heads came out right.
 async fn seed(
-    channel: &Channel,
+    channel: &AdminChannel,
     synchronizer_id: &str,
     store: &str,
     party_id: &CantonId,
@@ -883,7 +883,7 @@ fn replay_force_flags() -> Vec<i32> {
 /// Read every transaction the synchronizer ever held under `namespace`,
 /// leaving out mappings with a code in `exclude`.
 async fn list_history(
-    channel: &Channel,
+    channel: &AdminChannel,
     synchronizer_id: &str,
     namespace: &str,
     exclude: &[&str],

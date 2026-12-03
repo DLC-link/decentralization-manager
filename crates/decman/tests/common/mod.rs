@@ -1,5 +1,6 @@
 #![allow(dead_code)]
 
+pub mod admin_auth_idp;
 pub mod auth;
 pub mod chaos;
 pub mod db;

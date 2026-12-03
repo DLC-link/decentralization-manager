@@ -19,11 +19,11 @@ use canton_proto_rs::com::digitalasset::canton::{
 use chrono::{DateTime, Utc};
 use prost_types::Timestamp;
 use serde_json::Value;
-use tonic::transport::Channel;
 
 use common::canton_id::CantonId;
 
 use crate::{
+    auth::admin_api::AdminChannel,
     config::NodeConfig,
     utils,
     workflow::{contracts::DarFile, topology},
@@ -338,7 +338,7 @@ fn dar_filename(dar: &DarDescription) -> String {
 /// the synchronizer id and open an admin channel once per peer. This holds both
 /// so a caller pays that cost once.
 pub(crate) struct TopologyReader {
-    client: TopologyManagerReadServiceClient<Channel>,
+    client: TopologyManagerReadServiceClient<AdminChannel>,
     synchronizer_id: String,
 }
 

@@ -12,10 +12,10 @@ use canton_proto_rs::com::digitalasset::canton::crypto::{
     v30::{Signature, SignatureFormat, SigningAlgorithmSpec, SigningPublicKey},
 };
 use ed25519_dalek::{Signature as DalekSignature, Signer, SigningKey, Verifier, VerifyingKey};
-use tonic::transport::Channel;
 use zeroize::Zeroizing;
 
 use crate::{
+    auth::admin_api::AdminChannel,
     canton_id::CantonId,
     config::NodeConfig,
     error::Result,
@@ -39,7 +39,7 @@ const ED25519_PRIVATE_KEY_LENGTH: u8 = 0x20;
 pub struct VaultExportSigner {
     /// Admin-API channel (carries the configured TLS settings), built by
     /// `select_signer` from `NodeConfig::admin_channel`.
-    admin_channel: Channel,
+    admin_channel: AdminChannel,
     /// The protocol version the export is serialized in; see
     /// [`export_protocol_version`].
     protocol_version: i32,
@@ -47,7 +47,7 @@ pub struct VaultExportSigner {
 }
 
 impl VaultExportSigner {
-    pub fn new(admin_channel: Channel, protocol_version: i32) -> Self {
+    pub fn new(admin_channel: AdminChannel, protocol_version: i32) -> Self {
         Self {
             admin_channel,
             protocol_version,
@@ -115,7 +115,7 @@ pub fn key_download_disabled(error: &SigningError) -> bool {
 /// node sets `canton.parameters.enable-key-download`, or when no 32-byte
 /// sequence in the export produces the public key.
 pub async fn export_private_key(
-    admin_channel: &Channel,
+    admin_channel: &AdminChannel,
     key: &SigningKeyContext,
     protocol_version: i32,
 ) -> Result<Zeroizing<[u8; 32]>, SigningError> {

@@ -87,11 +87,20 @@ All configuration is supplied via `DECPM_*` environment variables. The key ones:
 | `DECPM_CANTON_ADMIN_TLS_CA_CERT` | PEM of the CA that issued the Admin API certificate, when it is a private one | _(platform trust store)_ |
 | `DECPM_CANTON_LEDGER_TLS` | Speak TLS to the Canton Ledger API | `false` |
 | `DECPM_CANTON_LEDGER_TLS_CA_CERT` | PEM of the CA that issued the Ledger API certificate | _(platform trust store)_ |
+| `DECPM_CANTON_ADMIN_AUTH_URL` | OIDC discovery URL of the IdP that issues Admin API tokens | _(none: no token)_ |
+| `DECPM_CANTON_ADMIN_AUTH_CLIENT_ID` | OAuth2 client that DecMan logs in as for the Admin API | _(none)_ |
+| `DECPM_CANTON_ADMIN_AUTH_CLIENT_SECRET` | Secret of that client | _(none)_ |
+| `DECPM_CANTON_ADMIN_AUTH_AUDIENCE` | The participant's `adminApi.auth.targetAudience` | _(none)_ |
 
 Both Canton channels default to plaintext h2c, which is what a participant
 reachable only over a trusted private network serves. If yours has TLS
 enabled, set the flags above; mTLS and certificate-name overrides are covered
 in the [README](README.md#tls-to-the-participant).
+
+A participant on Splice 0.11.0 or later requires a token on its Admin API by
+default. Set the four `DECPM_CANTON_ADMIN_AUTH_*` variables before the check
+is on. The [README](README.md#admin-api-authentication) shows how to create
+the client.
 
 Instead of `-e` flags, you can place a `.env` file in the directory given by
 `--dir` / `DECPM_DIR` (its root — not the `data/` subfolder). It is loaded

@@ -61,6 +61,15 @@ P2_CANTON_ADMIN=2902
 P3_CANTON_LEDGER=4901
 P3_CANTON_ADMIN=4902
 
+# The canton_admin_auth phase turns on the SV participant's (P3's) Admin API
+# check. The participant then accepts only HS256 tokens signed with this
+# secret, for this audience, from these users. The phase's fake IdP issues
+# DecMan's tokens, and Splice's SV apps sign their own. Exported for the phase.
+export LOCALNET_ADMIN_AUTH_SECRET="decman-it-admin-api-hmac-secret"
+export LOCALNET_ADMIN_AUTH_AUDIENCE="decman-it-admin-api"
+export LOCALNET_ADMIN_AUTH_DECMAN_USER="decman-it-admin"
+LOCALNET_ADMIN_AUTH_SPLICE_USER="localnet-sv-splice"
+
 # The SV participant (P3) keeps its keys in a mock AWS KMS, which
 # localnet-kms.yaml starts. The suite therefore runs DecMan's KMS path: the
 # custody rule sees real KMS key ids, and P3 signs its deploys through
@@ -324,6 +333,73 @@ EOF
     }
 }
 
+# Wire the SV participant's Admin API auth, with the check off. Canton reads
+# admin-auth.conf from its sv profile directory, which stays empty until the
+# canton_admin_auth phase turns the check on. Splice's SV apps share one
+# participant client, which signs a token for every Admin API call. A
+# participant without the check ignores it, so the apps keep working when the
+# check comes on. The bundle stays cached between runs, so every bring-up
+# empties Canton's file again. Idempotent.
+configure_localnet_admin_auth() {
+    local canton_conf="$LOCALNET_COMPOSE_DIR/conf/canton/app.conf"
+    local splice_conf="$LOCALNET_COMPOSE_DIR/conf/splice/app.conf"
+    local include='include file("/app/sv/on/admin-auth.conf")'
+    for conf in "$canton_conf" "$splice_conf"; do
+        grep -qF "$include" "$conf" || printf '
+%s
+' "$include" >> "$conf"
+    done
+    : > "$LOCALNET_COMPOSE_DIR/conf/canton/sv/admin-auth.conf"
+    cat > "$LOCALNET_COMPOSE_DIR/conf/splice/sv/admin-auth.conf" <<EOF
+_sv_participant_client.admin-api.auth-config = {
+  type = "self-signed"
+  user = "$LOCALNET_ADMIN_AUTH_SPLICE_USER"
+  audience = "$LOCALNET_ADMIN_AUTH_AUDIENCE"
+  secret = "$LOCALNET_ADMIN_AUTH_SECRET"
+}
+EOF
+    grep -qF "$include" "$canton_conf" && grep -qF "$include" "$splice_conf" || {
+        echo "Failed to wire the SV participant's Admin API auth" >&2
+        return 1
+    }
+}
+
+# Turn on the SV participant's Admin API check and restart Canton. Both users
+# get the services that Splice's participant image allows a listed user, so
+# the phase shows that DecMan needs no more than that.
+enable_localnet_admin_auth() {
+    cat > "$LOCALNET_COMPOSE_DIR/conf/canton/sv/admin-auth.conf" <<EOF
+_localnet_admin_api_services = [
+  "com.digitalasset.canton.admin.participant.v30.PackageService",
+  "com.digitalasset.canton.admin.participant.v30.ParticipantRepairService",
+  "com.digitalasset.canton.admin.participant.v30.ParticipantStatusService",
+  "com.digitalasset.canton.admin.participant.v30.PartyManagementService",
+  "com.digitalasset.canton.admin.participant.v30.PruningService",
+  "com.digitalasset.canton.admin.participant.v30.SynchronizerConnectivityService",
+  "com.digitalasset.canton.admin.participant.v30.TrafficControlService",
+  "com.digitalasset.canton.connection.v30.ApiInfoService",
+  "com.digitalasset.canton.crypto.admin.v30.VaultService",
+  "com.digitalasset.canton.time.admin.v30.SynchronizerTimeService",
+  "com.digitalasset.canton.topology.admin.v30.IdentityInitializationService",
+  "com.digitalasset.canton.topology.admin.v30.TopologyAggregationService",
+  "com.digitalasset.canton.topology.admin.v30.TopologyManagerReadService",
+  "com.digitalasset.canton.topology.admin.v30.TopologyManagerWriteService",
+]
+canton.participants.sv.admin-api.auth-services = [{
+  type = unsafe-jwt-hmac-256
+  secret = "$LOCALNET_ADMIN_AUTH_SECRET"
+  target-audience = "$LOCALNET_ADMIN_AUTH_AUDIENCE"
+  users = [
+    { user-id = "$LOCALNET_ADMIN_AUTH_DECMAN_USER", allowed-services = \${_localnet_admin_api_services} },
+    { user-id = "$LOCALNET_ADMIN_AUTH_SPLICE_USER", allowed-services = \${_localnet_admin_api_services} },
+  ]
+}]
+EOF
+    echo "Restarting Canton with the SV participant's Admin API check on..."
+    localnet_compose restart canton
+    localnet_compose up -d --wait canton splice postgres
+}
+
 # Turn Canton's key export off again and restart Canton, so its participants
 # refuse every export. The key_download_off phase runs this last, to show that
 # a deploy then signs from DecMan's key store.
@@ -364,6 +440,7 @@ start_localnet() {
     configure_localnet_repair
     configure_localnet_key_download
     configure_localnet_kms
+    configure_localnet_admin_auth
 
     echo "Starting localnet..."
     # Only start the services our tests actually use. The 3 active profiles

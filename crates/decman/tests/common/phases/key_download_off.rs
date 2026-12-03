@@ -12,9 +12,9 @@
 //! completes without an export, and a deploy that P1 coordinates signs with
 //! the new key.
 //!
-//! It runs last because it restarts Canton and leaves key download off. By
-//! then `add_party_missing_dar` has kicked P3, so the party is P1 and P2, and
-//! both signed that phase's deploy.
+//! It runs near the end because it restarts Canton and leaves key download
+//! off. Only `canton_admin_auth` follows. By then `add_party_missing_dar` has
+//! kicked P3, so the party is P1 and P2, and both signed that phase's deploy.
 
 use std::{path::Path, time::Duration};
 

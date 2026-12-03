@@ -36,7 +36,7 @@ use serde::Serialize;
 use tokio::sync::Mutex;
 use tonic::transport::Channel;
 
-use crate::config::NodeConfig;
+use crate::{auth::admin_api::AdminChannel, config::NodeConfig};
 
 /// How long a probe snapshot is served before the next caller re-probes.
 ///
@@ -257,7 +257,7 @@ struct CacheInner {
     /// Connected channels, kept so a probe measures the RPC rather than a
     /// fresh TCP + TLS handshake. Cleared whenever a probe fails to reach the
     /// endpoint, so the next attempt redials.
-    admin: Option<Channel>,
+    admin: Option<AdminChannel>,
     ledger: Option<Channel>,
 }
 
@@ -385,7 +385,7 @@ fn timed_out() -> String {
 
 async fn probe_admin_api(
     config: &NodeConfig,
-    slot: &mut Option<Channel>,
+    slot: &mut Option<AdminChannel>,
 ) -> (LinkHealth, Option<ParticipantStatusResponse>) {
     // The deadline wraps the connect too, not just the RPC. `slot` is emptied
     // before the connect, so a probe that times out leaves nothing cached and
@@ -398,7 +398,7 @@ async fn probe_admin_api(
 
 async fn admin_status(
     config: &NodeConfig,
-    slot: &mut Option<Channel>,
+    slot: &mut Option<AdminChannel>,
 ) -> (LinkHealth, Option<ParticipantStatusResponse>) {
     let channel = match slot.take() {
         Some(channel) => channel,
@@ -859,6 +859,28 @@ mod tests {
             elapsed < PROBE_TIMEOUT + Duration::from_millis(750),
             "snapshot took {elapsed:?}, past the concurrent {PROBE_TIMEOUT:?} bound"
         );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn an_admin_probe_that_gets_no_token_reports_the_admin_api_unreachable()
+    -> anyhow::Result<()> {
+        use crate::{
+            auth::admin_api::{AdminApiAuth, unreachable_idp},
+            signing::{custody::SoftwareKeys, fake_admin_api::FakeAdminApi},
+        };
+
+        let fake = FakeAdminApi::start(vec![]).await?;
+        let mut node = fake.node(SoftwareKeys::Refused, false).await?;
+        node.config.canton.admin_api_auth = Some(Arc::new(AdminApiAuth::new(unreachable_idp())?));
+
+        let (link, participant) = admin_status(&node.config, &mut None).await;
+
+        assert!(!link.reachable, "{link:?}");
+        let error = link.error.unwrap_or_default();
+        assert!(error.contains("127.0.0.1:1"), "{error}");
+        assert!(participant.is_none());
+        assert!(fake.authorization_headers().is_empty());
         Ok(())
     }
 
