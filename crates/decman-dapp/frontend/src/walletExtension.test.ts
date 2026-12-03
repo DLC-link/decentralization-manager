@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest'
 
-import { toHex } from './mock/keys'
+import { toHex } from './format'
 import { FakeNetwork, FakeParticipant, LedgerRefusal } from './test/fakeParticipants'
 import { FakeWalletExtension, FakeWindow, ORIGIN, newAccount } from './test/fakeWalletExtension'
 import {

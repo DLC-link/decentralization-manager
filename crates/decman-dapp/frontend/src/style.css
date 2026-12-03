@@ -161,14 +161,6 @@ dd {
   font-weight: 500;
 }
 
-.row {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 10px;
-  align-items: center;
-  max-width: none;
-}
-
 label.inline {
   display: flex;
   gap: 8px;
@@ -190,7 +182,8 @@ legend {
 }
 
 input,
-select {
+select,
+textarea {
   font: inherit;
   color: inherit;
   padding: 7px 10px;
@@ -200,7 +193,8 @@ select {
 }
 
 input:focus,
-select:focus {
+select:focus,
+textarea:focus {
   outline: 2px solid var(--accent);
   outline-offset: -1px;
 }
@@ -213,6 +207,15 @@ input[type='checkbox'] {
 
 select {
   max-width: 100%;
+}
+
+/* Signing info is JSON that owners copy and paste whole. */
+textarea.signing-info {
+  width: 100%;
+  font-family: ui-monospace, 'SF Mono', Menlo, Consolas, monospace;
+  font-size: 0.85rem;
+  word-break: break-all;
+  resize: vertical;
 }
 
 /* Buttons. Form and action buttons are the primary ones. */
@@ -451,6 +454,13 @@ ul {
   color: var(--accent-text);
 }
 
+/* The login page has no sidebar. */
+.login {
+  max-width: 560px;
+  margin: 48px auto;
+  padding: 0 16px;
+}
+
 .sidebar-foot {
   margin-top: auto;
   display: grid;
@@ -497,7 +507,7 @@ button.ghost:hover:not(:disabled) {
   font-size: 1.25rem;
 }
 
-.acting {
+.owner {
   display: flex;
   align-items: center;
   gap: 8px;

@@ -91,6 +91,8 @@ export class FakeWalletExtension {
   readonly id: string
   readonly name: string
   account: FakeAccount
+  /** A key that signs in place of the selected account's, like a faulty wallet. */
+  signingAccount: FakeAccount | null = null
   /** The node that the wallet's gateway reaches for ledgerApi. */
   node: FakeParticipant | null = null
   connected = false
@@ -210,7 +212,8 @@ export class FakeWalletExtension {
     }
     const transactions = (p.message as unknown[]).map((m) => fromBase64(String(m)))
     const hash = await multiTransactionHash(transactions)
-    const signature = new Uint8Array(await crypto.subtle.sign({ name: 'Ed25519' }, this.account.keys.privateKey, hash))
+    const { privateKey } = (this.signingAccount ?? this.account).keys
+    const signature = new Uint8Array(await crypto.subtle.sign({ name: 'Ed25519' }, privateKey, hash))
     this.signatures.push(signature)
     return signature
   }
