@@ -2,7 +2,6 @@ import { useEffect, useState } from 'react'
 
 import { shortUid } from './format'
 import { setActingWallet } from './mock/actions'
-import { isSimulated, setSimulated } from './mock/participants'
 import { actingWallet, resetState, useAppState } from './mock/store'
 import { NewParty } from './pages/NewParty'
 import { Parties, PartyDetail } from './pages/Parties'
@@ -36,7 +35,6 @@ const TITLES: Record<string, string> = {
 export function App() {
   const state = useAppState()
   const acting = actingWallet(state)
-  const [simulated, setSimulatedState] = useState(isSimulated)
   const [route, navigate] = useHashRoute()
   const openParty = (partyId: string) => navigate(`party/${partyId}`)
   const pending = state.proposals.filter((p) => p.status === 'collecting').length
@@ -70,18 +68,6 @@ export function App() {
           ))}
         </nav>
         <div className="sidebar-foot">
-          <label className="switch">
-            <input
-              type="checkbox"
-              checked={simulated}
-              onChange={(e) => {
-                setSimulated(e.target.checked)
-                setSimulatedState(e.target.checked)
-              }}
-            />
-            <span className="track" />
-            Simulated participants
-          </label>
           <button
             className="ghost"
             onClick={() => {
@@ -118,11 +104,7 @@ export function App() {
         </header>
         <div className="page">
           <p className="banner">
-            {simulated
-              ? 'New wallets and covalidators use simulated participants.'
-              : 'New wallets and covalidators use real participants through the JSON Ledger API.'}{' '}
-            Records marked Simulated never reach a participant.
-            Generated owner keys stay in this browser and stand in for wallets. An owner can keep their key in a wallet
+            Wallets and covalidators use real participants through the JSON Ledger API. Generated owner keys stay in this browser and stand in for wallets. An owner can keep their key in a wallet
             extension instead.
           </p>
           {route === 'wallets' && <Wallets />}

@@ -4,7 +4,7 @@ import { LOCALNET_PARTICIPANTS, LOCALNET_TOKEN } from '../localnet'
 import { setActingWallet } from '../mock/actions'
 import { useAppState, type ParticipantLink } from '../mock/store'
 import { addCovalidator, createExtensionWallet, createWallet, replaceToken } from '../onboarding'
-import { Badge, EmptyState, ErrorText, Hex, Person, Section, SimulatedBadge, Uid, useAction } from '../ui'
+import { Badge, EmptyState, ErrorText, Hex, Person, Section, Uid, useAction } from '../ui'
 import { discoverWalletExtensions, type WalletExtension } from '../walletExtension'
 
 export function Wallets() {
@@ -50,7 +50,7 @@ export function Wallets() {
                       ) : (
                         <button onClick={() => setActingWallet(wallet.id)}>Act as</button>
                       )}
-                      {!wallet.participant.simulated && <ReplaceToken recordId={wallet.id} />}
+                      <ReplaceToken recordId={wallet.id} />
                     </div>
                   </td>
                 </tr>
@@ -91,7 +91,9 @@ export function Wallets() {
                   <td>
                     <ParticipantCell link={covalidator.participant} />
                   </td>
-                  <td>{!covalidator.participant.simulated && <ReplaceToken recordId={covalidator.id} />}</td>
+                  <td>
+                    <ReplaceToken recordId={covalidator.id} />
+                  </td>
                 </tr>
               ))}
             </tbody>
@@ -157,7 +159,7 @@ function TokenEditor({ recordId, onClose }: { recordId: string; onClose: () => v
 function ParticipantCell({ link }: { link: ParticipantLink }) {
   return (
     <span title={link.apiUrl}>
-      <Uid value={link.participantId} /> {link.simulated && <SimulatedBadge />}
+      <Uid value={link.participantId} />
     </span>
   )
 }
