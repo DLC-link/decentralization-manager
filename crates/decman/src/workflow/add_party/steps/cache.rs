@@ -163,7 +163,10 @@ pub async fn accepted_owner_key(db: &SqlitePool, instance_name: &str) -> Result<
 
 #[cfg(test)]
 mod tests {
-    use canton_proto_rs::com::digitalasset::canton::protocol::v30::party_to_participant::HostingParticipant;
+    use canton_proto_rs::com::digitalasset::canton::{
+        crypto::v30::SigningPublicKey, protocol::v30::party_to_participant::HostingParticipant,
+    };
+    use prost::Message;
 
     use super::*;
     use crate::db::{
@@ -331,6 +334,191 @@ mod tests {
             AddedMemberRecord::Refused(OwnerKeyRefusal::HeldBy(NODE2.to_string()))
         );
         assert!(new_member_row(&pool, &party_id).await?.is_none());
+        Ok(())
+    }
+
+    /// A resumed run, or the coordinator and a peer on one node, records the
+    /// same key twice. The second record gives the same result and the same
+    /// rows.
+    #[sqlx::test(migrator = "MIGRATOR")]
+    async fn a_repeated_record_is_idempotent(pool: SqlitePool) -> Result {
+        let party_id = seed(&pool).await?;
+        let head = (hosting(&[NODE1, NODE2, NEW]), owners(&["k1", "k2", "k3"]));
+
+        for _ in 0..2 {
+            let recorded = record_against_head(
+                &pool,
+                &party_id,
+                (&head.0, &head.1),
+                &CantonId::parse(NEW)?,
+                "k3",
+            )
+            .await?;
+            assert_eq!(recorded, AddedMemberRecord::Recorded);
+        }
+
+        let rows = pool.get_dec_party_participants(&party_id).await?;
+        assert_eq!(rows.len(), 3);
+        let keys: Vec<(String, Option<String>)> = rows
+            .into_iter()
+            .map(|row| (row.participant_uid, row.owner_key))
+            .collect();
+        assert!(keys.contains(&(NEW.to_string(), Some("k3".to_string()))));
+        let claims: Vec<(String, Option<String>)> = pool
+            .get_dec_party_owners(&party_id)
+            .await?
+            .into_iter()
+            .map(|owner| (owner.owner_key, owner.participant_uid))
+            .collect();
+        assert_eq!(
+            claims
+                .iter()
+                .filter(|(key, _)| key == "k3")
+                .collect::<Vec<_>>(),
+            vec![&("k3".to_string(), Some(NEW.to_string()))]
+        );
+        Ok(())
+    }
+
+    /// A node that never cached the party has no rows to add to. The step
+    /// reports that and writes nothing, so the next refresh fills the cache.
+    #[sqlx::test(migrator = "MIGRATOR")]
+    async fn an_uncached_party_is_left_to_the_next_refresh(pool: SqlitePool) -> Result {
+        let party_id = CantonId::parse(&format!("net-b::{TEST_NS}"))?;
+
+        let recorded = record_against_head(
+            &pool,
+            &party_id,
+            (&hosting(&[NODE1, NODE2, NEW]), &owners(&["k1", "k2", "k3"])),
+            &CantonId::parse(NEW)?,
+            "k3",
+        )
+        .await?;
+
+        assert_eq!(recorded, AddedMemberRecord::PartyNotCached);
+        assert!(pool.get_dec_party_participants(&party_id).await?.is_empty());
+        assert!(pool.get_dec_party_owners(&party_id).await?.is_empty());
+        Ok(())
+    }
+
+    /// A key that another participant claimed, as an owner that hosts
+    /// nothing, stays with that claimant.
+    #[sqlx::test(migrator = "MIGRATOR")]
+    async fn a_claimed_key_is_not_given_to_the_new_member(pool: SqlitePool) -> Result {
+        let party_id = seed(&pool).await?;
+        let claimant =
+            "node9::12209999999999999999999999999999999999999999999999999999999999999999";
+        let mut tx = pool.begin_transaction().await?;
+        tx.replace_dec_party_owners(&party_id, &owners(&["k1", "k2", "k3"]))
+            .await?;
+        tx.update_owner_claim(&party_id, "k3", claimant).await?;
+        Commitable::commit(tx).await?;
+
+        let recorded = record_against_head(
+            &pool,
+            &party_id,
+            (&hosting(&[NODE1, NODE2, NEW]), &owners(&["k1", "k2", "k3"])),
+            &CantonId::parse(NEW)?,
+            "k3",
+        )
+        .await?;
+
+        assert_eq!(
+            recorded,
+            AddedMemberRecord::Refused(OwnerKeyRefusal::HeldBy(claimant.to_string()))
+        );
+        assert!(new_member_row(&pool, &party_id).await?.is_none());
+        Ok(())
+    }
+
+    /// Add a workflow run row, so that artifacts of `instance` can be
+    /// stored.
+    async fn insert_run(pool: &SqlitePool, instance: &str) -> Result {
+        sqlx::query(
+            "INSERT INTO workflow_runs \
+             (instance_name, kind, role, status, current_step, step_index, step_total, \
+              config_json, expected_peers_json, completed_peers_json, created_at, updated_at) \
+             VALUES (?, 'AddParty', 'Coordinator', 'inprogress', 'Complete', 0, 1, \
+                     '{}', '[]', '[]', 0, 0)",
+        )
+        .bind(instance)
+        .execute(pool)
+        .await?;
+        Ok(())
+    }
+
+    fn signing_key(seed: u8) -> SigningPublicKey {
+        SigningPublicKey {
+            public_key: vec![seed; 32],
+            ..Default::default()
+        }
+    }
+
+    /// The coordinator records the fingerprint of the first key in the new
+    /// member's upload, its namespace key. The second key is its Daml key.
+    #[sqlx::test(migrator = "MIGRATOR")]
+    async fn the_new_members_namespace_is_its_first_uploaded_key(pool: SqlitePool) -> Result {
+        insert_run(&pool, "add-1").await?;
+        let (namespace, daml) = (signing_key(1), signing_key(2));
+        let mut payload = namespace.encode_length_delimited_to_vec();
+        payload.extend(daml.encode_length_delimited_to_vec());
+        pool.write_artifact(
+            "add-1",
+            artifact_kinds::PEER_PUBLIC_KEYS,
+            Some(NEW),
+            &payload,
+        )
+        .await?;
+
+        let found = new_member_namespace(&pool, "add-1", &CantonId::parse(NEW)?).await?;
+
+        assert_eq!(found, utils::compute_fingerprint(&namespace).to_string());
+        assert_ne!(found, utils::compute_fingerprint(&daml).to_string());
+        Ok(())
+    }
+
+    /// Without an upload from the new member, or with an empty one, there is
+    /// no key to record.
+    #[sqlx::test(migrator = "MIGRATOR")]
+    async fn a_missing_or_empty_upload_gives_no_namespace(pool: SqlitePool) -> Result {
+        insert_run(&pool, "add-1").await?;
+        let new_member = CantonId::parse(NEW)?;
+
+        let missing = new_member_namespace(&pool, "add-1", &new_member)
+            .await
+            .err()
+            .ok_or_else(|| anyhow::anyhow!("a missing upload gave a namespace"))?;
+        assert!(format!("{missing}").contains("missing"), "{missing}");
+
+        pool.write_artifact("add-1", artifact_kinds::PEER_PUBLIC_KEYS, Some(NEW), &[])
+            .await?;
+        let empty = new_member_namespace(&pool, "add-1", &new_member)
+            .await
+            .err()
+            .ok_or_else(|| anyhow::anyhow!("an empty upload gave a namespace"))?;
+        assert!(format!("{empty}").contains("holds no key"), "{empty}");
+        Ok(())
+    }
+
+    /// A peer reads back the owner that its proposal check stored, and reads
+    /// nothing when the check stored none.
+    #[sqlx::test(migrator = "MIGRATOR")]
+    async fn a_peer_reads_back_the_owner_it_accepted(pool: SqlitePool) -> Result {
+        insert_run(&pool, "add-1").await?;
+        assert_eq!(accepted_owner_key(&pool, "add-1").await?, None);
+
+        pool.write_artifact(
+            "add-1",
+            artifact_kinds::ADD_PARTY_ACCEPTED_OWNER_KEY,
+            None,
+            b"1220abcd",
+        )
+        .await?;
+
+        assert_eq!(
+            accepted_owner_key(&pool, "add-1").await?.as_deref(),
+            Some("1220abcd")
+        );
         Ok(())
     }
 

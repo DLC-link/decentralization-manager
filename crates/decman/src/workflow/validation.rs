@@ -4590,6 +4590,120 @@ mod tests {
         Ok(())
     }
 
+    /// The case that request 1 of #624 is for. p3 joined by an add-party and
+    /// stays; the kick removes p2. A peer with no key on record for p3 cannot
+    /// tell whether p2's named key is p3's, so it refuses with a typed
+    /// refusal. Once the add-party records p3's key, the same kick passes.
+    #[sqlx::test(migrator = "crate::db::MIGRATOR")]
+    async fn a_kick_passes_once_the_staying_new_members_key_is_recorded(
+        pool: SqlitePool,
+    ) -> Result {
+        use crate::db::{
+            rows::{AddedMemberRecord, DecPartyParticipantRow, DecPartyRow},
+            schema::{Commitable, SchemaWrite},
+        };
+
+        let (p1, p2, p3) = (
+            canton_id("p1", 1)?,
+            canton_id("p2", 2)?,
+            canton_id("p3", 3)?,
+        );
+        let party = canton_id("party", 9)?;
+        // The cache as a refresh before the add-party left it: p1 and p2
+        // with their keys, and no row for p3.
+        let host = |uid: &CantonId, key: &str| DecPartyParticipantRow {
+            dec_party_id: party.to_string(),
+            participant_uid: uid.to_string(),
+            permission: "confirmation".to_string(),
+            owner_key: Some(key.to_string()),
+            signing_key: None,
+        };
+        let mut tx = pool.begin_transaction().await?;
+        tx.upsert_dec_party(&DecPartyRow {
+            party_id: party.to_string(),
+            prefix: "party".to_string(),
+            threshold: 2,
+            updated_at: 0,
+            my_owner_key: None,
+            confirmation_threshold: None,
+        })
+        .await?;
+        tx.replace_dec_party_owners(&party, &owners(&["a", "b"]))
+            .await?;
+        tx.replace_dec_party_participants(&party, &[host(&p1, "a"), host(&p2, "b")])
+            .await?;
+        Commitable::commit(tx).await?;
+
+        let kick = PeerExpectations {
+            kind: WorkflowKind::Kick,
+            dec_party_id: Some(party.clone()),
+            ..expectations(vec![p1.clone(), p3.clone()], p1.clone())
+        };
+        let head = StubHead {
+            dns: Some((2, namespace(&["a", "b", "c"]))),
+            p2p: Some((
+                5,
+                PartyToParticipant {
+                    party_signing_keys: Some(signing_keys(3, 2)),
+                    ..p2p("party", &[p1.clone(), p2.clone(), p3.clone()], 2)
+                },
+            )),
+            legacy_keys: None,
+        };
+        let mut kept_keys = signing_keys(3, 1);
+        kept_keys.keys.remove(1);
+        let proposal = PartyToParticipant {
+            party_signing_keys: Some(kept_keys),
+            ..p2p("party", &[p1.clone(), p3.clone()], 1)
+        };
+        let kicked = p2.to_string();
+        let check = |records: OwnerRecords| {
+            let (head, proposal, kicked, party) = (&head, &proposal, &kicked, &party);
+            async move {
+                check_against_head(
+                    head,
+                    WorkflowKind::Kick,
+                    party,
+                    (3, &namespace(&["a", "c"])),
+                    (6, proposal),
+                    None,
+                    Departing {
+                        participant: Some(kicked),
+                        owner_key: Some("b"),
+                        records: Some(&records),
+                    },
+                )
+                .await
+            }
+        };
+
+        let before = kick.owner_records(&pool, &party, None).await?;
+        let Err(error) = check(before).await else {
+            anyhow::bail!("a staying host without a recorded key must be refused");
+        };
+        assert!(is_owner_record_refusal(&error), "untyped refusal: {error}");
+        assert!(
+            error
+                .to_string()
+                .contains(&format!("no current owner key on record for {p3}")),
+            "{error}"
+        );
+
+        let mut tx = pool.begin_transaction().await?;
+        let recorded = tx
+            .record_added_member(&party, &p3.to_string(), "confirmation", "c")
+            .await?;
+        Commitable::commit(tx).await?;
+        assert_eq!(recorded, AddedMemberRecord::Recorded);
+
+        let after = kick.owner_records(&pool, &party, None).await?;
+        assert_eq!(
+            after.host_keys.get(&p3.to_string()).map(String::as_str),
+            Some("c")
+        );
+        check(after).await
+    }
+
     #[tokio::test]
     async fn an_add_party_hosts_at_most_one_new_participant() -> Result {
         let one = [
