@@ -1,3 +1,5 @@
+import { useState } from 'react'
+
 import { isValidSignature } from '../checks'
 import { actingWallet, useAppState, type HostResult, type Proposal, type Wallet } from '../mock/store'
 import {
@@ -80,6 +82,8 @@ function ProposalCard({
   onOpenParty: (partyId: string) => void
 }) {
   const [error, run] = useAction()
+  // A wallet extension may wait minutes for the owner's approval.
+  const [signing, setSigning] = useState(false)
   let checked: ReturnType<typeof recheckProposal>
   try {
     checked = recheckProposal(proposal)
@@ -227,8 +231,22 @@ function ProposalCard({
       ) : (
         <div className="actions">
           {actingIsOwner && !actingVerified && (
-            <button onClick={() => run(() => signProposal(proposal.id, acting))}>
-              {actingStoredBadly ? 'Sign again' : 'Sign'} as {acting.name}
+            <button
+              disabled={signing}
+              onClick={() =>
+                run(async () => {
+                  setSigning(true)
+                  try {
+                    await signProposal(proposal.id, acting)
+                  } finally {
+                    setSigning(false)
+                  }
+                })
+              }
+            >
+              {signing && acting.kind === 'extension'
+                ? `Waiting for ${acting.providerName}…`
+                : `${actingStoredBadly ? 'Sign again' : 'Sign'} as ${acting.name}`}
             </button>
           )}
           {actingIsOwner && !actingVerified && !actingIsProposer && canEnd && (

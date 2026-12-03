@@ -204,7 +204,11 @@ export function NewParty({ onCreated }: { onCreated: () => void }) {
           the real topology transactions, and the other owners sign after.
         </p>
         <button disabled={'error' in check || busy} onClick={create}>
-          {busy ? 'Asking the participant…' : `Propose and sign as ${acting?.name ?? '…'}`}
+          {busy
+            ? acting?.kind === 'extension'
+              ? `Asking the participant, then ${acting.providerName}…`
+              : 'Asking the participant…'
+            : `Propose and sign as ${acting?.name ?? '…'}`}
         </button>
         <ErrorText error={error} />
       </Section>
