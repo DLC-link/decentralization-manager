@@ -996,6 +996,27 @@ impl<S: WorkflowStep + 'static> NoiseServer<S> {
         let status = String::from_utf8_lossy(&payload);
         tracing::info!("Handling status update from {peer_id}: {status}");
 
+        if S::kind() == WorkflowKind::AddParty
+            && payload == crate::workflow::add_party::COMPLETION_STATUS
+            && self.workflow_state.current_step().await.to_command()
+                == Some(MessageType::Disconnect)
+            && self.workflow_state.expected_peers().contains(&peer_id)
+            && let Err(error) = self
+                .workflow_state
+                .write_peer_artifact(
+                    crate::workflow::add_party::COMPLETION_ARTIFACT,
+                    &peer_id,
+                    &payload,
+                )
+                .await
+        {
+            tracing::error!("Failed to store completion acknowledgement from {peer_id}: {error:#}");
+            return Ok(Message::new(
+                MessageType::Error,
+                b"Could not store completion acknowledgement".to_vec(),
+            ));
+        }
+
         if !self
             .workflow_state
             .peer_completed_if(peer_id.clone(), |step| step.accepts_status(&payload))
@@ -1150,6 +1171,98 @@ mod tests {
             schema::{Commitable, SchemaWrite},
         },
     };
+
+    #[sqlx::test(migrator = "MIGRATOR")]
+    async fn add_party_disconnect_ack_is_durable_and_expected(
+        db: SqlitePool,
+    ) -> anyhow::Result<()> {
+        let expected = CantonId::new("p1".into(), Namespace::new([1; NAMESPACE_LENGTH]));
+        let unexpected = CantonId::new("p2".into(), Namespace::new([2; NAMESPACE_LENGTH]));
+        sqlx::query(
+            "INSERT INTO workflow_runs (instance_name, kind, role, status,
+            current_step, step_index, step_total, config_json, expected_peers_json,
+            completed_peers_json, created_at, updated_at)
+            VALUES ('completion', 'AddParty', 'Coordinator', 'inprogress', 'Complete',
+            13, 14, '{}', ?, '[]', 0, 0)",
+        )
+        .bind(serde_json::to_string(&vec![expected.clone()])?)
+        .execute(&db)
+        .await?;
+        let root = tempfile::tempdir()?;
+        let node = NodeConfig::default().with_root_dir(root.path());
+        tokio::fs::create_dir_all(node.data_dir()).await?;
+        NoiseKeypair::generate()
+            .save_to_file(node.key_file_path())
+            .await?;
+        let server = NoiseServer::new(
+            node,
+            NetworkConfig::default(),
+            db.clone(),
+            "completion".into(),
+            AddPartyStep::WaitingForPeers,
+            None,
+            Arc::new(RwLock::new(HashMap::new())),
+        )
+        .await?;
+        let command = server
+            .handle_command(
+                expected.clone(),
+                Message::new_empty(MessageType::GetNextCommand),
+            )
+            .await?;
+        assert_eq!(command.msg_type, MessageType::Disconnect);
+        for (peer, status) in [
+            (&expected, b"late retirement".as_slice()),
+            (&unexpected, crate::workflow::add_party::COMPLETION_STATUS),
+        ] {
+            server
+                .handle_command(
+                    peer.clone(),
+                    Message::new(MessageType::StatusUpdate, status.to_vec()),
+                )
+                .await?;
+            assert!(
+                db.read_artifact(
+                    "completion",
+                    crate::workflow::add_party::COMPLETION_ARTIFACT,
+                    Some(&peer.to_string())
+                )
+                .await?
+                .is_none()
+            );
+        }
+        let reply = server
+            .handle_command(
+                expected.clone(),
+                Message::new(
+                    MessageType::StatusUpdate,
+                    crate::workflow::add_party::COMPLETION_STATUS.to_vec(),
+                ),
+            )
+            .await?;
+        assert_eq!(reply.msg_type, MessageType::Ack);
+        assert!(
+            db.read_artifact(
+                "completion",
+                crate::workflow::add_party::COMPLETION_ARTIFACT,
+                Some(&expected.to_string())
+            )
+            .await?
+            .is_some()
+        );
+        db.close().await;
+        let failed = server
+            .handle_command(
+                expected,
+                Message::new(
+                    MessageType::StatusUpdate,
+                    crate::workflow::add_party::COMPLETION_STATUS.to_vec(),
+                ),
+            )
+            .await?;
+        assert_eq!(failed.msg_type, MessageType::Error);
+        Ok(())
+    }
 
     #[test]
     fn disconnect_never_carries_a_payload() {

@@ -313,15 +313,42 @@ async fn run_workflow(
                 workflow_state.advance_step().await;
             }
             AddPartyStep::Complete => {
+                wait_for_completion_acknowledgements(&workflow_state, &db).await?;
                 tracing::info!("Add-party workflow complete!");
-                tracing::debug!("Waiting for peers to receive Disconnect command...");
-                tokio::time::sleep(tokio::time::Duration::from_secs(2)).await;
                 break;
             }
         }
     }
 
     Ok(())
+}
+
+async fn wait_for_completion_acknowledgements(
+    state: &WorkflowState<AddPartyStep>,
+    db: &SqlitePool,
+) -> Result {
+    tracing::info!("Waiting for every add-party peer to acknowledge Disconnect");
+    loop {
+        let mut complete = true;
+        for peer in state.expected_peers() {
+            if db
+                .read_artifact(
+                    state.instance_name(),
+                    super::COMPLETION_ARTIFACT,
+                    Some(&peer.to_string()),
+                )
+                .await?
+                .is_none()
+            {
+                complete = false;
+                break;
+            }
+        }
+        if complete {
+            return Ok(());
+        }
+        tokio::time::sleep(tokio::time::Duration::from_millis(100)).await;
+    }
 }
 
 /// Older members report an already-cleared flag as a status without an upload.
@@ -509,10 +536,85 @@ mod tests {
     use crate::{
         canton_id::{CantonId, NAMESPACE_LENGTH, Namespace},
         db::MIGRATOR,
+        workflow::state::WorkflowStep,
     };
 
     fn peer(n: u8) -> CantonId {
         CantonId::new(format!("p{n}"), Namespace::new([n; NAMESPACE_LENGTH]))
+    }
+
+    #[sqlx::test(migrator = "MIGRATOR")]
+    async fn completion_waits_for_a_delayed_peer_and_restores_acknowledgements(
+        pool: SqlitePool,
+    ) -> anyhow::Result<()> {
+        insert_run(&pool, "run-1").await?;
+        let state = WorkflowState::from_persisted(
+            pool.clone(),
+            "run-1".into(),
+            AddPartyStep::Complete,
+            vec![peer(1), peer(2)],
+            vec![],
+            None,
+        );
+        assert!(
+            !state
+                .peer_completed_if(peer(1), |step| step.accepts_status(b"late retirement"))
+                .await
+        );
+        assert!(
+            state
+                .peer_completed_if(peer(1), |step| step
+                    .accepts_status(super::super::COMPLETION_STATUS))
+                .await
+        );
+        pool.write_artifact(
+            "run-1",
+            super::super::COMPLETION_ARTIFACT,
+            Some(&peer(1).to_string()),
+            b"ack",
+        )
+        .await?;
+        let waiter_state = state.clone();
+        let waiter_pool = pool.clone();
+        let waiter = tokio::spawn(async move {
+            wait_for_completion_acknowledgements(&waiter_state, &waiter_pool).await
+        });
+        tokio::time::sleep(tokio::time::Duration::from_secs(3)).await;
+        assert!(
+            !waiter.is_finished(),
+            "a delayed peer must retain the coordinator"
+        );
+        let completed: String = sqlx::query_scalar(
+            "SELECT completed_peers_json FROM workflow_runs WHERE instance_name = 'run-1'",
+        )
+        .fetch_one(&pool)
+        .await?;
+        let restored = WorkflowState::from_persisted(
+            pool.clone(),
+            "run-1".into(),
+            AddPartyStep::Complete,
+            vec![peer(1), peer(2)],
+            serde_json::from_str(&completed)?,
+            None,
+        );
+        assert!(restored.has_peer_completed(&peer(1)).await);
+        assert!(!restored.has_peer_completed(&peer(2)).await);
+        pool.write_artifact(
+            "run-1",
+            super::super::COMPLETION_ARTIFACT,
+            Some(&peer(2).to_string()),
+            b"ack",
+        )
+        .await?;
+        state.peer_completed(peer(2)).await;
+        tokio::time::timeout(tokio::time::Duration::from_secs(1), waiter).await???;
+        restored.peer_completed(peer(2)).await;
+        tokio::time::timeout(
+            tokio::time::Duration::from_secs(1),
+            wait_for_completion_acknowledgements(&restored, &pool),
+        )
+        .await??;
+        Ok(())
     }
 
     /// `workflow_artifacts.instance_name` is a foreign key onto

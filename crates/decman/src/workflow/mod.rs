@@ -589,6 +589,11 @@ async fn run_peer(
                     .await?;
             }
             MessageType::Disconnect => {
+                if peer_kind == WorkflowKind::AddParty {
+                    client
+                        .send_status(add_party::COMPLETION_STATUS.to_vec())
+                        .await?;
+                }
                 tracing::info!("Received disconnect command, shutting down");
                 break;
             }
