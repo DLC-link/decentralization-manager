@@ -208,6 +208,10 @@ export async function signRequest(partyId: string, requestId: string, wallet: Wa
     throw new Error(`${wallet.name} is not an owner of this party.`)
   }
   if (request.signatures.some((s) => s.publicKey === wallet.publicKey)) return
+  // A wallet extension signs topology transactions, not this mock's digest.
+  if (wallet.kind === 'extension') {
+    throw new Error(`${wallet.name}'s key is in a wallet extension. Act as an owner with a browser key to sign simulated requests.`)
+  }
   const signature = await signDigest(wallet.privateKeyJwk, request.digest)
   const entry: Signature = { publicKey: wallet.publicKey, signature, signedAt: now() }
   changeRequest(
