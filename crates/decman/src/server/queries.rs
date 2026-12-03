@@ -2924,6 +2924,28 @@ mod tests {
         assert_eq!(picked, ["00big", "00mid"]);
     }
 
+    /// Only the DSO's Amulet is Canton Coin. A token another party names
+    /// "Amulet", or another DSO instrument, must not fund the transfer, even
+    /// when it is the largest holding.
+    #[test]
+    fn pick_input_holdings_needs_both_the_admin_and_the_instrument_id() {
+        let dso = named_party("DSO");
+        let other = named_party("lookalike");
+        let views = || {
+            vec![
+                holding("00fakeamulet", &other, "Amulet", "500.0", false),
+                holding("00otherdso", &dso, "NotAmulet", "400.0", false),
+                holding("00cc", &dso, "Amulet", "2.0", false),
+            ]
+        };
+
+        assert_eq!(pick_input_holdings(views(), &dso, "Amulet", None), ["00cc"]);
+        assert_eq!(
+            pick_input_holdings(views(), &dso, "Amulet", Some(100)),
+            ["00cc"]
+        );
+    }
+
     #[test]
     fn credential_template_names_the_defining_package() {
         // The `Credential` template is defined in `utility-credential-v0`;

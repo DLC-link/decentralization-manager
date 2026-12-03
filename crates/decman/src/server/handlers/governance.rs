@@ -3830,3 +3830,239 @@ mod paid_accept_disclosure_tests {
         Ok(())
     }
 }
+
+#[cfg(test)]
+mod canton_coin_propose_tests {
+    use std::sync::Arc;
+
+    use actix_web::{body::to_bytes, http::StatusCode};
+    use canton_common::{decimal::DamlDecimal, transfer_factory::ContextValue};
+    use wiremock::{
+        Mock, MockServer, ResponseTemplate,
+        matchers::{body_partial_json, method, path},
+    };
+
+    use super::*;
+
+    const NS: &str = "1220c4010d6883f367c7f45d55b2449501620130f9b21e96379f17dea455ac7a5892";
+    const FACTORY_PATH: &str = "/registry/transfer-instruction/v1/transfer-factory";
+    /// The synthetic factory `/transfer-factories` offers for Canton Coin, which
+    /// the form sends as `transfer_factory_cid`. It is the `AmuletRules`
+    /// contract, so scan's context names it as `amulet-rules`.
+    const SYNTHETIC_FACTORY: &str = "00amuletrules";
+    const SCAN_FACTORY: &str = "00externalpartyamuletrules";
+    const OPEN_ROUND: &str = "00openround";
+
+    fn id(name: &str) -> CantonId {
+        format!("{name}::{NS}").parse().expect("valid party")
+    }
+
+    /// A one-hour window from 2023-11-14T22:13:20Z.
+    fn validity() -> TransferValidity {
+        TransferValidity::from_now_with_window(1_700_000_000_000_000, 3_600_000_000)
+    }
+
+    fn cc_transfer(expected_admin: CantonId, holdings: &[&str]) -> Transfer {
+        Transfer {
+            transfer_factory_cid: SYNTHETIC_FACTORY.to_string(),
+            expected_admin,
+            receiver: id("receiver"),
+            amount: DamlDecimal::parse("25.5").expect("valid decimal"),
+            instrument_id: common::api::InstrumentId {
+                admin: id("DSO").to_string(),
+                id: AMULET_INSTRUMENT_ID.to_string(),
+            },
+            input_holding_cids: holdings.iter().map(|h| h.to_string()).collect(),
+            validity_window_hours: None,
+        }
+    }
+
+    /// A test state whose scan is `scan_url` and whose Ledger API is on port
+    /// 1, where nothing listens.
+    async fn state(scan_url: Option<String>) -> Result<Arc<AppState>> {
+        let mut state = AppState::for_test(None).await?.into_inner();
+        let config = &mut Arc::get_mut(&mut state)
+            .context("a fresh test state has one owner")?
+            .config;
+        config.canton.scan_url = scan_url;
+        config.canton.ledger_api_port = 1;
+        Ok(state)
+    }
+
+    fn factory_answer() -> serde_json::Value {
+        let disclosed = |cid: &str| {
+            serde_json::json!({
+                "templateId": "pkg:Module:Entity",
+                "contractId": cid,
+                "createdEventBlob": "YmxvYg==",
+                "synchronizerId": "global-domain::1220aa",
+            })
+        };
+        serde_json::json!({
+            "factoryId": SCAN_FACTORY,
+            "transferKind": "offer",
+            "choiceContext": {
+                "choiceContextData": { "values": {
+                    "amulet-rules": { "tag": "AV_ContractId", "value": SYNTHETIC_FACTORY },
+                    "open-round": { "tag": "AV_ContractId", "value": OPEN_ROUND },
+                }},
+                "disclosedContracts": [
+                    disclosed(SCAN_FACTORY),
+                    disclosed(SYNTHETIC_FACTORY),
+                    disclosed(OPEN_ROUND),
+                ],
+            },
+        })
+    }
+
+    // The handler's own refusal type, as `resolve_canton_coin_transfer` returns it.
+    #[allow(clippy::result_large_err)]
+    async fn resolve(
+        state: &AppState,
+        transfer: &mut Transfer,
+    ) -> std::result::Result<AcceptTransferContext, HttpResponse> {
+        resolve_canton_coin_transfer(state, &id("gov"), "token", transfer, &id("DSO"), validity())
+            .await
+    }
+
+    async fn refusal(
+        result: std::result::Result<AcceptTransferContext, HttpResponse>,
+    ) -> Result<(StatusCode, String)> {
+        let response = match result {
+            Ok(ctx) => anyhow::bail!("expected a refusal, got {ctx:?}"),
+            Err(response) => response,
+        };
+        let status = response.status();
+        let body = to_bytes(response.into_body())
+            .await
+            .map_err(|e| anyhow::anyhow!("{e}"))?;
+        let body: serde_json::Value = serde_json::from_slice(&body)?;
+        let error = body["error"]
+            .as_str()
+            .context("no error field")?
+            .to_string();
+        Ok((status, error))
+    }
+
+    #[tokio::test]
+    async fn the_proposal_takes_scan_factory_and_context_for_pinned_holdings() -> Result {
+        let scan = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path(FACTORY_PATH))
+            .and(body_partial_json(serde_json::json!({
+                "choiceArguments": {
+                    "expectedAdmin": id("DSO").to_string(),
+                    "transfer": {
+                        "sender": id("gov").to_string(),
+                        "receiver": id("receiver").to_string(),
+                        "amount": "25.5",
+                        "instrumentId": { "admin": id("DSO").to_string(), "id": "Amulet" },
+                        "requestedAt": "2023-11-14T22:13:20+00:00",
+                        "executeBefore": "2023-11-14T23:13:20+00:00",
+                        "inputHoldingCids": ["00pinned1", "00pinned2"],
+                    },
+                },
+            })))
+            .respond_with(ResponseTemplate::new(200).set_body_json(factory_answer()))
+            .expect(1)
+            .mount(&scan)
+            .await;
+        let state = state(Some(format!("{}/api/scan", scan.uri()))).await?;
+        let mut transfer = cc_transfer(id("DSO"), &["00pinned1", "00pinned2"]);
+
+        let resolved = match resolve(&state, &mut transfer).await {
+            Ok(ctx) => ctx,
+            Err(response) => anyhow::bail!("refused: {:?}", refusal(Err(response)).await?),
+        };
+
+        assert_eq!(transfer.transfer_factory_cid, SCAN_FACTORY);
+        assert_eq!(transfer.input_holding_cids, ["00pinned1", "00pinned2"]);
+        assert_eq!(
+            resolved.context.values.get("open-round"),
+            Some(&ContextValue::ContractId(OPEN_ROUND.to_string()))
+        );
+        assert_eq!(
+            resolved.context.values.get("amulet-rules"),
+            Some(&ContextValue::ContractId(SYNTHETIC_FACTORY.to_string()))
+        );
+        let disclosed: Vec<&str> = resolved
+            .disclosed_contracts
+            .iter()
+            .map(|dc| dc.contract_id.as_str())
+            .collect();
+        assert_eq!(disclosed, [SCAN_FACTORY, SYNTHETIC_FACTORY, OPEN_ROUND]);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn without_a_scan_url_the_propose_is_refused_as_not_configured() -> Result {
+        let state = state(None).await?;
+        let mut transfer = cc_transfer(id("DSO"), &["00pinned1"]);
+
+        let (status, error) = refusal(resolve(&state, &mut transfer).await).await?;
+
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+        assert_eq!(error, ScanNotConfigured.to_string());
+        assert_eq!(transfer.transfer_factory_cid, SYNTHETIC_FACTORY);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn an_expected_admin_other_than_the_dso_is_refused_before_scan() -> Result {
+        let scan = MockServer::start().await;
+        Mock::given(method("POST"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(factory_answer()))
+            .expect(0)
+            .mount(&scan)
+            .await;
+        let state = state(Some(format!("{}/api/scan", scan.uri()))).await?;
+        let mut transfer = cc_transfer(id("cbtc-network"), &["00pinned1"]);
+
+        let (status, error) = refusal(resolve(&state, &mut transfer).await).await?;
+
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+        assert!(error.contains(&id("DSO").to_string()), "{error}");
+        assert!(error.contains(&id("cbtc-network").to_string()), "{error}");
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_scan_error_fails_the_propose_and_names_scan_answer() -> Result {
+        let scan = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path(FACTORY_PATH))
+            .respond_with(ResponseTemplate::new(404).set_body_string("no such instrument"))
+            .expect(1)
+            .mount(&scan)
+            .await;
+        let state = state(Some(format!("{}/api/scan", scan.uri()))).await?;
+        let mut transfer = cc_transfer(id("DSO"), &["00pinned1"]);
+
+        let (status, error) = refusal(resolve(&state, &mut transfer).await).await?;
+
+        assert_eq!(status, StatusCode::BAD_GATEWAY);
+        assert!(error.contains("404"), "{error}");
+        assert!(error.contains("no such instrument"), "{error}");
+        assert_eq!(transfer.transfer_factory_cid, SYNTHETIC_FACTORY);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn without_pinned_holdings_a_ledger_failure_stops_the_propose_before_scan() -> Result {
+        let scan = MockServer::start().await;
+        Mock::given(method("POST"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(factory_answer()))
+            .expect(0)
+            .mount(&scan)
+            .await;
+        let state = state(Some(format!("{}/api/scan", scan.uri()))).await?;
+        let mut transfer = cc_transfer(id("DSO"), &[]);
+
+        let (status, error) = refusal(resolve(&state, &mut transfer).await).await?;
+
+        assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
+        assert!(error.contains("Failed to select input holdings"), "{error}");
+        assert!(transfer.input_holding_cids.is_empty());
+        Ok(())
+    }
+}
