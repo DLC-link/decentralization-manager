@@ -18,8 +18,8 @@ pub(crate) struct ScanNotConfigured;
 impl std::fmt::Display for ScanNotConfigured {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str(
-            "DECPM_SCAN_URL is not set, so this node cannot read the open mining round. \
-             Set it to a Splice scan API to accept a paid credential.",
+            "DECPM_SCAN_URL is not set, so this node cannot read from scan. Set it to a \
+             Splice scan API to accept a paid credential or to send Canton Coin.",
         )
     }
 }
@@ -181,6 +181,43 @@ pub(crate) async fn fetch_featured_app_right(
     Ok(response.featured_app_right)
 }
 
+/// The root of scan's token-standard registry. `DECPM_SCAN_URL` names the
+/// scan API, which ends in `/api/scan`. Scan serves the registry on the same
+/// host under `/registry`.
+fn scan_registry_root(scan_url: &str) -> anyhow::Result<&str> {
+    scan_url.strip_suffix("/api/scan").with_context(|| {
+        format!(
+            "DECPM_SCAN_URL is {scan_url}, which does not end in /api/scan, so this node \
+             cannot find scan's token-standard registry"
+        )
+    })
+}
+
+/// Ask scan's token-standard registry for the factory of a Canton Coin
+/// transfer, with its choice context and the contracts to disclose.
+///
+/// # Errors
+/// Returns an error when `scan_url` does not end in `/api/scan`, when scan
+/// cannot be reached or answers with an error status, or when its answer
+/// does not parse.
+pub(crate) async fn fetch_transfer_factory(
+    http_client: &reqwest::Client,
+    scan_url: &str,
+    request: &canton_registry::transfer_factory::Request,
+) -> anyhow::Result<canton_common::transfer_factory::Response> {
+    let res = http_client
+        .post(format!(
+            "{}/registry/transfer-instruction/v1/transfer-factory",
+            scan_registry_root(scan_url)?
+        ))
+        .json(request)
+        .send()
+        .await
+        .context("Failed to reach the scan registry")?;
+    serde_json::from_str(&success_body(res).await?)
+        .context("Scan answered with an unexpected transfer factory response")
+}
+
 async fn success_body(res: reqwest::Response) -> anyhow::Result<String> {
     let status = res.status();
     let body = res
@@ -319,6 +356,20 @@ mod tests {
                 .await
                 .expect("scan answers");
         assert_eq!(rounds.len(), 3);
+    }
+
+    #[test]
+    fn the_registry_root_is_the_scan_host() {
+        assert_eq!(
+            scan_registry_root("https://scan.example/api/scan").expect("a scan API URL"),
+            "https://scan.example"
+        );
+        let err = scan_registry_root("https://scan.example/registry")
+            .expect_err("only a scan API URL names the registry");
+        assert!(
+            err.to_string().contains("does not end in /api/scan"),
+            "{err}"
+        );
     }
 
     #[tokio::test]

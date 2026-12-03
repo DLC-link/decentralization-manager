@@ -604,13 +604,12 @@ pub async fn get_transfer_factories_handler(
 
     match get_transfer_factories(&data.config, party_id, token.clone()).await {
         Ok(mut transfer_factories) => {
-            // Canton Coin's TransferFactory implementation is the system
-            // `Splice.AmuletRules:AmuletRules` contract, which the ledger
-            // interface query above doesn't surface to feature parties. The
-            // DSO API publishes its contract id; expose it as a synthetic
-            // factory keyed on the DSO party so the Transfer Proposal form's
-            // existing `expected_admin == holding.instrument_admin` join
-            // matches CC holdings (whose instrument_admin is the DSO).
+            // Canton Coin's factory is not on this party's ACS. Expose a
+            // synthetic factory keyed on the DSO party so the Transfer
+            // Proposal form's `expected_admin == holding.instrument_admin`
+            // join matches CC holdings, whose instrument_admin is the DSO.
+            // The propose handler replaces this cid with the factory scan
+            // names, the DSO's `ExternalPartyAmuletRules`.
             if let Some((dso_party_id, amulet_rules_cid)) =
                 fetch_amulet_rules_factory(&data.http_client, &data.config).await
             {

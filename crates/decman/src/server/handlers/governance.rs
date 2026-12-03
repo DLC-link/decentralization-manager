@@ -61,9 +61,11 @@ use crate::{
         },
         scan::{self, OpenMiningRound, ScanNotConfigured},
         transfer_context::{
-            AcceptTransferContext, ProposeTransferArgs, fetch as fetch_accept_transfer_context,
-            fetch_factory_for_propose, fetch_proposal_created_event, has_template,
-            maybe_fetch_for_proposal_event, needs_registry_context, to_proto_disclosed_contracts,
+            AMULET_INSTRUMENT_ID, AcceptTransferContext, MAX_CC_INPUT_HOLDINGS,
+            ProposeTransferArgs, amulet_transfer_admin, cc_transfer_disclosures,
+            fetch as fetch_accept_transfer_context, fetch_cc_factory, fetch_factory_for_propose,
+            fetch_proposal_created_event, has_template, maybe_fetch_for_proposal_event,
+            needs_registry_context, to_proto_disclosed_contracts,
         },
         types::{
             ActionType, ActiveCouponReassignmentDelegation, AuditLogEntry, AuditLogQuery,
@@ -782,6 +784,89 @@ fn credential_id_nonce() -> String {
     nonce
 }
 
+/// Resolve a Canton Coin transfer against scan before the proposal is
+/// created. The proposal stores the holdings to spend, the DSO's
+/// `ExternalPartyAmuletRules` as the factory, and scan's choice context.
+///
+/// The context names the current open mining round, so the proposal can
+/// execute only until that round closes.
+#[allow(clippy::result_large_err)]
+async fn resolve_canton_coin_transfer(
+    data: &AppState,
+    party_id: &CantonId,
+    token: &str,
+    transfer: &mut Transfer,
+    dso: &CantonId,
+    validity: TransferValidity,
+) -> std::result::Result<AcceptTransferContext, HttpResponse> {
+    let Some(scan_url) = data.config.scan_url() else {
+        return Err(HttpResponse::UnprocessableEntity().json(ErrorResponse {
+            error: ScanNotConfigured.to_string(),
+        }));
+    };
+    if transfer.expected_admin != *dso {
+        return Err(HttpResponse::BadRequest().json(ErrorResponse {
+            error: format!(
+                "A Canton Coin transfer's expected_admin must be the DSO party {dso}, not {}",
+                transfer.expected_admin
+            ),
+        }));
+    }
+    if transfer.input_holding_cids.is_empty() {
+        match select_input_holdings(
+            &data.config,
+            party_id,
+            Some(token.to_owned()),
+            dso,
+            AMULET_INSTRUMENT_ID,
+            Some(MAX_CC_INPUT_HOLDINGS),
+        )
+        .await
+        {
+            Ok(cids) if cids.is_empty() => {
+                return Err(HttpResponse::BadRequest().json(ErrorResponse {
+                    error: format!(
+                        "{party_id} owns no unlocked Canton Coin holdings to fund the transfer"
+                    ),
+                }));
+            }
+            Ok(cids) => transfer.input_holding_cids = cids,
+            Err(e) => {
+                tracing::error!("Failed to select Canton Coin holdings for a transfer: {e:#}");
+                return Err(HttpResponse::InternalServerError().json(ErrorResponse {
+                    error: format!("Failed to select input holdings: {e}"),
+                }));
+            }
+        }
+    }
+    let resolved = fetch_cc_factory(
+        &data.http_client,
+        scan_url,
+        ProposeTransferArgs {
+            sender: party_id,
+            receiver: &transfer.receiver,
+            amount: &transfer.amount,
+            instrument_admin: dso,
+            instrument_id: AMULET_INSTRUMENT_ID,
+            input_holding_cids: &transfer.input_holding_cids,
+            requested_at_micros: validity.requested_at_micros,
+            execute_before_micros: validity.execute_before_micros,
+        },
+    )
+    .await
+    .map_err(|e| {
+        tracing::error!("Failed to fetch the Canton Coin transfer factory from scan: {e:#}");
+        HttpResponse::BadGateway().json(ErrorResponse {
+            error: format!("Failed to fetch the Canton Coin transfer factory from scan: {e:#}"),
+        })
+    })?;
+    transfer.transfer_factory_cid = resolved.factory_cid;
+    Ok(AcceptTransferContext {
+        context: resolved.context,
+        disclosed_contracts: resolved.disclosed_contracts,
+    })
+}
+
 /// Propose a domain governance action (creates a GovernableAction proposal contract)
 #[utoipa::path(
     tag = "Governance",
@@ -793,7 +878,9 @@ fn credential_id_nonce() -> String {
         (status = 403, description = "Forbidden: admin role required", body = ErrorResponse),
         (status = 404, description = "No credentials configured for party", body = ErrorResponse),
         (status = 409, description = "A CouponReassignmentDelegation is already active; set prior_delegation to replace it", body = ErrorResponse),
+        (status = 422, description = "A Canton Coin transfer needs DECPM_SCAN_URL, which is not set", body = ErrorResponse),
         (status = 500, description = "Internal server error", body = ErrorResponse),
+        (status = 502, description = "The token registry, scan or the DSO API could not resolve a transfer", body = ErrorResponse),
         (status = 503, description = "Node not provisioned for this proposal: the target package is not configured (the response says so, and whether the proposal was already created), or it cannot be confirmed whether a CouponReassignmentDelegation is already active", body = ErrorResponse)
     )
 )]
@@ -889,8 +976,9 @@ pub async fn propose_action(
     //     whether the dec party administers the instrument. For shared
     //     instruments (e.g. CBTC, admin = `cbtc-network`) the factory isn't on
     //     the dec party's ACS, so we also substitute the resolved factory cid.
-    //     Canton Coin is excluded — its `AmuletRules` factory and context come
-    //     from the DSO scan API. See `needs_registry_context`.
+    //   * `Transfer` of Canton Coin: scan serves its registry, so the holdings,
+    //     the factory and the context come from scan instead. See
+    //     `resolve_canton_coin_transfer`.
     // Bounded validity window for any Transfer proposal, captured ONCE so the
     // registry choice-context fetch and the on-chain create args agree
     // byte-for-byte. A bounded `executeBefore` lets an unaccepted two-step offer
@@ -908,11 +996,47 @@ pub async fn propose_action(
         _ => TransferValidity::from_now(now_micros),
     };
 
+    // Canton Coin's instrument id is `Amulet` and its admin is the DSO party.
+    // The DSO API names the DSO party.
+    let canton_coin_dso = match &body.proposal {
+        ProposalType::Transfer(t) if t.instrument_id.id == AMULET_INSTRUMENT_ID => {
+            match fetch_amulet_rules(&data.http_client, &data.config).await {
+                Ok(rules) if rules.dso.to_string() == t.instrument_id.admin => Some(rules.dso),
+                Ok(_) => None,
+                Err(e) => {
+                    tracing::error!("Failed to read the DSO party from the DSO API: {e:#}");
+                    return HttpResponse::BadGateway().json(ErrorResponse {
+                        error: format!("Failed to read the DSO party from the DSO API: {e}"),
+                    });
+                }
+            }
+        }
+        _ => None,
+    };
+
     let mut resolved_proposal = body.proposal.clone();
-    let transfer_choice_context = match &mut resolved_proposal {
-        ProposalType::AcceptTransfer(AcceptTransfer {
-            transfer_instruction_cid,
-        }) => match fetch_accept_transfer_context(
+    let transfer_choice_context = match (&mut resolved_proposal, canton_coin_dso.as_ref()) {
+        (ProposalType::Transfer(transfer), Some(dso)) => {
+            match resolve_canton_coin_transfer(
+                &data,
+                party_id,
+                &token,
+                transfer,
+                dso,
+                transfer_validity,
+            )
+            .await
+            {
+                Ok(ctx) => Some(ctx),
+                Err(response) => return response,
+            }
+        }
+        (
+            ProposalType::AcceptTransfer(AcceptTransfer {
+                transfer_instruction_cid,
+            }),
+            _,
+        ) => match fetch_accept_transfer_context(
             &data.config,
             Some(token.clone()),
             data.config.canton.network,
@@ -931,14 +1055,17 @@ pub async fn propose_action(
                 });
             }
         },
-        ProposalType::Transfer(Transfer {
-            transfer_factory_cid,
-            receiver,
-            amount,
-            instrument_id,
-            input_holding_cids,
-            ..
-        }) if needs_registry_context(
+        (
+            ProposalType::Transfer(Transfer {
+                transfer_factory_cid,
+                receiver,
+                amount,
+                instrument_id,
+                input_holding_cids,
+                ..
+            }),
+            _,
+        ) if needs_registry_context(
             transfer_factory_cid,
             &instrument_id.admin,
             &party_id.to_string(),
@@ -964,6 +1091,7 @@ pub async fn propose_action(
                     Some(token.clone()),
                     &admin,
                     &instrument_id.id,
+                    None,
                 )
                 .await
                 {
@@ -1390,7 +1518,7 @@ pub async fn confirm_action(
         (status = 401, description = "Unauthorized", body = ErrorResponse),
         (status = 403, description = "Forbidden: admin role required", body = ErrorResponse),
         (status = 404, description = "No credentials configured for party", body = ErrorResponse),
-        (status = 422, description = "A paid credential accept needs DECPM_SCAN_URL, which is not set", body = ErrorResponse),
+        (status = 422, description = "A paid credential accept or a Canton Coin transfer needs DECPM_SCAN_URL, which is not set", body = ErrorResponse),
         (status = 500, description = "Internal server error", body = ErrorResponse)
     )
 )]
@@ -2112,32 +2240,36 @@ async fn execute_confirmed_action(
     if let (Some(proposal_cid), Some(created)) =
         (request.proposal_cid.as_deref(), proposal_event.as_ref())
     {
-        match maybe_fetch_for_proposal_event(
-            config,
-            Some(token.to_string()),
-            &request.party_id,
-            created,
-        )
-        .await
-        {
-            Ok(Some(ctx)) => match to_proto_disclosed_contracts(&ctx.disclosed_contracts) {
-                Ok(dcs) => registry_disclosed = dcs,
+        if let Some(disclosed) = canton_coin_disclosures(http_client, config, created).await? {
+            registry_disclosed = disclosed;
+        } else {
+            match maybe_fetch_for_proposal_event(
+                config,
+                Some(token.to_string()),
+                &request.party_id,
+                created,
+            )
+            .await
+            {
+                Ok(Some(ctx)) => match to_proto_disclosed_contracts(&ctx.disclosed_contracts) {
+                    Ok(dcs) => registry_disclosed = dcs,
+                    Err(e) => {
+                        // A malformed blob from the registry shouldn't 500 the
+                        // execute call — mirror the non-fatal handling below.
+                        tracing::warn!(
+                            "Failed to decode registry disclosed contracts for proposal {proposal_cid}: {e:#}"
+                        );
+                    }
+                },
+                Ok(None) => {}
                 Err(e) => {
-                    // A malformed blob from the registry shouldn't 500 the
-                    // execute call — mirror the non-fatal handling below.
+                    // Don't hard-fail on registry hiccups for non-transfer
+                    // proposals; for transfer proposals the Daml choice will
+                    // surface a clear `Missing context entry` error.
                     tracing::warn!(
-                        "Failed to decode registry disclosed contracts for proposal {proposal_cid}: {e:#}"
+                        "Failed to fetch transfer choice context for proposal {proposal_cid}: {e:#}"
                     );
                 }
-            },
-            Ok(None) => {}
-            Err(e) => {
-                // Don't hard-fail on registry hiccups for non-transfer
-                // proposals; for transfer proposals the Daml choice will
-                // surface a clear `Missing context entry` error.
-                tracing::warn!(
-                    "Failed to fetch transfer choice context for proposal {proposal_cid}: {e:#}"
-                );
             }
         }
 
@@ -2295,6 +2427,34 @@ fn amulet_rules_disclosure(
         &current.created_event_blob,
         "the DSO's AmuletRules",
     )
+}
+
+/// The disclosures a Canton Coin `TransferProposal` execute needs, or `None`
+/// for any other proposal. Unlike the registry lookup for other tokens, a
+/// failure here fails the execute: without these contracts the ledger
+/// answers only `CONTRACT_NOT_FOUND`, which does not say what to do.
+///
+/// # Errors
+/// Returns [`ScanNotConfigured`] when `DECPM_SCAN_URL` is not set. Returns an
+/// error when the DSO API or scan cannot be read, and when the proposal names
+/// a contract that is no longer active.
+async fn canton_coin_disclosures(
+    http_client: &reqwest::Client,
+    config: &NodeConfig,
+    created: &CreatedEvent,
+) -> Result<Option<Vec<DisclosedContract>>> {
+    let Some(admin) = amulet_transfer_admin(created) else {
+        return Ok(None);
+    };
+    let rules = fetch_amulet_rules(http_client, config)
+        .await
+        .context("Failed to read the DSO party from the DSO API")?;
+    if rules.dso.to_string() != admin {
+        return Ok(None);
+    }
+    let scan_url = config.scan_url().ok_or(ScanNotConfigured)?;
+    let disclosed = cc_transfer_disclosures(http_client, scan_url, created).await?;
+    Ok(Some(to_proto_disclosed_contracts(&disclosed)?))
 }
 
 /// A disclosed contract from a base64 created-event blob. `what` names the

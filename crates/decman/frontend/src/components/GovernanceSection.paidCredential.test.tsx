@@ -260,7 +260,7 @@ describe("Accept Paid Credential form", { timeout: 20_000 }, () => {
 
   it("says so when the node has no scan URL, and takes a pasted round", async () => {
     const message =
-      "DECPM_SCAN_URL is not set, so this node cannot read the open mining round. Set it to a Splice scan API to accept a paid credential.";
+      "DECPM_SCAN_URL is not set, so this node cannot read from scan. Set it to a Splice scan API to accept a paid credential or to send Canton Coin.";
     openRoundResponse = () => fail(422, { error: message });
     await openAccept();
 
