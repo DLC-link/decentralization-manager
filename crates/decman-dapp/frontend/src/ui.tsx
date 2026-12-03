@@ -73,6 +73,8 @@ const ICON_PATHS = {
   check: 'M5 12.5l4.5 4.5L19 7.5',
   clock: 'M12 7v5l3 2M21 12a9 9 0 1 1-18 0 9 9 0 0 1 18 0Z',
   cross: 'M6 6l12 12M18 6L6 18',
+  key: 'M14.5 4a5.5 5.5 0 1 1-4.9 8H8v2H6v2H3v-3.4l6.6-6.6A5.5 5.5 0 0 1 14.5 4Zm1.5 4h.01',
+  gear: 'M4 6h16M4 12h16M4 18h16M9 4v4M15 10v4M7 16v4',
 } as const
 
 export type IconName = keyof typeof ICON_PATHS

@@ -49,8 +49,11 @@ export type Onboarding = { transactions: OnboardingTransaction[]; combinedHash: 
 
 export type OwnerSignature = { publicKey: string; signature: string }
 
+/** A JSON Ledger API request body. */
+export type RequestBody = Record<string, unknown>
+
 /** The two `POST /v2/parties/external/allocate` bodies. */
-export type AllocationRequests = { hostingApproval: unknown; allocate: unknown }
+export type AllocationRequests = { hostingApproval: RequestBody; allocate: RequestBody }
 
 /** Why a participant refused an allocate body. */
 export type AllocateRefusal = 'partyExists' | 'namespaceConflict' | 'other'
@@ -85,8 +88,8 @@ export function allocationRequests(
   ) as AllocationRequests
 }
 
-export function generateTopologyRequest(synchronizerId: string, publicKey: string): unknown {
-  return JSON.parse(generateTopologyRequestJson(synchronizerId, publicKey))
+export function generateTopologyRequest(synchronizerId: string, publicKey: string): RequestBody {
+  return JSON.parse(generateTopologyRequestJson(synchronizerId, publicKey)) as RequestBody
 }
 
 /** The topology format, 30 or 31, of a generate-topology answer. */

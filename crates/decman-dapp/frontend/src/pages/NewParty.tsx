@@ -1,10 +1,12 @@
 import { useState } from 'react'
 
-import { tryPlanParty, type PartyProposal } from '../checks'
-import { actingWallet, useAppState } from '../mock/store'
-import { createProposal } from '../onboarding'
+import { publicKeyNamespace, tryPlanParty, type PartyProposal } from '../checks'
 import { shortUid } from '../format'
-import { ErrorText, Hex, PartyId, Section, Uid, useAction } from '../ui'
+import { createProposal } from '../onboarding'
+import type { Owner } from '../session'
+import { useCovalidators } from '../settings'
+import { checkOtherOwner, parseSigningInfo, type SigningInfo } from '../signingInfo'
+import { ErrorText, Hex, PartyId, Person, Section, Uid, useAction } from '../ui'
 
 // The Rust side reads thresholds as u32. A whole number in that range always
 // parses, so the form shows the Rust range check rather than a parse error.
@@ -14,11 +16,11 @@ function threshold(value: number): number {
   return Number.isFinite(value) ? Math.min(MAX_U32, Math.max(1, Math.round(value))) : 1
 }
 
-export function NewParty({ onCreated }: { onCreated: () => void }) {
-  const state = useAppState()
-  const acting = actingWallet(state)
+export function NewParty({ owner, onCreated }: { owner: Owner; onCreated: () => void }) {
+  const covalidatorList = useCovalidators()
   const [hint, setHint] = useState('')
-  const [ownerIds, setOwnerIds] = useState<string[]>([])
+  const [others, setOthers] = useState<SigningInfo[]>([])
+  const [pasted, setPasted] = useState('')
   const [covalidatorIds, setCovalidatorIds] = useState<string[]>([])
   const [signingThreshold, setSigningThreshold] = useState(2)
   // Null follows the signing threshold. A typed value replaces it.
@@ -27,33 +29,45 @@ export function NewParty({ onCreated }: { onCreated: () => void }) {
   // host can be offline. A typed value replaces it.
   const [chosenConfirmation, setChosenConfirmation] = useState<number | null>(null)
   const [busy, setBusy] = useState(false)
+  const [pasteError, runPaste] = useAction()
   const [error, run] = useAction()
 
-  const owners = state.wallets.filter((w) => ownerIds.includes(w.id))
-  const covalidators = state.covalidators
+  const covalidators = covalidatorList
     .filter((c) => covalidatorIds.includes(c.id))
-    .map((c) => c.participant.participantId)
-  const hostCount = new Set([...owners.map((w) => w.participant.participantId), ...covalidators]).size
+    .map((c) => c.participantId)
+  const owners = [{ publicKey: owner.publicKey, participant: owner.participantId }].concat(
+    others.map((o) => ({ publicKey: o.publicKey, participant: o.participantId })),
+  )
+  const hostCount = new Set([...owners.map((o) => o.participant), ...covalidators]).size
   const namespaceThreshold = chosenNamespace ?? signingThreshold
   const confirmationThreshold = chosenConfirmation ?? Math.max(1, hostCount - 1)
   const proposal: PartyProposal = {
     partyHint: hint,
-    owners: owners.map((w) => ({ publicKey: w.publicKey, participant: w.participant.participantId })),
+    owners,
     signingThreshold: threshold(signingThreshold),
     namespaceThreshold: threshold(namespaceThreshold),
     confirmationThreshold: threshold(confirmationThreshold),
     covalidators,
   }
   const check = tryPlanParty(proposal)
+  const names = Object.fromEntries(others.map((o) => [o.publicKey, o.name]))
+  const nameOf = (publicKey: string) => (publicKey === owner.publicKey ? `${owner.name} (you)` : names[publicKey])
 
   const toggle = (ids: string[], id: string) => (ids.includes(id) ? ids.filter((x) => x !== id) : [...ids, id])
 
+  const addOwner = () =>
+    runPaste(() => {
+      const info = parseSigningInfo(pasted)
+      checkOtherOwner(owner, others, info)
+      setOthers([...others, info])
+      setPasted('')
+    })
+
   const create = () =>
     run(async () => {
-      if (!acting) throw new Error('Pick the wallet you act as first.')
       setBusy(true)
       try {
-        await createProposal(proposal, acting, covalidatorIds)
+        await createProposal(owner, proposal, names)
       } finally {
         setBusy(false)
       }
@@ -70,29 +84,72 @@ export function NewParty({ onCreated }: { onCreated: () => void }) {
           </label>
           <fieldset>
             <legend>Owners</legend>
-            {state.wallets.length === 0 && <p>Add wallets on the Wallets page first.</p>}
-            {state.wallets.map((wallet) => (
-              <label key={wallet.id} className="inline">
-                <input
-                  type="checkbox"
-                  checked={ownerIds.includes(wallet.id)}
-                  onChange={() => setOwnerIds((ids) => toggle(ids, wallet.id))}
-                />
-                {wallet.name} ({shortUid(wallet.participant.participantId)})
-              </label>
-            ))}
+            <table>
+              <tbody>
+                <tr>
+                  <td>
+                    <Person name={`${owner.name} (you)`} />
+                  </td>
+                  <td>
+                    <Hex value={owner.namespace} />
+                  </td>
+                  <td>
+                    <Uid value={owner.participantId} />
+                  </td>
+                  <td />
+                </tr>
+                {others.map((other) => (
+                  <tr key={other.publicKey}>
+                    <td>
+                      <Person name={other.name} />
+                    </td>
+                    <td>
+                      <Hex value={publicKeyNamespace(other.publicKey)} />
+                    </td>
+                    <td>
+                      <Uid value={other.participantId} />
+                    </td>
+                    <td>
+                      <button
+                        className="ghost"
+                        onClick={() => setOthers(others.filter((o) => o.publicKey !== other.publicKey))}
+                      >
+                        Remove
+                      </button>
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+            <label>
+              Paste another owner's signing info
+              <textarea
+                className="signing-info"
+                value={pasted}
+                onChange={(e) => setPasted(e.target.value)}
+                rows={3}
+                placeholder='{"name":"Bob","publicKey":"…","participantId":"…"}'
+              />
+            </label>
+            <div className="actions">
+              <button onClick={addOwner} disabled={!pasted.trim()}>
+                Add owner
+              </button>
+            </div>
+            <ErrorText error={pasteError} />
+            <span className="hint">Each owner copies their signing info on the Signing info page.</span>
           </fieldset>
           <fieldset>
             <legend>Covalidators (optional)</legend>
-            {state.covalidators.length === 0 && <p>Add covalidators on the Wallets page.</p>}
-            {state.covalidators.map((covalidator) => (
+            {covalidatorList.length === 0 && <p>Add covalidators on the Settings page.</p>}
+            {covalidatorList.map((covalidator) => (
               <label key={covalidator.id} className="inline">
                 <input
                   type="checkbox"
                   checked={covalidatorIds.includes(covalidator.id)}
                   onChange={() => setCovalidatorIds((ids) => toggle(ids, covalidator.id))}
                 />
-                {covalidator.name} ({shortUid(covalidator.participant.participantId)})
+                {covalidator.name} ({shortUid(covalidator.participantId)})
               </label>
             ))}
           </fieldset>
@@ -169,11 +226,11 @@ export function NewParty({ onCreated }: { onCreated: () => void }) {
             <dd>
               <PartyId value={check.plan.partyId} />
             </dd>
-            <dt>Namespace owners</dt>
+            <dt>Owners</dt>
             <dd>
-              {check.plan.owners.map((owner) => (
-                <div key={owner.namespace}>
-                  <Hex value={owner.namespace} />
+              {check.plan.owners.map((o) => (
+                <div key={o.namespace}>
+                  {nameOf(o.publicKey)} <Hex value={o.namespace} />
                 </div>
               ))}
             </dd>
@@ -200,15 +257,11 @@ export function NewParty({ onCreated }: { onCreated: () => void }) {
           </dl>
         )}
         <p className="hint">
-          Proposing asks the proposer's participant for its synchronizer and topology format. The proposer then signs
-          the real topology transactions, and the other owners sign after.
+          Proposing asks your node, through your wallet, for its synchronizer and topology format. You then sign the
+          real topology transactions in your wallet, and the other owners sign after.
         </p>
         <button disabled={'error' in check || busy} onClick={create}>
-          {busy
-            ? acting?.kind === 'extension'
-              ? `Asking the participant, then ${acting.providerName}…`
-              : 'Asking the participant…'
-            : `Propose and sign as ${acting?.name ?? '…'}`}
+          {busy ? `Asking your node, then ${owner.providerName}…` : 'Propose and sign'}
         </button>
         <ErrorText error={error} />
       </Section>

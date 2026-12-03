@@ -3,7 +3,7 @@
 // that names it. Requests and answers travel as window messages in JSON-RPC
 // 2.0. The dApp needs only discovery, connect, status, getPrimaryAccount,
 // signMessage and ledgerApi.
-import { toHex } from './mock/keys'
+import { toHex } from './format'
 
 const REQUEST_PROVIDER = 'canton:requestProvider'
 const ANNOUNCE_PROVIDER = 'canton:announceProvider'
@@ -13,7 +13,7 @@ const RESPONSE_FRAME = 'SPLICE_WALLET_RESPONSE'
 /** The message type of a list of base64 topology transactions. */
 export const TOPOLOGY_MESSAGE_TYPE = 'canton-topology-transactions'
 
-export const WALLET_ERROR = { userRejected: 4001, unsupported: 4200, disconnected: 4900 } as const
+export const WALLET_ERROR = { userRejected: 4001, unauthorized: 4100, unsupported: 4200, disconnected: 4900 } as const
 const INTERNAL_ERROR = -32603
 
 // Extensions answer the discovery event at once. The wait catches one that

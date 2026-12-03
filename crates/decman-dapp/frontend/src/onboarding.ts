@@ -1,6 +1,7 @@
-// Creating a party on real participants. The Rust code builds the topology
-// transactions and the request bodies. This file talks to the participants
-// and keeps each one's answer in the proposal.
+// Creating a party. The Rust code builds the topology transactions and the
+// request bodies. This file signs through the owner's wallet, keeps the
+// proposal in the shared store, and sends each host its part: an owner's node
+// through that owner's wallet, and a covalidator through its JSON Ledger API.
 import {
   allocateRefusal,
   allocationRequests,
@@ -9,27 +10,25 @@ import {
   onboardingTransactions,
   partyHostedLocally,
   planParty,
-  publicKeyNamespace,
   topologyVersionOfGenerated,
+  type AllocationRequests,
   type Onboarding,
   type PartyPlan,
   type PartyProposal,
 } from './checks'
 import { shortHex } from './format'
 import * as ledger from './ledger'
-import { generateKeyPair, signDigest } from './mock/keys'
 import {
-  getState,
-  update,
-  type Covalidator,
-  type HostResult,
+  addProposal,
+  changeProposal,
+  getProposals,
+  type HostReport,
   type HostStep,
-  type Party,
-  type ParticipantLink,
   type Proposal,
   type Signature,
-  type Wallet,
-} from './mock/store'
+} from './proposalStore'
+import { walletFailure, type Owner } from './session'
+import { covalidatorOf } from './settings'
 import {
   TOPOLOGY_MESSAGE_TYPE,
   WALLET_ERROR,
@@ -41,9 +40,6 @@ import {
   walletStatus,
   type WalletExtension,
 } from './walletExtension'
-
-const HOSTING_TIMEOUT_MS = 120_000
-const HOSTING_POLL_MS = 2_000
 
 // Canton refuses a namespace definition at serial 1 that differs from the one
 // these owners already have. The cause is often another threshold, but the
@@ -58,338 +54,168 @@ export const NOT_CONFIRMED_NOTE =
 
 /** Shown on every party page, since the dApp reads no topology yet. */
 export const TOPOLOGY_NOTE =
-  "The thresholds and hosts shown come from this browser's proposal. The dApp cannot read the party's topology yet."
+  "The thresholds and hosts shown come from the proposal. The dApp cannot read the party's topology yet."
 
 const now = () => new Date().toISOString()
-const newId = () => crypto.randomUUID()
-const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms))
 const message = (error: unknown) => (error instanceof Error ? error.message : String(error))
 
-/** The text of a failed call. A refused token most likely expired, so the text says what to do. */
+/** The text of a failed call. A covalidator's refused token most likely expired. */
 const failureText = (error: unknown) =>
   error instanceof ledger.LedgerError && error.status === 401
-    ? `${message(error)}\nThe token may have expired. Use Replace token on the Wallets page.`
+    ? `${message(error)}\nThe token may have expired. Use Replace token on the Settings page.`
     : message(error)
 
-/** Runs `call`. A refused token gets the same hint as on the proposal card. */
-async function withTokenHint<T>(call: Promise<T>): Promise<T> {
-  try {
-    return await call
-  } catch (error) {
-    if (error instanceof ledger.LedgerError && error.status === 401) throw new Error(failureText(error))
-    throw error
-  }
-}
+// ---- The owner's wallet ----------------------------------------------------
 
-/** Whether `url`, a path, stays on this site. */
-function onThisSite(url: string): boolean {
-  try {
-    return new URL(url, location.href).origin === location.origin
-  } catch {
-    return false
-  }
-}
-
-// Text copied from a terminal or a document can bring a space or a symbol
-// along. The participant then answers 404 or 401, which hides the cause.
-const NOT_PRINTABLE_ASCII = /[^\x21-\x7e]/gu
-
-/** `c` named for a person. A character that may look like nothing gets its code point. */
-function characterName(c: string): string {
-  if (c === ' ') return 'a space'
-  if (c === '\t') return 'a tab'
-  if (c === '\n' || c === '\r') return 'a line break'
-  const code = `U+${(c.codePointAt(0) ?? 0).toString(16).toUpperCase().padStart(4, '0')}`
-  return /[\p{L}\p{N}\p{P}\p{S}]/u.test(c) ? `"${c}" (${code})` : `the character ${code}`
-}
-
-/** The characters of `value` that a URL or a token cannot have, named for a person. */
-function badCharacters(value: string): string | null {
-  const names = [...new Set((value.match(NOT_PRINTABLE_ASCII) ?? []).map(characterName))]
-  if (names.length === 0) return null
-  return names.length === 1 ? names[0] : `${names.slice(0, -1).join(', ')} and ${names[names.length - 1]}`
-}
-
-function checkedUrl(apiUrl: string): string {
-  const url = apiUrl.trim()
-  if (!url) throw new Error('Enter the JSON Ledger API URL.')
-  const bad = badCharacters(url)
-  if (bad) throw new Error(`The URL contains ${bad}, which a URL cannot have. Correct the URL and try again.`)
-  if (/^https?:\/\//iu.test(url)) return url
-  // The browser reads "//host" and "/\host" as another site, not as a path on this one.
-  if (url.startsWith('/') && onThisSite(url)) return url
-  throw new Error('The URL must start with http://, https:// or a path on this site, such as /participants/sv.')
-}
-
-function checkedToken(token: string): string {
-  const value = token.trim()
-  if (/^bearer\s/iu.test(value)) throw new Error('Remove the word "Bearer" from the start of the token.')
-  const bad = badCharacters(value)
-  if (bad) throw new Error(`The token contains ${bad}, which a token cannot have. Paste it again.`)
-  return value
-}
-
-async function linkParticipant(apiUrl: string, token: string): Promise<ParticipantLink> {
-  const connection = { apiUrl: checkedUrl(apiUrl), token: checkedToken(token) }
-  return { ...connection, participantId: await ledger.participantId(connection) }
-}
-
-// ---- Wallets and covalidators ----------------------------------------------
-
-function addWallet(wallet: Wallet): void {
-  update((s) => ({
-    ...s,
-    wallets: [...s.wallets, wallet],
-    actingWalletId: s.actingWalletId ?? wallet.id,
-  }))
-}
-
-export async function createWallet(name: string, apiUrl: string, token: string): Promise<void> {
-  if (!name.trim()) throw new Error('Enter a name.')
-  const participant = await linkParticipant(apiUrl, token)
-  const keys = await generateKeyPair()
-  addWallet({
-    id: newId(),
-    name: name.trim(),
-    participant,
-    kind: 'browserKey',
-    ...keys,
-    namespace: publicKeyNamespace(keys.publicKey),
-  })
-}
-
-/** The text for a failed call to a wallet extension. `hint` follows any other error from the wallet. */
-function walletFailure(error: unknown, walletName: string, refused: string, hint?: string): string {
-  if (!(error instanceof WalletExtensionError)) return message(error)
-  if (error.code === WALLET_ERROR.userRejected) return refused
-  if (error.code === WALLET_ERROR.disconnected) return `${walletName} stopped before it answered. Try again.`
-  return hint ? `${walletName} said: ${error.message} ${hint}` : `${walletName} said: ${error.message}`
+export function selectAccountText(owner: Owner): string {
+  return `Select the account with key fingerprint ${shortHex(owner.namespace)} in ${owner.providerName} and try again.`
 }
 
 /**
- * Adds an owner whose key stays in a wallet extension. The user approves the
- * connection in the wallet, and the dApp reads the selected account's key.
+ * The owner's wallet extension, connected, with the owner's account
+ * selected. The wallet has one selected account for the whole browser, so
+ * another tab may have changed it. Without `connect`, a wallet that is no
+ * longer connected stays so, and the user sees no prompt.
  */
-export async function createExtensionWallet(
-  name: string,
-  apiUrl: string,
-  token: string,
-  extension: WalletExtension,
-): Promise<void> {
-  if (!name.trim()) throw new Error('Enter a name.')
-  const participant = await linkParticipant(apiUrl, token)
-  let publicKey: string
+async function ownerWallet(
+  owner: Owner,
+  { connect }: { connect: boolean },
+): Promise<{ extension: WalletExtension; supportedMessageTypes: string[] }> {
+  const { providerName } = owner
+  const extension = await findWalletExtension(owner.providerId)
+  if (!extension) {
+    throw new Error(`${providerName} did not answer. Check that the wallet extension is installed and turned on, and try again.`)
+  }
   try {
-    const connection = await connectWallet(extension)
-    if (!connection.isConnected) {
-      throw new Error(`${extension.name} did not connect. ${connection.reason ?? 'It gave no reason.'}`)
+    const status = await walletStatus(extension)
+    if (!status.isConnected) {
+      if (!connect) throw new Error(`${providerName} is not connected to this site. Sign anything, or log in again.`)
+      if (!(await connectWallet(extension)).isConnected) throw new Error(`${providerName} did not connect.`)
     }
-    publicKey = await primaryAccountKey(extension)
+    if ((await primaryAccountKey(extension)) !== owner.publicKey) {
+      throw new Error(`${providerName} has another account selected. ${selectAccountText(owner)}`)
+    }
+    return { extension, supportedMessageTypes: status.supportedMessageTypes }
   } catch (error) {
-    throw new Error(walletFailure(error, extension.name, `The connection was refused in ${extension.name}.`))
+    throw new Error(walletFailure(error, providerName, `The connection was refused in ${providerName}.`))
   }
-  const existing = getState().wallets.find((w) => w.publicKey === publicKey)
-  if (existing) {
-    throw new Error(`${existing.name} already holds this key. Select another account in ${extension.name}.`)
-  }
-  addWallet({
-    id: newId(),
-    name: name.trim(),
-    participant,
-    kind: 'extension',
-    providerId: extension.id,
-    providerName: extension.name,
-    publicKey,
-    namespace: publicKeyNamespace(publicKey),
-  })
 }
 
-export async function addCovalidator(name: string, apiUrl: string, token: string): Promise<void> {
-  if (!name.trim()) throw new Error('Enter a name.')
-  const participant = await linkParticipant(apiUrl, token)
-  if (getState().covalidators.some((c) => c.participant.participantId === participant.participantId)) {
-    throw new Error(`A covalidator for participant ${participant.participantId} is already saved.`)
-  }
-  const covalidator: Covalidator = { id: newId(), name: name.trim(), participant }
-  update((s) => ({ ...s, covalidators: [...s.covalidators, covalidator] }))
-}
-
-/**
- * Replaces the token of every real wallet and covalidator with the URL and the
- * participant of `recordId`, for participants whose tokens expire. A proposal
- * reaches a shared participant through whichever of those records it bound
- * first. Only that URL checked the new token, so records at other URLs keep
- * theirs.
- *
- * The participant must accept the new token and report the same participant
- * id. Any valid token passes that check, so it does not prove the token has
- * participant-admin rights.
- */
-export async function replaceToken(recordId: string, token: string): Promise<void> {
-  const { wallets, covalidators } = getState()
-  const record = wallets.find((w) => w.id === recordId) ?? covalidators.find((c) => c.id === recordId)
-  if (!record) throw new Error('This wallet or covalidator no longer exists.')
-  const { participantId: expected, apiUrl } = record.participant
-  const newToken = checkedToken(token)
-  const participantId = await ledger.participantId({ ...record.participant, token: newToken })
-  if (participantId !== expected) {
-    throw new Error(
-      `The participant at ${apiUrl} now reports id ${participantId}, not ${expected}. Add it again as a new wallet or covalidator.`,
+/** The owner's signature on the combined hash, as hex, from the owner's wallet. */
+async function ownerSignature(owner: Owner, onboarding: Onboarding): Promise<string> {
+  const { providerName } = owner
+  const unsupported = `${providerName} cannot sign topology transactions. It must support the ${TOPOLOGY_MESSAGE_TYPE} message type.`
+  // Checked before each signature, right before the wallet signs.
+  const { extension, supportedMessageTypes } = await ownerWallet(owner, { connect: true })
+  if (!supportedMessageTypes.includes(TOPOLOGY_MESSAGE_TYPE)) throw new Error(unsupported)
+  let signature: string
+  try {
+    // The wallet computes the combined hash from the transactions itself.
+    signature = await signTopologyTransactions(
+      extension,
+      onboarding.transactions.map((t) => t.transaction),
     )
+  } catch (error) {
+    if (error instanceof WalletExtensionError && error.code === WALLET_ERROR.unsupported) throw new Error(unsupported)
+    throw new Error(walletFailure(error, providerName, `You refused to sign in ${providerName}.`))
   }
-  const sameUrl = (other: string) => other.replace(/\/+$/u, '') === apiUrl.replace(/\/+$/u, '')
-  const withToken = <T extends { participant: ParticipantLink }>(r: T): T =>
-    r.participant.participantId === expected && sameUrl(r.participant.apiUrl)
-      ? { ...r, participant: { ...r.participant, token: newToken } }
-      : r
-  update((s) => ({ ...s, wallets: s.wallets.map(withToken), covalidators: s.covalidators.map(withToken) }))
-}
-
-/**
- * The name of `participant` and the id of the record that reaches it: an
- * owner wallet of this proposal, or one of the ticked covalidators.
- */
-function bindHost(plan: PartyPlan, participant: string, covalidatorIds: string[]): { name: string; recordId: string } {
-  const { wallets, covalidators } = getState()
-  if (roleOf(plan, participant) === 'owner') {
-    const owners = wallets.filter((w) =>
-      plan.owners.some((o) => o.publicKey === w.publicKey && o.participant === participant),
-    )
-    if (owners.length > 0) return { name: owners.map((w) => w.name).join(', '), recordId: owners[0].id }
-  } else {
-    const covalidator = covalidators.find(
-      (c) => covalidatorIds.includes(c.id) && c.participant.participantId === participant,
-    )
-    if (covalidator) return { name: covalidator.name, recordId: covalidator.id }
+  if (!isValidSignature(owner.publicKey, onboarding.combinedHash, signature)) {
+    throw new Error(`${providerName} signed with another key. ${selectAccountText(owner)}`)
   }
-  throw new Error(`No owner or covalidator of this proposal uses participant ${participant}.`)
-}
-
-/** The current connection of the record bound to `host`. */
-function connectionOf(host: HostResult): ParticipantLink {
-  const { wallets, covalidators } = getState()
-  const record =
-    host.role === 'owner'
-      ? wallets.find((w) => w.id === host.recordId)
-      : covalidators.find((c) => c.id === host.recordId)
-  if (!record || record.participant.participantId !== host.participant) {
-    throw new Error(`The wallet or covalidator that reaches ${host.name} no longer exists. Propose the party again.`)
-  }
-  return record.participant
-}
-
-/** The parts of a plan that a party record keeps, in one comparable form. */
-function planSummary(plan: Pick<PartyPlan, 'owners' | 'signingThreshold' | 'namespaceThreshold' | 'confirmationThreshold'> & { hosts: string[] }): string {
-  return JSON.stringify([
-    plan.owners.map((o) => o.publicKey),
-    plan.hosts,
-    plan.signingThreshold,
-    plan.namespaceThreshold,
-    plan.confirmationThreshold,
-  ])
-}
-
-/**
- * Refuses a party id that this browser already holds, as a party or an open
- * proposal, with another plan. A party id names one party.
- */
-function checkNoOtherPlan(plan: PartyPlan): void {
-  const { parties, proposals } = getState()
-  const wanted = planSummary(plan)
-  const otherParty = parties.some(
-    (p) => p.partyId === plan.partyId && planSummary({ ...p, hosts: p.hosts.map((h) => h.participant) }) !== wanted,
-  )
-  const otherProposal = proposals.some(
-    (p) =>
-      p.plan.partyId === plan.partyId &&
-      (isOpen(p) || p.status === 'submitting') &&
-      !refusedEverywhere(p) &&
-      planSummary(p.plan) !== wanted,
-  )
-  if (otherParty || otherProposal) {
-    throw new Error(
-      'This browser already holds this party id with other owners, hosts or thresholds. A party id names one party.',
-    )
-  }
+  return signature
 }
 
 // ---- Proposals -------------------------------------------------------------
 
-/**
- * Checks the proposal, reads the synchronizer and its topology format from
- * the proposer's participant, builds the transactions the owners sign, and
- * signs them as the proposer.
- */
-export async function createProposal(
-  proposal: PartyProposal,
-  creator: Wallet,
-  covalidatorIds: string[],
-): Promise<void> {
-  const plan = planParty(proposal)
-  if (!plan.owners.some((o) => o.publicKey === creator.publicKey)) {
-    throw new Error('Act as one of the owners to propose the party.')
-  }
-  checkNoOtherPlan(plan)
-  const hosts = plan.hosts.map((participant): HostResult => {
-    const { name, recordId } = bindHost(plan, participant, covalidatorIds)
-    return { participant, name, role: roleOf(plan, participant), recordId, step: 'waiting' }
-  })
+function isOwner(plan: PartyPlan, owner: Owner): boolean {
+  return plan.owners.some((o) => o.publicKey === owner.publicKey)
+}
 
-  const synchronizers = await withTokenHint(ledger.connectedSynchronizers(creator.participant))
-  if (synchronizers.length !== 1) {
+/** The participant that the proposal names as `owner`'s node. */
+function ownParticipant(plan: PartyPlan, owner: Owner): string {
+  const own = plan.owners.find((o) => o.publicKey === owner.publicKey)
+  if (!own) throw new Error('You are not an owner of this party.')
+  return own.participant
+}
+
+/** A host is an owner's participant or a covalidator. */
+export function roleOf(plan: PartyPlan, participant: string): 'owner' | 'covalidator' {
+  return plan.owners.some((o) => o.participant === participant) ? 'owner' : 'covalidator'
+}
+
+export function ownerName(proposal: Proposal, publicKey: string): string {
+  return proposal.ownerNames[publicKey] ?? shortHex(publicKey)
+}
+
+/** The proposals in which `owner` is an owner. */
+export function proposalsOf(proposals: Proposal[], owner: Owner): Proposal[] {
+  return proposals.filter((p) => isOwner(p.plan, owner))
+}
+
+/** Refuses a party id that an open proposal in this browser already holds. A party id names one party. */
+function checkNewPartyId(partyId: string): void {
+  if (getProposals().some((p) => p.plan.partyId === partyId && p.status === 'open' && !refusedEverywhere(p))) {
     throw new Error(
-      `${creator.name}'s participant is connected to ${synchronizers.length} synchronizers. The dApp needs exactly one.`,
+      'This browser already has a proposal or a party with this party id. A party id names one party, so choose another party name.',
     )
   }
+}
+
+/**
+ * Checks the proposal, reads the synchronizer and its topology format from
+ * the owner's node, builds the transactions the owners sign, and signs them
+ * as the proposer. `ownerNames` holds each other owner's name from their
+ * signing info.
+ */
+export async function createProposal(
+  owner: Owner,
+  proposal: PartyProposal,
+  ownerNames: Record<string, string>,
+): Promise<void> {
+  const plan = planParty(proposal)
+  if (!plan.owners.some((o) => o.publicKey === owner.publicKey && o.participant === owner.participantId)) {
+    throw new Error('You must be one of the owners, on your own node.')
+  }
+  checkNewPartyId(plan.partyId)
+  const { extension } = await ownerWallet(owner, { connect: true })
+  const node = ledger.throughWallet(extension)
+  const synchronizers = await ledger.connectedSynchronizers(node)
+  if (synchronizers.length !== 1) {
+    throw new Error(`Your node is connected to ${synchronizers.length} synchronizers. The dApp needs exactly one.`)
+  }
   const { synchronizerId } = synchronizers[0]
-  const generated = await withTokenHint(
-    ledger.generateTopology(creator.participant, generateTopologyRequest(synchronizerId, creator.publicKey)),
-  )
+  // The node builds a one-key party's topology, which shows the format that
+  // the synchronizer accepts. It allocates nothing.
+  const generated = await ledger.generateTopology(node, generateTopologyRequest(synchronizerId, owner.publicKey))
   const topologyVersion = topologyVersionOfGenerated(generated)
 
   const entry: Proposal = {
-    id: newId(),
+    id: crypto.randomUUID(),
     createdAt: now(),
-    createdBy: creator.name,
-    proposerKey: creator.publicKey,
+    proposerKey: owner.publicKey,
+    ownerNames: { ...ownerNames, [owner.publicKey]: owner.name },
     proposal,
     plan,
     synchronizerId,
     topologyVersion,
     onboarding: onboardingTransactions(proposal, topologyVersion),
     signatures: [],
-    status: 'collecting',
-    hosts,
+    status: 'open',
+    hosts: {},
   }
   // Creating the proposal carries the proposer's signature, after the same
   // check as any other signature.
   const { onboarding } = recheckProposal(entry)
-  const signature = await ownerSignature(creator, onboarding)
-  entry.signatures = [{ publicKey: creator.publicKey, signature, signedAt: now() }]
-  update((s) => ({ ...s, proposals: [entry, ...s.proposals] }))
+  const signature = await ownerSignature(owner, onboarding)
+  entry.signatures = [{ publicKey: owner.publicKey, signature, signedAt: now() }]
+  checkNewPartyId(plan.partyId)
+  addProposal(entry)
 }
 
 function findProposal(id: string): Proposal {
-  const proposal = getState().proposals.find((p) => p.id === id)
+  const proposal = getProposals().find((p) => p.id === id)
   if (!proposal) throw new Error('The proposal no longer exists.')
   return proposal
-}
-
-function changeProposal(id: string, change: (proposal: Proposal) => Proposal): void {
-  update((s) => ({ ...s, proposals: s.proposals.map((p) => (p.id === id ? change(p) : p)) }))
-}
-
-function setHost(
-  id: string,
-  participant: string,
-  step: HostStep,
-  detail?: string,
-  refusedByParticipant?: boolean,
-): void {
-  changeProposal(id, (p) => ({
-    ...p,
-    hosts: p.hosts.map((h) => (h.participant === participant ? { ...h, step, detail, refusedByParticipant } : h)),
-  }))
 }
 
 /**
@@ -400,21 +226,13 @@ function setHost(
 export function recheckProposal(proposal: Proposal): { plan: PartyPlan; onboarding: Onboarding } {
   const plan = planParty(proposal.proposal)
   const onboarding = onboardingTransactions(proposal.proposal, proposal.topologyVersion)
-  const hosts = proposal.hosts.map((h) => ({ participant: h.participant, role: h.role }))
-  const planned = plan.hosts.map((participant) => ({ participant, role: roleOf(plan, participant) }))
   if (
     JSON.stringify(plan) !== JSON.stringify(proposal.plan) ||
-    JSON.stringify(onboarding) !== JSON.stringify(proposal.onboarding) ||
-    JSON.stringify(hosts) !== JSON.stringify(planned)
+    JSON.stringify(onboarding) !== JSON.stringify(proposal.onboarding)
   ) {
     throw new Error('The stored proposal does not match the transactions it describes. Do not sign it.')
   }
   return { plan, onboarding }
-}
-
-/** A host is an owner's participant or a covalidator. */
-function roleOf(plan: PartyPlan, participant: string): HostResult['role'] {
-  return plan.owners.some((o) => o.participant === participant) ? 'owner' : 'covalidator'
 }
 
 /** The owners whose signature on the combined hash verifies. */
@@ -428,288 +246,279 @@ export function verifiedOwners(plan: PartyPlan, onboarding: Onboarding, signatur
   )
 }
 
-/** The owner's signature on the combined hash, as hex. */
-async function ownerSignature(wallet: Wallet, onboarding: Onboarding): Promise<string> {
-  if (wallet.kind !== 'extension') return signDigest(wallet.privateKeyJwk, onboarding.combinedHash)
-  const { providerName } = wallet
-  const extension = await findWalletExtension(wallet.providerId)
-  if (!extension) {
-    throw new Error(`${providerName} did not answer. Check that the wallet extension is installed and turned on, and try again.`)
-  }
-  const unsupported = `${providerName} cannot sign topology transactions. It must support the ${TOPOLOGY_MESSAGE_TYPE} message type.`
-  const selectAccount = `Select the account with key fingerprint ${shortHex(wallet.namespace)} in ${providerName} and try again.`
-  let signature: string
+/** Whether every owner's signature verifies. The party then exists, or its hosts are taking it on. */
+export function isComplete(proposal: Proposal): boolean {
   try {
-    const status = await walletStatus(extension)
-    if (!status.supportedMessageTypes.includes(TOPOLOGY_MESSAGE_TYPE)) throw new Error(unsupported)
-    // The wallet signs only for a connected site.
-    if (!status.isConnected && !(await connectWallet(extension)).isConnected) {
-      throw new Error(`${providerName} did not connect.`)
-    }
-    // The wallet computes the combined hash from the transactions itself.
-    signature = await signTopologyTransactions(
-      extension,
-      onboarding.transactions.map((t) => t.transaction),
-    )
-  } catch (error) {
-    if (error instanceof WalletExtensionError && error.code === WALLET_ERROR.unsupported) throw new Error(unsupported)
-    // A wallet may refuse when its selected account is not one of the owners.
-    throw new Error(walletFailure(error, providerName, `${wallet.name} refused to sign in ${providerName}.`, selectAccount))
+    const { plan, onboarding } = recheckProposal(proposal)
+    return verifiedOwners(plan, onboarding, proposal.signatures).size === plan.owners.length
+  } catch {
+    return false
   }
-  if (!isValidSignature(wallet.publicKey, onboarding.combinedHash, signature)) {
-    throw new Error(`${providerName} signed with another key. ${selectAccount}`)
-  }
-  return signature
 }
 
-export async function signProposal(id: string, wallet: Wallet): Promise<void> {
+export async function signProposal(id: string, owner: Owner): Promise<void> {
   const proposal = findProposal(id)
   const { plan, onboarding } = recheckProposal(proposal)
-  if (!plan.owners.some((o) => o.publicKey === wallet.publicKey)) {
-    throw new Error(`${wallet.name} is not an owner of this party.`)
-  }
-  checkOpen(proposal)
+  if (!isOwner(plan, owner)) throw new Error('You are not an owner of this party.')
+  if (proposal.status !== 'open') throw new Error('The proposal is no longer open.')
   // A stored signature that fails to verify is replaced, not kept.
-  if (verifiedOwners(plan, onboarding, proposal.signatures).has(wallet.publicKey)) return
-  const signature = await ownerSignature(wallet, onboarding)
-  const entry: Signature = { publicKey: wallet.publicKey, signature, signedAt: now() }
+  if (verifiedOwners(plan, onboarding, proposal.signatures).has(owner.publicKey)) return
+  const signature = await ownerSignature(owner, onboarding)
+  const entry: Signature = { publicKey: owner.publicKey, signature, signedAt: now() }
   changeProposal(id, (p) => ({
     ...p,
-    signatures: [...p.signatures.filter((s) => s.publicKey !== wallet.publicKey), entry],
+    signatures: [...p.signatures.filter((s) => s.publicKey !== owner.publicKey), entry],
   }))
 }
 
-/** Whether the proposal can still be signed, withdrawn or rejected. */
-export function isOpen(proposal: Proposal): boolean {
-  return proposal.status === 'collecting' || proposal.status === 'failed'
-}
-
-function checkOpen(proposal: Proposal): void {
-  if (!isOpen(proposal)) throw new Error('The proposal is no longer open.')
-}
-
-/**
- * Whether no host has received anything for the proposal. After a
- * submission the signed bundle may already sit at participants, and ending
- * the proposal in this browser would not take it back.
- */
+/** Whether no host has received anything for the proposal. */
 export function untouched(proposal: Proposal): boolean {
-  return proposal.status === 'collecting' && proposal.hosts.every((h) => h.step === 'waiting')
+  return proposal.status === 'open' && Object.keys(proposal.hosts).length === 0
 }
 
-function checkUntouched(proposal: Proposal): void {
-  if (!untouched(proposal)) {
-    throw new Error('The signed bundle may already have reached participants. The proposal can only be tried again.')
-  }
+/** The participants that host the party for its owners. */
+function ownerHosts(plan: PartyPlan): string[] {
+  return plan.hosts.filter((h) => roleOf(plan, h) === 'owner')
 }
 
 /**
- * Whether every owner's participant refused the last attempt with a 4xx,
- * none ever accepted the bundle, and no owner call ever ended without a
- * definite answer.
+ * Whether every owner's node refused the bundle for certain, none ever
+ * accepted it, and no owner's call ever ended without a definite answer.
  */
 export function refusedEverywhere(proposal: Proposal): boolean {
-  const owners = proposal.hosts.filter((h) => h.role === 'owner')
+  const owners = ownerHosts(proposal.plan)
   return (
-    proposal.status === 'failed' &&
+    proposal.status === 'open' &&
     !proposal.bundleAccepted &&
     !proposal.ownerAnswerUncertain &&
     owners.length > 0 &&
-    owners.every((h) => h.step === 'failed' && h.refusedByParticipant)
+    owners.every((h) => proposal.hosts[h]?.step === 'failed' && proposal.hosts[h]?.refusedByParticipant)
   )
 }
 
 /**
  * The proposer ends the proposal before every owner has signed it, or after
- * every owner's participant refused it.
+ * every owner's node refused it.
  */
-export function withdrawProposal(id: string, wallet: Wallet): void {
+export function withdrawProposal(id: string, owner: Owner): void {
   const proposal = findProposal(id)
-  const { plan, onboarding } = recheckProposal(proposal)
-  if (proposal.proposerKey !== wallet.publicKey) throw new Error('Only the proposer can withdraw the proposal.')
+  recheckProposal(proposal)
+  if (proposal.proposerKey !== owner.publicKey) throw new Error('Only the proposer can withdraw the proposal.')
   if (!refusedEverywhere(proposal)) {
-    checkUntouched(proposal)
-    if (verifiedOwners(plan, onboarding, proposal.signatures).size === plan.owners.length) {
-      throw new Error('Every owner has signed, so the proposal can no longer be withdrawn.')
-    }
+    if (!untouched(proposal)) throw new Error('A node may already hold the signed bundle. The proposal can only be tried again.')
+    if (isComplete(proposal)) throw new Error('Every owner has signed, so the proposal can no longer be withdrawn.')
   }
-  changeProposal(id, (p) => ({ ...p, status: 'withdrawn', endedBy: wallet.name }))
+  changeProposal(id, (p) => ({ ...p, status: 'withdrawn', endedBy: owner.name }))
 }
 
 /**
  * An owner who has not signed declines. Creation needs every owner, so one
  * rejection ends the proposal.
  */
-export function rejectProposal(id: string, wallet: Wallet): void {
+export function rejectProposal(id: string, owner: Owner): void {
   const proposal = findProposal(id)
   const { plan, onboarding } = recheckProposal(proposal)
-  if (!plan.owners.some((o) => o.publicKey === wallet.publicKey)) {
-    throw new Error(`${wallet.name} is not an owner of this party.`)
+  if (!isOwner(plan, owner)) throw new Error('You are not an owner of this party.')
+  if (!untouched(proposal)) throw new Error('The proposal is no longer open.')
+  if (verifiedOwners(plan, onboarding, proposal.signatures).has(owner.publicKey)) {
+    throw new Error('You have already signed.')
   }
-  checkUntouched(proposal)
-  if (verifiedOwners(plan, onboarding, proposal.signatures).has(wallet.publicKey)) {
-    throw new Error(`${wallet.name} has already signed.`)
-  }
-  changeProposal(id, (p) => ({ ...p, status: 'rejected', endedBy: wallet.name }))
+  changeProposal(id, (p) => ({ ...p, status: 'rejected', endedBy: owner.name }))
 }
 
-/**
- * Creates the party. Every owner's participant receives every transaction
- * and the owners' signatures, which is its consent to host. Then each
- * covalidator approves the pending hosting. The party exists once every host
- * reports it as local. A retry skips the hosts that already report it.
- */
-export async function submitProposal(id: string, wallet: Wallet): Promise<void> {
-  const proposal = findProposal(id)
-  const { plan } = recheckProposal(proposal)
-  if (!plan.owners.some((o) => o.publicKey === wallet.publicKey)) {
-    throw new Error(`${wallet.name} is not an owner, so it cannot start the creation.`)
+// ---- Hosting ---------------------------------------------------------------
+
+export function hostStep(proposal: Proposal, participant: string): HostStep | 'waiting' {
+  return proposal.hosts[participant]?.step ?? 'waiting'
+}
+
+/** Whether every owner's node has received the bundle or hosts the party. */
+export function ownersReached(proposal: Proposal): boolean {
+  return ownerHosts(proposal.plan).every((h) => ['submitted', 'hosted'].includes(hostStep(proposal, h)))
+}
+
+export function partyHosted(proposal: Proposal): boolean {
+  return proposal.plan.hosts.every((h) => hostStep(proposal, h) === 'hosted')
+}
+
+/** Every host reports the party, but no owner's node took this proposal's bundle. */
+export function isUnconfirmed(proposal: Proposal): boolean {
+  return partyHosted(proposal) && !proposal.bundleAccepted
+}
+
+/** Keeps a host's new report. An unchanged report is not written again. */
+function report(id: string, participant: string, next: Omit<HostReport, 'at'>): void {
+  const current = findProposal(id).hosts[participant]
+  if (
+    current?.step === next.step &&
+    current.detail === next.detail &&
+    current.refusedByParticipant === next.refusedByParticipant
+  ) {
+    return
   }
-  checkOpen(proposal)
-  if (getState().parties.some((p) => p.partyId === plan.partyId)) {
-    throw new Error('This party already exists.')
-  }
-  // Refuse before any call if a host's bound record is gone.
-  proposal.hosts.forEach(connectionOf)
-  const requests = allocationRequests(
+  changeProposal(id, (p) => ({ ...p, hosts: { ...p.hosts, [participant]: { ...next, at: now() } } }))
+}
+
+async function hostsParty(route: ledger.Route, partyId: string): Promise<boolean> {
+  return partyHostedLocally(await ledger.getParty(route, partyId), partyId)
+}
+
+/** The allocate bodies. Throws unless every owner signed. */
+function requestsOf(proposal: Proposal): AllocationRequests {
+  return allocationRequests(
     proposal.proposal,
     proposal.topologyVersion,
     proposal.synchronizerId,
     proposal.signatures.map(({ publicKey, signature }) => ({ publicKey, signature })),
   )
-  changeProposal(id, (p) => ({
-    ...p,
-    status: 'submitting',
-    error: undefined,
-    hosts: p.hosts.map((h) => ({ ...h, step: 'waiting', detail: undefined, refusedByParticipant: undefined })),
-  }))
-
-  try {
-    await markHostedHosts(id, plan.partyId, 'Already hosts the party.')
-    await sendToHosts(id, plan.partyId, 'owner', requests.allocate, 'submitted', 'Received every transaction and the owner signatures.')
-    await sendToHosts(id, plan.partyId, 'covalidator', requests.hostingApproval, 'approved', 'Signed its hosting approval.')
-    await waitUntilHosted(id, plan.partyId)
-  } catch (error) {
-    changeProposal(id, (p) => ({ ...p, status: 'failed', error: message(error) }))
-    throw error
-  }
-
-  addParty(findProposal(id), plan)
 }
 
-/** Marks every host that reports the party as local. */
-async function markHostedHosts(id: string, partyId: string, detail: string): Promise<void> {
+/** Marks a host that received its part as hosting, once it reports the party as local. */
+async function watch(id: string, participant: string, route: ledger.Route, by: Owner): Promise<void> {
   const proposal = findProposal(id)
-  await Promise.all(
-    proposal.hosts
-      .filter((h) => h.step !== 'hosted')
-      .map(async (h) => {
-        try {
-          const answer = await ledger.getParty(connectionOf(h), partyId)
-          if (partyHostedLocally(answer, partyId)) setHost(id, h.participant, 'hosted', detail)
-        } catch (error) {
-          setHost(id, h.participant, h.step, `Still waiting: ${failureText(error)}`)
-        }
-      }),
-  )
+  const current = proposal.hosts[participant]
+  if (!current || current.step === 'hosted' || current.step === 'failed') return
+  try {
+    if (await hostsParty(route, proposal.plan.partyId)) {
+      report(id, participant, { step: 'hosted', detail: 'Hosts the party.', reportedBy: by.name })
+    }
+  } catch (error) {
+    report(id, participant, { step: current.step, detail: `Still waiting: ${failureText(error)}`, reportedBy: by.name })
+  }
+}
+
+// Submissions that this tab runs now, so that a click and the automatic
+// submission do not send the same bundle at once.
+const submitting = new Set<string>()
+
+/**
+ * Sends every transaction and every owner signature to the owner's node,
+ * which is that node's consent to host the party. A node that already hosts
+ * the party is skipped, and one that says the party already exists counts as
+ * a success.
+ */
+async function submit(id: string, owner: Owner, extension: WalletExtension): Promise<void> {
+  if (submitting.has(id)) return
+  submitting.add(id)
+  try {
+    const proposal = findProposal(id)
+    const { plan } = recheckProposal(proposal)
+    const participant = ownParticipant(plan, owner)
+    if (proposal.status !== 'open') throw new Error('The proposal is no longer open.')
+    const requests = requestsOf(proposal)
+    const node = ledger.throughWallet(extension)
+    const reached = await ledger.participantId(node)
+    if (reached !== participant) {
+      throw new Error(
+        `Your wallet's node is ${reached}, but the proposal names ${participant} as your node. Use the wallet account you signed with.`,
+      )
+    }
+    const reportedBy = owner.name
+    if (await hostsParty(node, plan.partyId)) {
+      report(id, participant, { step: 'hosted', detail: 'Already hosts the party.', reportedBy })
+      return
+    }
+    try {
+      await ledger.allocateExternalParty(node, requests.allocate)
+    } catch (error) {
+      const answer = error instanceof ledger.LedgerError ? error.answer : undefined
+      const refusal = allocateRefusal(answer, plan.partyId)
+      if (refusal === 'partyExists') {
+        report(id, participant, { step: 'submitted', detail: 'Says the party already exists.', reportedBy })
+        return
+      }
+      const definite = error instanceof ledger.LedgerError && error.isRefusal
+      if (!definite) changeProposal(id, (p) => ({ ...p, ownerAnswerUncertain: true }))
+      const said = failureText(error)
+      report(id, participant, {
+        step: 'failed',
+        detail: refusal === 'namespaceConflict' ? `${NAMESPACE_CONFLICT}\nThe participant said: ${said}` : said,
+        refusedByParticipant: definite,
+        reportedBy,
+      })
+      return
+    }
+    report(id, participant, { step: 'submitted', detail: 'Received every transaction and the owner signatures.', reportedBy })
+    changeProposal(id, (p) => ({ ...p, bundleAccepted: true }))
+  } finally {
+    submitting.delete(id)
+  }
+}
+
+/** Sends the allocation to the owner's node again, after a failed attempt. */
+export async function submitToOwnNode(id: string, owner: Owner): Promise<void> {
+  const { extension } = await ownerWallet(owner, { connect: true })
+  await submit(id, owner, extension)
 }
 
 /**
- * Sends `body` to every host with `role` that does not report the party yet.
- * A participant that says the party already exists counts as a success.
+ * Does this tab's part for every proposal that every owner has signed: sends
+ * the allocation to the owner's own node once, then watches that node and
+ * each approved covalidator until they host the party. A failed submission
+ * waits for Try again. Returns what kept the owner's node from its part, for
+ * the page to show.
  */
-async function sendToHosts(
-  id: string,
-  partyId: string,
-  role: HostResult['role'],
-  body: unknown,
-  step: HostStep,
-  detail: string,
-): Promise<void> {
+export async function hostOwnParties(owner: Owner): Promise<string | null> {
+  const complete = proposalsOf(getProposals(), owner).filter((p) => p.status === 'open' && isComplete(p))
+  for (const proposal of complete) {
+    for (const participant of proposal.plan.hosts) {
+      const covalidator = roleOf(proposal.plan, participant) === 'covalidator' && covalidatorOf(participant)
+      if (covalidator) await watch(proposal.id, participant, ledger.jsonApi(covalidator), owner)
+    }
+  }
+  const own = complete.filter((p) => ['waiting', 'submitted'].includes(hostStep(p, ownParticipant(p.plan, owner))))
+  if (own.length === 0) return null
+  let extension: WalletExtension
+  try {
+    extension = (await ownerWallet(owner, { connect: false })).extension
+  } catch (error) {
+    return `Your node cannot take its part in your new parties yet. ${message(error)}`
+  }
+  let notice: string | null = null
+  for (const proposal of own) {
+    const participant = ownParticipant(proposal.plan, owner)
+    try {
+      if (hostStep(proposal, participant) === 'waiting') await submit(proposal.id, owner, extension)
+      else await watch(proposal.id, participant, ledger.throughWallet(extension), owner)
+    } catch (error) {
+      notice ??= message(error)
+    }
+  }
+  return notice
+}
+
+/**
+ * Sends a covalidator's hosting approval, which stands in for the approval
+ * that the covalidator's DecMan gives in real life. The owners' nodes go
+ * first, the order that the localnet integration test covers.
+ */
+export async function approveAsCovalidator(id: string, participant: string, owner: Owner): Promise<void> {
   const proposal = findProposal(id)
-  const targets = proposal.hosts.filter((h) => h.role === role && h.step !== 'hosted')
-  const results = await Promise.allSettled(
-    targets.map(async (h) => ledger.allocateExternalParty(connectionOf(h), body)),
-  )
-  let refused = false
-  results.forEach((result, index) => {
-    const host = targets[index]
-    if (result.status === 'fulfilled') {
-      setHost(id, host.participant, step, detail)
-      if (role === 'owner') changeProposal(id, (p) => ({ ...p, bundleAccepted: true }))
+  const { plan } = recheckProposal(proposal)
+  if (!isOwner(plan, owner)) throw new Error('You are not an owner of this party.')
+  if (roleOf(plan, participant) !== 'covalidator') throw new Error('This host is not a covalidator.')
+  if (proposal.status !== 'open') throw new Error('The proposal is no longer open.')
+  if (!ownersReached(proposal)) throw new Error("Every owner's node must receive the party first.")
+  const covalidator = covalidatorOf(participant)
+  if (!covalidator) throw new Error(`This browser does not know covalidator ${participant}. Add it on the Settings page.`)
+  const requests = requestsOf(proposal)
+  const route = ledger.jsonApi(covalidator)
+  const reportedBy = owner.name
+  if (await hostsParty(route, plan.partyId)) {
+    report(id, participant, { step: 'hosted', detail: 'Already hosts the party.', reportedBy })
+    return
+  }
+  try {
+    await ledger.allocateExternalParty(route, requests.hostingApproval)
+  } catch (error) {
+    const answer = error instanceof ledger.LedgerError ? error.answer : undefined
+    if (allocateRefusal(answer, plan.partyId) === 'partyExists') {
+      report(id, participant, { step: 'approved', detail: 'Says the party already exists.', reportedBy })
       return
     }
-    const answer = result.reason instanceof ledger.LedgerError ? result.reason.answer : undefined
-    const refusal = allocateRefusal(answer, partyId)
-    if (refusal === 'partyExists') {
-      setHost(id, host.participant, step, 'Says the party already exists.')
-      return
-    }
-    refused = true
-    const definite = result.reason instanceof ledger.LedgerError && result.reason.isRefusal
-    if (role === 'owner' && !definite) changeProposal(id, (p) => ({ ...p, ownerAnswerUncertain: true }))
-    const said = failureText(result.reason)
-    setHost(
-      id,
-      host.participant,
-      'failed',
-      // Only an owner's participant receives the namespace definition. A
-      // covalidator's refusal is shown as the participant wrote it.
-      role === 'owner' && refusal === 'namespaceConflict' ? `${NAMESPACE_CONFLICT}\nThe participant said: ${said}` : said,
-      definite,
-    )
-  })
-  if (refused) {
-    throw new Error(
-      role === 'owner'
-        ? "An owner's participant refused the party. See its answer below."
-        : 'A covalidator refused its hosting approval. See its answer below.',
-    )
+    const definite = error instanceof ledger.LedgerError && error.isRefusal
+    report(id, participant, { step: 'failed', detail: failureText(error), refusedByParticipant: definite, reportedBy })
+    return
   }
-}
-
-async function waitUntilHosted(id: string, partyId: string): Promise<void> {
-  const deadline = Date.now() + HOSTING_TIMEOUT_MS
-  for (;;) {
-    await markHostedHosts(id, partyId, 'Hosts the party.')
-    const pending = findProposal(id).hosts.filter((h) => h.step !== 'hosted')
-    if (pending.length === 0) return
-    if (Date.now() > deadline) {
-      throw new Error(`Timed out waiting for ${pending.map((h) => h.name).join(', ')} to host the party.`)
-    }
-    await sleep(HOSTING_POLL_MS)
-  }
-}
-
-/** Records the party from the plan computed from the proposal itself. */
-function addParty(proposal: Proposal, plan: PartyPlan): void {
-  // Without an accepted bundle, every owner's participant said the party
-  // exists or already reported it, or its reply was lost.
-  const unconfirmed = !proposal.bundleAccepted
-  const party: Party = {
-    partyId: plan.partyId,
-    namespace: plan.namespace,
-    owners: plan.owners,
-    unconfirmed,
-    hosts: plan.hosts.map((participant) => {
-      const role = roleOf(plan, participant)
-      return {
-        participant,
-        role,
-        approval:
-          role === 'owner'
-            ? 'Approved by its own participant.'
-            : "Approved by the dApp. This stands in for the covalidator's DecMan approval.",
-      }
-    }),
-    signingThreshold: plan.signingThreshold,
-    namespaceThreshold: plan.namespaceThreshold,
-    confirmationThreshold: plan.confirmationThreshold,
-    createdAt: now(),
-  }
-  update((s) => ({
-    ...s,
-    proposals: s.proposals.map((p) => (p.id === proposal.id ? { ...p, status: 'submitted', unconfirmed } : p)),
-    parties: [party, ...s.parties],
-  }))
+  report(id, participant, { step: 'approved', detail: 'Signed its hosting approval.', reportedBy })
 }
