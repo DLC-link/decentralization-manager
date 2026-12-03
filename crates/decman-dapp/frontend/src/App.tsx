@@ -123,7 +123,7 @@ export function App() {
               : 'New wallets and covalidators use real participants through the JSON Ledger API.'}{' '}
             Records marked Simulated never reach a participant.
             Generated owner keys stay in this browser and stand in for wallets. An owner can keep their key in a wallet
-            extension instead. Holdings, transfers, history and dApp connections are simulated.
+            extension instead.
           </p>
           {route === 'wallets' && <Wallets />}
           {route === 'new' && <NewParty onCreated={() => navigate('proposals')} />}

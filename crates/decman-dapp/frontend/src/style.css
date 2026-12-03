@@ -131,10 +131,6 @@ tr:last-child td {
   border-bottom: none;
 }
 
-.number {
-  text-align: right;
-}
-
 dl {
   display: grid;
   grid-template-columns: max-content 1fr;
@@ -165,8 +161,7 @@ dd {
   font-weight: 500;
 }
 
-.row,
-.form.row {
+.row {
   display: flex;
   flex-wrap: wrap;
   gap: 10px;
@@ -336,10 +331,6 @@ button.link {
   border-radius: 8px;
 }
 
-.result {
-  font-style: italic;
-}
-
 code,
 pre {
   font-family: ui-monospace, 'SF Mono', Menlo, Consolas, monospace;
@@ -376,22 +367,6 @@ summary {
 
 ul {
   padding-left: 20px;
-}
-
-ul.history {
-  list-style: none;
-  padding: 0;
-}
-
-.history li {
-  padding: 8px 0 8px 14px;
-  border-left: 2px solid var(--border);
-}
-
-.history time {
-  margin-right: 8px;
-  color: var(--muted);
-  font-size: 0.85em;
 }
 
 /* App shell: sidebar, top bar and the page. */
