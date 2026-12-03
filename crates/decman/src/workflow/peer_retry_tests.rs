@@ -303,7 +303,10 @@ async fn control_messages_preserve_failures_but_completed_steps_reset_them() -> 
     );
     recovered.result?;
     assert_eq!(recovered.polls.len(), MAX_CONSECUTIVE_STEP_FAILURES + 2);
-    assert_eq!(recovered.completions, 1);
+    assert_eq!(
+        recovered.completions, 2,
+        "step and Disconnect acknowledgements"
+    );
     assert!(
         recovered.reports.is_empty(),
         "a peer that finished reported a failure"
@@ -540,5 +543,21 @@ async fn a_peer_cancelled_during_a_retry_backoff_signs_nothing_more() -> Result 
     );
     assert_eq!(fake.authorized().len(), 1, "a cancelled peer signed again");
     assert_eq!(run.completions, 0, "a cancelled peer reported success");
+    Ok(())
+}
+
+#[tokio::test]
+async fn add_party_peer_acknowledges_disconnect_before_exiting() -> Result {
+    let run = run_commands(
+        WorkflowKind::AddParty,
+        vec![Message::new_empty(MessageType::Disconnect)],
+    )
+    .await?;
+    run.result?;
+    assert_eq!(
+        run.completions, 1,
+        "Disconnect must receive an acknowledgement"
+    );
+    assert!(run.reports.is_empty());
     Ok(())
 }
