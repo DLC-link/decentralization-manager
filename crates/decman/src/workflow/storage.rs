@@ -184,6 +184,10 @@ pub mod artifact_kinds {
     pub const ADD_PARTY_CLEAR_PROPOSAL: &str = "add_party_clear_proposal";
     /// Per-peer signed clearing proposal — single length-prefixed proto.
     pub const SIGNED_ADD_PARTY_CLEAR: &str = "signed_add_party_clear";
+    /// The owner key that the DNS proposal a peer validated in SignAddParty
+    /// adds, as a UTF-8 fingerprint. The completed run records it as the new
+    /// member's key.
+    pub const ADD_PARTY_ACCEPTED_OWNER_KEY: &str = "add_party_accepted_owner_key";
 
     // Change-threshold (workflow_artifacts during a run)
     /// Current decentralized namespace definition, exported in ExportState.

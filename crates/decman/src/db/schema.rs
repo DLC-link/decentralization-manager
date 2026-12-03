@@ -1,6 +1,7 @@
 use super::rows::{
-    ChainAuditCacheRow, DecPartyContractRow, DecPartyOwnerRow, DecPartyParticipantRow, DecPartyRow,
-    DecPartyTopologyVersion, FormerDecPartyRow, GovernanceAuditRow, OwnerKeyRefusal,
+    AddedMemberRecord, ChainAuditCacheRow, DecPartyContractRow, DecPartyOwnerRow,
+    DecPartyParticipantRow, DecPartyRow, DecPartyTopologyVersion, FormerDecPartyRow,
+    GovernanceAuditRow, OwnerKeyRefusal,
 };
 use crate::{
     canton_id::{CantonId, Fingerprint},
@@ -340,6 +341,20 @@ pub trait Commitable {
         participant_uid: &str,
         owner_key: &str,
     ) -> Result<Option<OwnerKeyRefusal>>;
+
+    /// Record `owner_key` as the owner key of `participant_uid`, a member that
+    /// a completed add-party now hosts, on its host row and as its owner
+    /// claim. A missing host row is added with `permission`; an existing one
+    /// keeps its permission. The same rules as
+    /// [`update_participant_owner_key`](Self::update_participant_owner_key)
+    /// keep a key off the record.
+    async fn record_added_member(
+        &mut self,
+        party_id: &CantonId,
+        participant_uid: &str,
+        permission: &str,
+        owner_key: &str,
+    ) -> Result<AddedMemberRecord>;
 
     /// Update the Daml signing-key fingerprint for a specific participant in
     /// a decentralized party
