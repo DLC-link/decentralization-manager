@@ -22,6 +22,10 @@ through the JSON Ledger API:
   never change the threshold of an existing party.
 - Each owner signs one hash that covers every transaction. The browser checks
   each Ed25519 signature before it counts it.
+- An owner can keep their key in a CIP-103 wallet extension that supports the
+  `canton-topology-transactions` message type. The dApp sends the wallet the
+  transactions, and the wallet computes the hash and signs it. The dApp checks
+  each signature against the owner's key before it stores it.
 - Every owner's participant receives every transaction and every owner's
   signature. That submission is the participant's consent to host the party.
 - Then each covalidator approves the pending hosting.
@@ -36,13 +40,17 @@ through the JSON Ledger API:
 
 The rest is simulated in the browser:
 
-- The browser keeps every owner key. A real owner keeps it in a wallet.
-- All owners sign in one browser. Use **Acting as** to switch owner.
+- The browser keeps the key of every owner without a wallet extension. A real
+  owner keeps it in a wallet.
+- All owners sign in one browser. Use **Acting as** to switch owner. For an
+  owner whose key is in a wallet extension, also select that owner's account
+  in the extension.
 - The dApp sends each covalidator's hosting approval itself, on any network.
   This stands in for the covalidator's DecMan approval.
 - Proposals, signatures and the party list live only in this browser. The
   coordination contract replaces that storage later.
-- Holdings, transfers, history and dApp connections are simulated.
+- Holdings, transfers, history and dApp connections are simulated. Only an
+  owner with a browser key can sign a simulated transfer request.
 
 The Rust code is in this crate, compiled to WebAssembly. It shares the
 namespace, topology format and hash code with the server through the `common`
@@ -126,7 +134,9 @@ refuses a proposal that mixes simulated and real records.
 ## Try the flow
 
 1. On **Wallets**, add two wallets on different participants, for example the
-   app provider and the app user. The dApp reads each participant's id.
+   app provider and the app user. The dApp reads each participant's id. To
+   keep an owner's key in a wallet extension, use **Connect a wallet
+   extension** instead of **Generate key and add**.
 2. Optionally, add the SV as a covalidator.
 3. On **New party**, pick the owners, the covalidators and the thresholds. The
    page shows the party id, or the reason the proposal is invalid.
@@ -155,6 +165,10 @@ It does not touch the ledger.
 - `frontend/src/checks.ts` wraps the WebAssembly exports with TypeScript types.
 - `frontend/src/ledger.ts` calls the JSON Ledger API.
 - `frontend/src/onboarding.ts` creates the party on the participants.
+- `frontend/src/walletExtension.ts` talks to CIP-103 wallet extensions.
 - `frontend/src/mock/` holds the browser keys, the stored state and the
   simulated party wallet.
 - `frontend/src/pages/` holds one file per page.
+- `npm test` runs the frontend tests in `frontend/src/*.test.ts`. They load
+  the WebAssembly module, so run `npm run build` first. A fake wallet
+  extension in `frontend/src/test/` stands in for a real one.
