@@ -1,0 +1,192 @@
+// A browser window and a wallet extension for the tests. The extension
+// answers the window events and messages the way a CIP-103 wallet
+// extension's content script does. It signs with real Ed25519 keys from
+// WebCrypto.
+
+export const ORIGIN = 'http://localhost:5182'
+
+const REQUEST_FRAME = 'SPLICE_WALLET_REQUEST'
+const RESPONSE_FRAME = 'SPLICE_WALLET_RESPONSE'
+const TOPOLOGY_MESSAGE_TYPE = 'canton-topology-transactions'
+
+// Canton's hash purposes for one topology transaction and for a set of them.
+const TOPOLOGY_TRANSACTION_PURPOSE = 11
+const MULTI_TOPOLOGY_TRANSACTION_PURPOSE = 55
+
+/** The parts of a browser window that the wallet protocol uses. */
+export class FakeWindow extends EventTarget {
+  readonly location = { origin: ORIGIN }
+
+  /** Delivers a copy of `data` later, like a browser, and only to this window's origin. */
+  postMessage(data: unknown, targetOrigin: string): void {
+    if (targetOrigin !== '*' && targetOrigin !== this.location.origin) return
+    const copy = structuredClone(data)
+    setTimeout(() => {
+      this.dispatchEvent(Object.assign(new Event('message'), { data: copy, origin: this.location.origin, source: this }))
+    }, 0)
+  }
+}
+
+export type FakeAccount = { keys: CryptoKeyPair; publicKey: Uint8Array<ArrayBuffer> }
+
+export async function newAccount(): Promise<FakeAccount> {
+  const keys = (await crypto.subtle.generateKey({ name: 'Ed25519' }, true, ['sign', 'verify'])) as CryptoKeyPair
+  return { keys, publicKey: new Uint8Array(await crypto.subtle.exportKey('raw', keys.publicKey)) }
+}
+
+const toBase64 = (bytes: Uint8Array) => btoa(String.fromCharCode(...bytes))
+const fromBase64 = (text: string) => Uint8Array.from(atob(text), (c) => c.charCodeAt(0))
+const hex = (bytes: Uint8Array) => Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('')
+
+function concat(parts: Uint8Array[]): Uint8Array<ArrayBuffer> {
+  const out = new Uint8Array(parts.reduce((total, part) => total + part.length, 0))
+  parts.reduce((offset, part) => {
+    out.set(part, offset)
+    return offset + part.length
+  }, 0)
+  return out
+}
+
+function be32(value: number): Uint8Array {
+  const bytes = new Uint8Array(4)
+  new DataView(bytes.buffer).setUint32(0, value)
+  return bytes
+}
+
+/** A SHA-256 multihash over `parts`. */
+async function sha256(...parts: Uint8Array[]): Promise<Uint8Array<ArrayBuffer>> {
+  const digest = new Uint8Array(await crypto.subtle.digest('SHA-256', concat(parts)))
+  return concat([Uint8Array.of(0x12, 0x20), digest])
+}
+
+/**
+ * The hash that one signature on `transactions` covers, as a wallet computes
+ * it from the bytes: Canton's multi-transaction hash over the set of
+ * transaction hashes, sorted.
+ */
+async function multiTransactionHash(transactions: Uint8Array[]): Promise<Uint8Array<ArrayBuffer>> {
+  const hashes = await Promise.all(transactions.map((t) => sha256(be32(TOPOLOGY_TRANSACTION_PURPOSE), t)))
+  const sorted = [...new Map(hashes.map((h) => [hex(h), h])).entries()]
+    .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
+    .map(([, hash]) => hash)
+  return sha256(be32(MULTI_TOPOLOGY_TRANSACTION_PURPOSE), be32(sorted.length), ...sorted.flatMap((h) => [be32(h.length), h]))
+}
+
+class RpcError extends Error {
+  readonly code: number
+
+  constructor(code: number, message: string) {
+    super(message)
+    this.code = code
+  }
+}
+
+type Frame = { type?: unknown; target?: unknown; request?: { id?: unknown; method?: unknown; params?: unknown } }
+
+export class FakeWalletExtension {
+  readonly id: string
+  readonly name: string
+  account: FakeAccount
+  connected = false
+  supportedMessageTypes = [TOPOLOGY_MESSAGE_TYPE]
+  /** The methods that the user refuses in the wallet window. */
+  readonly refuse = new Set<string>()
+  /** How long the wallet takes to answer each method. */
+  readonly delayMs: Record<string, number> = {}
+  /** Every request, in the order the extension received them. */
+  readonly requests: { method: string; params?: unknown }[] = []
+  /** The methods, in the order the extension answered them. */
+  readonly answered: string[] = []
+  readonly signatures: Uint8Array[] = []
+  private readonly win: FakeWindow
+
+  constructor(win: FakeWindow, id: string, name: string, account: FakeAccount) {
+    this.win = win
+    this.id = id
+    this.name = name
+    this.account = account
+    win.addEventListener('canton:requestProvider', () => {
+      win.dispatchEvent(new CustomEvent('canton:announceProvider', { detail: { id, name, target: id } }))
+    })
+    win.addEventListener('message', (event) => {
+      const { data, origin, source } = event as MessageEvent
+      if (source !== win || origin !== win.location.origin) return
+      const frame = data as Frame
+      // Only requests addressed to this extension.
+      if (frame?.target !== id || frame.type !== REQUEST_FRAME) return
+      const { id: requestId, method, params } = frame.request ?? {}
+      if ((typeof requestId !== 'string' && typeof requestId !== 'number') || typeof method !== 'string') return
+      this.requests.push(params === undefined ? { method } : { method, params })
+      void this.answer(requestId, method, params)
+    })
+  }
+
+  /** Sends an event, which is a request frame without an id. */
+  emit(method: string, params: unknown): void {
+    this.win.postMessage({ type: REQUEST_FRAME, request: { jsonrpc: '2.0', method, params }, target: this.id }, ORIGIN)
+  }
+
+  private async answer(id: string | number, method: string, params: unknown): Promise<void> {
+    let response
+    try {
+      response = { jsonrpc: '2.0', id, result: await this.handle(method, params) }
+    } catch (e) {
+      const error = e instanceof RpcError ? { code: e.code, message: e.message } : { code: -32603, message: String(e) }
+      response = { jsonrpc: '2.0', id, error }
+    }
+    await new Promise((resolve) => setTimeout(resolve, this.delayMs[method] ?? 0))
+    this.answered.push(method)
+    this.win.postMessage({ type: RESPONSE_FRAME, response }, ORIGIN)
+  }
+
+  private async handle(method: string, params: unknown): Promise<unknown> {
+    if (this.refuse.has(method)) throw new RpcError(4001, 'Refused.')
+    switch (method) {
+      case 'status':
+        return {
+          provider: { id: this.id, supportedMessageTypes: this.supportedMessageTypes },
+          connection: { isConnected: this.connected },
+        }
+      case 'connect':
+        this.connected = true
+        return { isConnected: true }
+      case 'getPrimaryAccount':
+        this.checkConnected()
+        return { partyId: `owner::1220${hex(this.account.publicKey).slice(0, 8)}`, publicKey: toBase64(this.account.publicKey) }
+      case 'signMessage':
+        this.checkConnected()
+        return { signature: toBase64(await this.signTopology(params)) }
+      default:
+        throw new RpcError(-32601, 'Unknown method.')
+    }
+  }
+
+  private checkConnected(): void {
+    if (!this.connected) throw new RpcError(4100, 'Not connected.')
+  }
+
+  private async signTopology(params: unknown): Promise<Uint8Array> {
+    const p = (params ?? {}) as Record<string, unknown>
+    if (p.messageType !== TOPOLOGY_MESSAGE_TYPE || !this.supportedMessageTypes.includes(TOPOLOGY_MESSAGE_TYPE)) {
+      throw new RpcError(4200, 'Message type not supported.')
+    }
+    if (Object.keys(p).some((key) => key !== 'message' && key !== 'messageType') || !Array.isArray(p.message)) {
+      throw new RpcError(-32602, 'Bad params.')
+    }
+    const transactions = (p.message as unknown[]).map((m) => fromBase64(String(m)))
+    const hash = await multiTransactionHash(transactions)
+    const signature = new Uint8Array(await crypto.subtle.sign({ name: 'Ed25519' }, this.account.keys.privateKey, hash))
+    this.signatures.push(signature)
+    return signature
+  }
+}
+
+/** The part of `localStorage` that the dApp uses, kept in memory. */
+export function memoryStorage(): Pick<Storage, 'getItem' | 'setItem' | 'removeItem'> {
+  const items = new Map<string, string>()
+  return {
+    getItem: (key) => items.get(key) ?? null,
+    setItem: (key, value) => void items.set(key, String(value)),
+    removeItem: (key) => void items.delete(key),
+  }
+}
