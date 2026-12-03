@@ -93,3 +93,20 @@ export class FakeParticipant {
     throw new LedgerRefusal(404, { code: 'NOT_FOUND', cause: `No route for ${method} ${path}.` })
   }
 }
+
+/** A fetch that sends each request to the participant whose URL starts it. */
+export function fakeFetch(participants: Record<string, FakeParticipant>): typeof fetch {
+  return (async (input: string | URL | Request, init?: RequestInit) => {
+    const url = String(input)
+    const base = Object.keys(participants).find((prefix) => url.startsWith(prefix))
+    if (!base) throw new TypeError(`fetch failed: nothing answers at ${url}`)
+    const body = typeof init?.body === 'string' ? (JSON.parse(init.body) as unknown) : undefined
+    try {
+      const answer = participants[base].handle(init?.method ?? 'GET', url.slice(base.length), body)
+      return new Response(JSON.stringify(answer), { status: 200 })
+    } catch (e) {
+      if (!(e instanceof LedgerRefusal)) throw e
+      return new Response(JSON.stringify(e.answer), { status: e.status })
+    }
+  }) as typeof fetch
+}

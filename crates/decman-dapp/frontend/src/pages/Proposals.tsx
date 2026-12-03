@@ -23,7 +23,6 @@ import {
   PartyId,
   Person,
   Section,
-  SimulatedBadge,
   Stepper,
   Uid,
   useAction,
@@ -123,7 +122,6 @@ function ProposalCard({
           <PartyId value={plan.partyId} />
         </h3>
         <span className="badges">
-          {proposal.simulated && <SimulatedBadge />}
           <Badge tone={tone}>{label}</Badge>
         </span>
       </div>

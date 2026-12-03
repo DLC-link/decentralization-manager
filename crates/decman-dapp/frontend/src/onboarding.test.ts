@@ -1,14 +1,14 @@
 // The owners' signatures on a party proposal, through the dApp's own modules.
-// Only the browser and the wallet extension are fakes. The participants are
-// the dApp's simulated ones, and the Rust checks run in WebAssembly.
+// Only the browser, the wallet extension and the participants' HTTP are
+// fakes. The Rust checks run in WebAssembly.
 import { afterEach, beforeAll, beforeEach, describe, expect, test, vi } from 'vitest'
 
 import { isValidSignature, type PartyProposal } from './checks'
 import { shortHex } from './format'
 import { toHex } from './mock/keys'
-import { setSimulated } from './mock/participants'
 import { getState, resetState, update, type Wallet } from './mock/store'
 import { createExtensionWallet, createProposal, createWallet, signProposal, verifiedOwners } from './onboarding'
+import { FakeNetwork, FakeParticipant, fakeFetch } from './test/fakeParticipants'
 import { FakeWalletExtension, FakeWindow, memoryStorage, newAccount } from './test/fakeWalletExtension'
 import { findWalletExtension } from './walletExtension'
 import init from './wasm/decman_dapp'
@@ -27,7 +27,14 @@ beforeEach(() => {
   win = new FakeWindow()
   vi.stubGlobal('window', win)
   vi.stubGlobal('localStorage', memoryStorage())
-  setSimulated(true)
+  const network = new FakeNetwork()
+  vi.stubGlobal(
+    'fetch',
+    fakeFetch({
+      [ALICE_URL]: new FakeParticipant(network, `app-provider::1220${'a1'.repeat(32)}`),
+      [BOB_URL]: new FakeParticipant(network, `app-user::1220${'b2'.repeat(32)}`),
+    }),
+  )
   resetState()
 })
 
