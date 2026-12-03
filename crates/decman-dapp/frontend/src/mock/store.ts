@@ -52,8 +52,6 @@ export type HostResult = {
 
 export type Proposal = {
   id: string
-  /** Whether the proposal uses simulated participants, fixed at creation. */
-  simulated: boolean
   createdAt: string
   createdBy: string
   /** The proposer's public key. Only the proposer may withdraw. */
@@ -89,8 +87,6 @@ export type Host = { participant: string; role: 'owner' | 'covalidator'; approva
 
 export type Party = {
   partyId: string
-  /** Whether simulated participants host the party. */
-  simulated: boolean
   /**
    * No owner's participant accepted this proposal's bundle. The party may
    * have existed already, or a reply was lost to a timeout or a reload.

@@ -18,7 +18,6 @@ import {
 import { shortHex } from './format'
 import * as ledger from './ledger'
 import { generateKeyPair, signDigest } from './mock/keys'
-import { isSimulated } from './mock/participants'
 import {
   getState,
   update,
@@ -131,7 +130,7 @@ function checkedToken(token: string): string {
 }
 
 async function linkParticipant(apiUrl: string, token: string): Promise<ParticipantLink> {
-  const connection = { apiUrl: checkedUrl(apiUrl), token: checkedToken(token), simulated: isSimulated() }
+  const connection = { apiUrl: checkedUrl(apiUrl), token: checkedToken(token) }
   return { ...connection, participantId: await ledger.participantId(connection) }
 }
 
@@ -240,43 +239,30 @@ export async function replaceToken(recordId: string, token: string): Promise<voi
   }
   const sameUrl = (other: string) => other.replace(/\/+$/u, '') === apiUrl.replace(/\/+$/u, '')
   const withToken = <T extends { participant: ParticipantLink }>(r: T): T =>
-    !r.participant.simulated && r.participant.participantId === expected && sameUrl(r.participant.apiUrl)
+    r.participant.participantId === expected && sameUrl(r.participant.apiUrl)
       ? { ...r, participant: { ...r.participant, token: newToken } }
       : r
   update((s) => ({ ...s, wallets: s.wallets.map(withToken), covalidators: s.covalidators.map(withToken) }))
 }
 
-const modeName = (simulated: boolean) => (simulated ? 'simulated' : 'real')
-
 /**
  * The name of `participant` and the id of the record that reaches it: an
- * owner wallet of this proposal, or one of the ticked covalidators, of one
- * mode.
+ * owner wallet of this proposal, or one of the ticked covalidators.
  */
-function bindHost(
-  plan: PartyPlan,
-  participant: string,
-  simulated: boolean,
-  covalidatorIds: string[],
-): { name: string; recordId: string } {
+function bindHost(plan: PartyPlan, participant: string, covalidatorIds: string[]): { name: string; recordId: string } {
   const { wallets, covalidators } = getState()
   if (roleOf(plan, participant) === 'owner') {
-    const owners = wallets.filter(
-      (w) =>
-        w.participant.simulated === simulated &&
-        plan.owners.some((o) => o.publicKey === w.publicKey && o.participant === participant),
+    const owners = wallets.filter((w) =>
+      plan.owners.some((o) => o.publicKey === w.publicKey && o.participant === participant),
     )
     if (owners.length > 0) return { name: owners.map((w) => w.name).join(', '), recordId: owners[0].id }
   } else {
     const covalidator = covalidators.find(
-      (c) =>
-        covalidatorIds.includes(c.id) &&
-        c.participant.participantId === participant &&
-        c.participant.simulated === simulated,
+      (c) => covalidatorIds.includes(c.id) && c.participant.participantId === participant,
     )
     if (covalidator) return { name: covalidator.name, recordId: covalidator.id }
   }
-  throw new Error(`No ${modeName(simulated)} owner or covalidator of this proposal uses participant ${participant}.`)
+  throw new Error(`No owner or covalidator of this proposal uses participant ${participant}.`)
 }
 
 /** The current connection of the record bound to `host`. */
@@ -307,19 +293,15 @@ function planSummary(plan: Pick<PartyPlan, 'owners' | 'signingThreshold' | 'name
  * Refuses a party id that this browser already holds, as a party or an open
  * proposal, with another plan. A party id names one party.
  */
-function checkNoOtherPlan(plan: PartyPlan, simulated: boolean): void {
+function checkNoOtherPlan(plan: PartyPlan): void {
   const { parties, proposals } = getState()
   const wanted = planSummary(plan)
   const otherParty = parties.some(
-    (p) =>
-      p.partyId === plan.partyId &&
-      p.simulated === simulated &&
-      planSummary({ ...p, hosts: p.hosts.map((h) => h.participant) }) !== wanted,
+    (p) => p.partyId === plan.partyId && planSummary({ ...p, hosts: p.hosts.map((h) => h.participant) }) !== wanted,
   )
   const otherProposal = proposals.some(
     (p) =>
       p.plan.partyId === plan.partyId &&
-      p.simulated === simulated &&
       (isOpen(p) || p.status === 'submitting') &&
       !refusedEverywhere(p) &&
       planSummary(p.plan) !== wanted,
@@ -327,22 +309,6 @@ function checkNoOtherPlan(plan: PartyPlan, simulated: boolean): void {
   if (otherParty || otherProposal) {
     throw new Error(
       'This browser already holds this party id with other owners, hosts or thresholds. A party id names one party.',
-    )
-  }
-}
-
-/** Refuses a proposal whose owners or covalidators mix modes. */
-function checkOneMode(proposal: PartyProposal, simulated: boolean): void {
-  const { wallets, covalidators } = getState()
-  const ownersMatch = proposal.owners.every((o) =>
-    wallets.some((w) => w.publicKey === o.publicKey && w.participant.simulated === simulated),
-  )
-  const covalidatorsMatch = proposal.covalidators.every((id) =>
-    covalidators.some((c) => c.participant.participantId === id && c.participant.simulated === simulated),
-  )
-  if (!ownersMatch || !covalidatorsMatch) {
-    throw new Error(
-      `Every owner and covalidator must use ${modeName(simulated)} participants, like the proposer's. Remove the others.`,
     )
   }
 }
@@ -363,11 +329,9 @@ export async function createProposal(
   if (!plan.owners.some((o) => o.publicKey === creator.publicKey)) {
     throw new Error('Act as one of the owners to propose the party.')
   }
-  const { simulated } = creator.participant
-  checkOneMode(proposal, simulated)
-  checkNoOtherPlan(plan, simulated)
+  checkNoOtherPlan(plan)
   const hosts = plan.hosts.map((participant): HostResult => {
-    const { name, recordId } = bindHost(plan, participant, simulated, covalidatorIds)
+    const { name, recordId } = bindHost(plan, participant, covalidatorIds)
     return { participant, name, role: roleOf(plan, participant), recordId, step: 'waiting' }
   })
 
@@ -385,7 +349,6 @@ export async function createProposal(
 
   const entry: Proposal = {
     id: newId(),
-    simulated,
     createdAt: now(),
     createdBy: creator.name,
     proposerKey: creator.publicKey,
@@ -603,11 +566,7 @@ export async function submitProposal(id: string, wallet: Wallet): Promise<void> 
     throw new Error(`${wallet.name} is not an owner, so it cannot start the creation.`)
   }
   checkOpen(proposal)
-  if (wallet.participant.simulated !== proposal.simulated) {
-    throw new Error(`This proposal uses ${modeName(proposal.simulated)} participants. Act as an owner of that mode.`)
-  }
-  checkOneMode(proposal.proposal, proposal.simulated)
-  if (getState().parties.some((p) => p.partyId === plan.partyId && p.simulated === proposal.simulated)) {
+  if (getState().parties.some((p) => p.partyId === plan.partyId)) {
     throw new Error('This party already exists.')
   }
   // Refuse before any call if a host's bound record is gone.
@@ -731,16 +690,14 @@ function addParty(proposal: Proposal, plan: PartyPlan): void {
     partyId: plan.partyId,
     namespace: plan.namespace,
     owners: plan.owners,
-    simulated: proposal.simulated,
     unconfirmed,
     hosts: plan.hosts.map((participant) => {
       const role = roleOf(plan, participant)
       return {
         participant,
         role,
-        approval: proposal.simulated
-          ? 'Approved by a simulated participant.'
-          : role === 'owner'
+        approval:
+          role === 'owner'
             ? 'Approved by its own participant.'
             : "Approved by the dApp. This stands in for the covalidator's DecMan approval.",
       }

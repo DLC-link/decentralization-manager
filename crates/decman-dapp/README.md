@@ -115,19 +115,6 @@ approvals that the dApp sends go away too. Each covalidator's DecMan node will
 find the pending hosting request itself and approve it under its operator's
 rules. The dApp needs no connection to that node.
 
-## Try it without a localnet
-
-Turn on **Simulated participants** to use the dApp without a localnet. The
-switch sets the mode of the wallets and covalidators you add next. Records
-marked Simulated never reach a participant: the browser answers their calls
-itself. The Rust code still builds the real topology transactions and checks
-every signature. The participant ids, the synchronizer and the participants'
-answers are made up.
-
-Each wallet, covalidator, proposal and party keeps the mode it was created
-with. Turning the switch off does not change existing records. The dApp
-refuses a proposal that mixes simulated and real records.
-
 ## Try the flow
 
 1. On **Wallets**, add two wallets on different participants, for example the

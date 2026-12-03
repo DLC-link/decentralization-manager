@@ -1,12 +1,8 @@
 // Calls to a participant's JSON Ledger API. Each call names the participant
 // in its error, and keeps the participant's own error text.
-import { simulatedCall } from './mock/participants'
 
-/**
- * A participant's JSON Ledger API. `simulated` is fixed when the record is
- * created, so a switch flipped later cannot send its calls elsewhere.
- */
-export type Connection = { apiUrl: string; token: string; simulated: boolean }
+/** A participant's JSON Ledger API. */
+export type Connection = { apiUrl: string; token: string }
 
 // A participant that never answers would otherwise hold a call, and with it
 // the hosting deadline, forever.
@@ -42,7 +38,6 @@ export class LedgerError extends Error {
 }
 
 async function call(connection: Connection, method: 'GET' | 'POST', path: string, body?: unknown): Promise<unknown> {
-  if (connection.simulated) return simulatedCall(connection.apiUrl, method, path, body)
   const url = `${connection.apiUrl.replace(/\/+$/, '')}${path}`
   let response: Response
   try {

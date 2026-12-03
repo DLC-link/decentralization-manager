@@ -1,6 +1,6 @@
 import { useAppState } from '../mock/store'
 import { NOT_CONFIRMED, NOT_CONFIRMED_NOTE, TOPOLOGY_NOTE } from '../onboarding'
-import { Avatar, Badge, EmptyState, Hex, PartyId, Person, Section, SimulatedBadge, Uid } from '../ui'
+import { Avatar, Badge, EmptyState, Hex, PartyId, Person, Section, Uid } from '../ui'
 
 export function Parties({ onOpenParty }: { onOpenParty: (partyId: string) => void }) {
   const state = useAppState()
@@ -14,7 +14,6 @@ export function Parties({ onOpenParty }: { onOpenParty: (partyId: string) => voi
         {state.parties.map((party) => (
           <button key={party.partyId} className="tile" onClick={() => onOpenParty(party.partyId)}>
             <PartyId value={party.partyId} />
-            {party.simulated && <SimulatedBadge />}
             {party.unconfirmed && <Badge tone="warn">{NOT_CONFIRMED}</Badge>}
             <span className="avatars">
               {party.owners.map((owner) => (
@@ -46,7 +45,6 @@ export function PartyDetail({ partyId }: { partyId: string }) {
             <PartyId value={party.partyId} />
           </h3>
           <span className="badges">
-            {party.simulated && <SimulatedBadge />}
             {party.unconfirmed ? (
               <Badge tone="warn">{NOT_CONFIRMED}</Badge>
             ) : (
