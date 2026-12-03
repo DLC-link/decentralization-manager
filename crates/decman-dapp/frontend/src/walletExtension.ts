@@ -1,8 +1,8 @@
 // A small client for the page protocol of CIP-103 wallet extensions. The page
 // asks for wallets with a window event, and each wallet answers with an event
 // that names it. Requests and answers travel as window messages in JSON-RPC
-// 2.0. The dApp needs only discovery, connect, status, getPrimaryAccount and
-// signMessage.
+// 2.0. The dApp needs only discovery, connect, status, getPrimaryAccount,
+// signMessage and ledgerApi.
 import { toHex } from './mock/keys'
 
 const REQUEST_PROVIDER = 'canton:requestProvider'
@@ -25,13 +25,15 @@ const BASE64 = /^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$
 /** A wallet extension that answered the discovery event. Requests go to `target`. */
 export type WalletExtension = { id: string; name: string; target: string }
 
-/** An error answer from a wallet extension, with its JSON-RPC code. */
+/** An error answer from a wallet extension, with its JSON-RPC code and any data. */
 export class WalletExtensionError extends Error {
   readonly code: number
+  readonly data: unknown
 
-  constructor(message: string, code: number) {
+  constructor(message: string, code: number, data?: unknown) {
     super(message)
     this.code = code
+    this.data = data
   }
 }
 
@@ -100,7 +102,7 @@ export function walletRequest(extension: WalletExtension, method: string, params
       }
       const error = isRecord(response.error) ? response.error : {}
       const message = nonEmpty(error.message) ? error.message : 'The wallet sent an error without a message.'
-      reject(new WalletExtensionError(message, typeof error.code === 'number' ? error.code : INTERNAL_ERROR))
+      reject(new WalletExtensionError(message, typeof error.code === 'number' ? error.code : INTERNAL_ERROR, error.data))
     }
     window.addEventListener('message', onMessage)
     const request = { jsonrpc: '2.0', id, method, ...(params === undefined ? {} : { params }) }
@@ -157,4 +159,22 @@ export async function signTopologyTransactions(extension: WalletExtension, trans
     messageType: TOPOLOGY_MESSAGE_TYPE,
   })
   return base64ToHex(isRecord(result) ? result.signature : undefined, 64, 'a signature')
+}
+
+/**
+ * Sends one request to the JSON Ledger API of the wallet's node. The wallet
+ * adds the authorization. `resource` is a path without a query string, and
+ * `body` must be an object. CIP-103 names the method in lower case.
+ */
+export function walletLedgerApi(
+  extension: WalletExtension,
+  method: 'GET' | 'POST',
+  resource: string,
+  body?: object,
+): Promise<unknown> {
+  return walletRequest(extension, 'ledgerApi', {
+    requestMethod: method.toLowerCase(),
+    resource,
+    ...(body === undefined ? {} : { body }),
+  })
 }

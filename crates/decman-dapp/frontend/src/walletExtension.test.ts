@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest'
 
 import { toHex } from './mock/keys'
+import { FakeNetwork, FakeParticipant, LedgerRefusal } from './test/fakeParticipants'
 import { FakeWalletExtension, FakeWindow, ORIGIN, newAccount } from './test/fakeWalletExtension'
 import {
   WALLET_ERROR,
@@ -10,6 +11,7 @@ import {
   findWalletExtension,
   primaryAccountKey,
   signTopologyTransactions,
+  walletLedgerApi,
   walletRequest,
   walletStatus,
 } from './walletExtension'
@@ -124,5 +126,50 @@ describe('requests', () => {
     })
     expect(signature).toBe(toHex(fake.signatures[0]))
     expect(signature).toMatch(/^[0-9a-f]{128}$/)
+  })
+})
+
+describe('ledger API', () => {
+  async function withNode() {
+    const { fake, extension } = await connected()
+    fake.node = new FakeParticipant(new FakeNetwork(), 'node-a::1220aa')
+    await connectWallet(extension)
+    return { fake, node: fake.node, extension }
+  }
+
+  test("sends a call to the wallet's node and returns the node's answer", async () => {
+    const { fake, extension } = await withNode()
+
+    expect(await walletLedgerApi(extension, 'GET', '/v2/parties/participant-id')).toEqual({
+      participantId: 'node-a::1220aa',
+    })
+    expect(fake.requests.at(-1)).toEqual({
+      method: 'ledgerApi',
+      params: { requestMethod: 'get', resource: '/v2/parties/participant-id' },
+    })
+  })
+
+  test('sends a body as an object', async () => {
+    const { fake, node, extension } = await withNode()
+    const body = { synchronizer: 'global-domain::1220ab', onboardingTransactions: [] }
+
+    await walletLedgerApi(extension, 'POST', '/v2/parties/external/allocate', body)
+
+    expect(fake.requests.at(-1)).toEqual({
+      method: 'ledgerApi',
+      params: { requestMethod: 'post', resource: '/v2/parties/external/allocate', body },
+    })
+    expect(node.requests.at(-1)).toEqual({ method: 'POST', path: '/v2/parties/external/allocate', body })
+  })
+
+  test("keeps the participant's answer of a refusal as the error's data", async () => {
+    const { node, extension } = await withNode()
+    const answer = { code: 'INVALID_ARGUMENT', cause: 'The submitted request has invalid arguments.' }
+    node.allocateRefusals.push(new LedgerRefusal(400, answer))
+
+    const refusal = walletLedgerApi(extension, 'POST', '/v2/parties/external/allocate', {})
+
+    await expect(refusal).rejects.toBeInstanceOf(WalletExtensionError)
+    await expect(refusal).rejects.toMatchObject({ code: -32602, data: answer })
   })
 })
