@@ -771,8 +771,8 @@ impl KickTargetError {
 
 /// Work out which member a kick request names, from the cached membership.
 ///
-/// A host is named by its participant. An unresolved departing host can use an
-/// unclaimed current owner key after every staying host has been resolved.
+/// A host is named by its participant. A departing host with no recorded key
+/// can use an unclaimed current owner after every staying host is resolved.
 /// An owner that hosts nothing is named by its owner key, or by the
 /// participant that claimed the key. Such a kick waits until every host's own
 /// key is known, because until then the key may belong to a host whose key
@@ -799,9 +799,12 @@ fn resolve_kick_target(
             .clone()
             .filter(|key| owners.is_empty() || owners.iter().any(|o| o.owner_key == *key))
     };
+    // As in peer validation, an unclaimed non-hosting owner is not protected.
+    // A claim can exclude the departing key and leave an unrelated owner as
+    // the only candidate. Automatic elimination accepts this attribution risk.
     if let Some(participant) = participant
         && let Some(departing) = host_of(participant)
-        && known_key(departing).is_none()
+        && departing.owner_key.is_none()
     {
         let staying: Vec<_> = hosts
             .iter()
@@ -6007,16 +6010,19 @@ mod tests {
     }
 
     #[test]
-    fn stale_departing_key_can_resolve_by_elimination() -> anyhow::Result<()> {
+    fn stale_departing_key_still_requires_resolution() -> anyhow::Result<()> {
         let (hosts, mut owners) = owner_only_party()?;
         owners.retain(|owner| owner.owner_key != "k2");
-        assert_eq!(
-            resolve_kick_target(Some(&pid(2)?), None, &hosts, &owners)
-                .unwrap()
-                .owner_key,
-            "k4"
-        );
-        assert!(resolve_kick_target(None, Some("k4"), &hosts, &owners).is_err());
+        for (participant, key) in [
+            (None, Some("k4")),
+            (Some(pid(2)?), None),
+            (Some(pid(2)?), Some("k4")),
+        ] {
+            assert!(matches!(
+                resolve_kick_target(participant.as_ref(), key, &hosts, &owners),
+                Err(KickTargetError::Conflict(message)) if message.contains("not been resolved")
+            ));
+        }
         Ok(())
     }
 

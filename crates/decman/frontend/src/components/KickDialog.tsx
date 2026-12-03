@@ -34,6 +34,7 @@ interface KickDialogProps {
   hosting?: boolean;
   currentThreshold: number;
   currentOwnerCount: number;
+  currentOwnerKeys: string[];
   currentHostCount: number;
 }
 
@@ -47,6 +48,7 @@ export const KickDialog = ({
   hosting = true,
   currentThreshold,
   currentOwnerCount,
+  currentOwnerKeys,
   currentHostCount,
 }: KickDialogProps) => {
   const [manualOwnerKey, setManualOwnerKey] = useState("");
@@ -59,13 +61,15 @@ export const KickDialog = ({
   // polling /decentralized-parties while the dialog is open and the key is
   // still unknown — covers the cold-cache case where server-side resolution
   // finishes after App.tsx fetched its initial parties snapshot.
+  const currentParticipantOwnerKey = participantOwnerKey && currentOwnerKeys.includes(participantOwnerKey)
+    ? participantOwnerKey : undefined;
   const [resolvedOwnerKey, setResolvedOwnerKey] = useState<string | undefined>(
-    participantOwnerKey,
+    currentParticipantOwnerKey,
   );
 
   useEffect(() => {
-    setResolvedOwnerKey(participantOwnerKey);
-  }, [participantOwnerKey]);
+    setResolvedOwnerKey(currentParticipantOwnerKey);
+  }, [currentParticipantOwnerKey]);
 
   useEffect(() => {
     if (!open || resolvedOwnerKey || !participantUid) return;
@@ -91,11 +95,9 @@ export const KickDialog = ({
         if (!res.ok) return;
         const data: DecentralizedPartiesResponse = await res.json();
         if (cancelled) return;
-        const found = data.parties
-          .find((p) => p.party_id === partyId)
-          ?.participants.find((p) => p.participant_uid === participantUid)
-          ?.owner_key;
-        if (found) setResolvedOwnerKey(found);
+        const party = data.parties.find((p) => p.party_id === partyId);
+        const found = party?.participants.find((p) => p.participant_uid === participantUid)?.owner_key;
+        if (found && party?.owners.includes(found)) setResolvedOwnerKey(found);
       } catch {
         // Ignore polling errors
       }
@@ -283,13 +285,15 @@ export const KickDialog = ({
             label="Namespace Fingerprint (Owner Key)"
             value={resolvedOwnerKey ?? manualOwnerKey}
             onChange={(event) => setManualOwnerKey(event.target.value)}
-            disabled={Boolean(resolvedOwnerKey) || loading}
+            disabled={!hosting || Boolean(resolvedOwnerKey) || loading}
             fullWidth
             size="small"
             helperText={
               resolvedOwnerKey
                 ? "The DNS owner key that will be removed"
-                : "Leave blank to resolve by elimination, or paste an unclaimed owner key. Ambiguous results list the candidates."
+                : hosting
+                  ? "Leave blank to resolve by elimination, or paste an unclaimed owner key. Ambiguous results list the candidates."
+                  : "The owner key must be supplied by the selected owner row."
             }
             slotProps={{
               input: {
