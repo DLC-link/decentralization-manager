@@ -2735,6 +2735,89 @@ mod tests {
         Ok(())
     }
 
+    /// A resumed run records the same key again. The second write changes
+    /// nothing: one host row, one owner row, and the first permission.
+    #[sqlx::test(migrator = "MIGRATOR")]
+    async fn recording_an_added_member_again_changes_nothing(pool: SqlitePool) -> Result {
+        let party_id = party_with_unkeyed_hosts(&pool).await?;
+        for permission in ["confirmation", "submission"] {
+            let mut tx = pool.begin_transaction().await?;
+            let recorded = tx
+                .record_added_member(&party_id, "p4::1220dd", permission, "k4")
+                .await?;
+            Commitable::commit(tx).await?;
+            assert_eq!(recorded, AddedMemberRecord::Recorded);
+        }
+        let rows: Vec<_> = pool
+            .get_dec_party_participants(&party_id)
+            .await?
+            .into_iter()
+            .filter(|row| row.participant_uid == "p4::1220dd")
+            .collect();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].permission, "confirmation");
+        assert_eq!(rows[0].owner_key.as_deref(), Some("k4"));
+        let k4_rows = pool
+            .get_dec_party_owners(&party_id)
+            .await?
+            .into_iter()
+            .filter(|row| row.owner_key == "k4")
+            .count();
+        assert_eq!(k4_rows, 1);
+        assert_eq!(
+            claimant(&pool, &party_id, "k4").await?.as_deref(),
+            Some("p4::1220dd")
+        );
+        Ok(())
+    }
+
+    /// A member that already has another key on record, and that key is
+    /// still an owner, keeps that key. The new key goes on no record.
+    #[sqlx::test(migrator = "MIGRATOR")]
+    async fn an_added_member_that_keeps_a_current_key_is_refused(pool: SqlitePool) -> Result {
+        let party_id = party_with_unkeyed_hosts(&pool).await?;
+        let mut tx = pool.begin_transaction().await?;
+        tx.update_participant_owner_key(&party_id, "p2::1220bb", "k2")
+            .await?;
+        let recorded = tx
+            .record_added_member(&party_id, "p2::1220bb", "confirmation", "k3")
+            .await?;
+        Commitable::commit(tx).await?;
+        assert_eq!(
+            recorded,
+            AddedMemberRecord::Refused(OwnerKeyRefusal::KeepsKey("k2".to_string()))
+        );
+        assert_eq!(
+            host_key(&pool, &party_id, "p2::1220bb").await?.as_deref(),
+            Some("k2")
+        );
+        assert_eq!(claimant(&pool, &party_id, "k3").await?, None);
+        Ok(())
+    }
+
+    /// An owner that hosts nothing holds its key through its claim alone. The
+    /// new member cannot take that key either.
+    #[sqlx::test(migrator = "MIGRATOR")]
+    async fn an_added_member_cannot_take_a_claimed_key(pool: SqlitePool) -> Result {
+        let party_id = party_with_unkeyed_hosts(&pool).await?;
+        let mut tx = pool.begin_transaction().await?;
+        tx.update_owner_claim(&party_id, "k3", "p3::1220cc").await?;
+        let recorded = tx
+            .record_added_member(&party_id, "p4::1220dd", "confirmation", "k3")
+            .await?;
+        Commitable::commit(tx).await?;
+        assert_eq!(
+            recorded,
+            AddedMemberRecord::Refused(OwnerKeyRefusal::HeldBy("p3::1220cc".to_string()))
+        );
+        assert_eq!(host_key(&pool, &party_id, "p4::1220dd").await?, None);
+        assert_eq!(
+            claimant(&pool, &party_id, "k3").await?.as_deref(),
+            Some("p3::1220cc")
+        );
+        Ok(())
+    }
+
     /// A holder's recorded key changes only once it is no longer an owner.
     /// Until then a second key would let a peer swap its record for another
     /// participant's key.
