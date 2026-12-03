@@ -24,7 +24,10 @@ use crate::{
 
 use super::{
     AddPartyConfig, AddPartyStep, resolve_ledger_token,
-    steps::{create_proposals, export_state, submit_clear_proposal, submit_proposals},
+    steps::{
+        create_proposals, export_state, new_member_namespace, record_new_member_owner_key,
+        submit_clear_proposal, submit_proposals,
+    },
 };
 
 pub async fn start_coordinator(
@@ -315,6 +318,23 @@ async fn run_workflow(
             AddPartyStep::Complete => {
                 wait_for_completion_acknowledgements(&workflow_state, &db).await?;
                 tracing::info!("Add-party workflow complete!");
+                // A cache write: the run is in force whether or not it lands.
+                if let Err(e) = async {
+                    let new_member = &add_party_config.new_participant_id;
+                    let owner_key = new_member_namespace(&db, &instance_name, new_member).await?;
+                    record_new_member_owner_key(
+                        &node_config,
+                        &db,
+                        &add_party_config.decentralized_party_id,
+                        new_member,
+                        &owner_key,
+                    )
+                    .await
+                }
+                .await
+                {
+                    tracing::warn!("Could not record the new member's owner key: {e:#}");
+                }
                 break;
             }
         }

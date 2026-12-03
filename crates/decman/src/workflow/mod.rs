@@ -449,6 +449,9 @@ async fn run_peer(
     let mut consecutive_no_workflow = 0;
     let mut consecutive_step_failures = 0;
     let mut consecutive_upload_failures = 0;
+    // A kick refused on stale owner-key records asks the peers for their keys
+    // once per run, then checks again.
+    let mut refreshed_owner_keys = false;
     loop {
         // Poll coordinator for next command (with payload for commands that need data)
         let message = match client.get_next_command_with_payload().await {
@@ -639,6 +642,10 @@ async fn run_peer(
                     }
                 }
                 tracing::info!("Received disconnect command, shutting down");
+                if peer_kind == WorkflowKind::AddParty {
+                    record_accepted_owner_key(&node_config, &db, &instance_name, &expectations)
+                        .await;
+                }
                 break;
             }
             MessageType::UploadDars => {
@@ -969,11 +976,30 @@ async fn run_peer(
                     }
                 };
 
-                if let Err(e) = expectations
-                    .check_party_proposals(&node_config, &db, &instance_name, &items[1], &items[2])
-                    .await
-                {
-                    fail_step!("Refusing the coordinator's kick proposals: {e}");
+                let checked = check_with_one_owner_refresh(
+                    &mut refreshed_owner_keys,
+                    || {
+                        expectations.check_party_proposals(
+                            &node_config,
+                            &db,
+                            &instance_name,
+                            &items[1],
+                            &items[2],
+                        )
+                    },
+                    || async {
+                        if let Some(party) = &expectations.dec_party_id {
+                            crate::server::refresh_cached_owner_keys(&node_config, &db, party)
+                                .await;
+                        }
+                    },
+                )
+                .await;
+                if let Err(e) = checked {
+                    fail_step!(
+                        "{node} refuses the coordinator's kick proposals: {e}",
+                        node = expectations.self_id
+                    );
                     continue;
                 }
 
@@ -1597,6 +1623,72 @@ const PEER_RETRY_BACKOFF: std::time::Duration = std::time::Duration::from_secs(2
 /// Apply one retry budget to decoding, authorization, and execution failures.
 /// Control messages do not reset it; only completing (or legitimately skipping)
 /// a step does. The last failure returns immediately without another delay.
+/// Run `check`, and when it refuses on this node's owner-key records, run
+/// `refresh` and `check` again. `refreshed` keeps the refresh to once per
+/// run: a record that one refresh cannot fill, another one will not fill
+/// either.
+async fn check_with_one_owner_refresh<C, CheckFut, R, RefreshFut>(
+    refreshed: &mut bool,
+    mut check: C,
+    refresh: R,
+) -> Result
+where
+    C: FnMut() -> CheckFut,
+    CheckFut: Future<Output = Result>,
+    R: FnOnce() -> RefreshFut,
+    RefreshFut: Future<Output = ()>,
+{
+    match check().await {
+        Err(e) if !*refreshed && validation::is_owner_record_refusal(&e) => {
+            *refreshed = true;
+            tracing::info!(
+                "{e:#}. Asking the peers for their owner keys once, then checking again"
+            );
+            refresh().await;
+            check().await
+        }
+        outcome => outcome,
+    }
+}
+
+/// Record the owner key that this peer accepted for the new member of a
+/// completed add-party. A failure is logged: the record is a cache, and a
+/// later refresh can still fill it.
+async fn record_accepted_owner_key(
+    node_config: &NodeConfig,
+    db: &SqlitePool,
+    instance_name: &str,
+    expectations: &PeerExpectations,
+) {
+    let (Some(party), Some(new_member)) =
+        (&expectations.dec_party_id, &expectations.new_participant)
+    else {
+        return;
+    };
+    let recorded = async {
+        let Some(owner_key) = add_party::steps::accepted_owner_key(db, instance_name).await? else {
+            tracing::info!(
+                "The add-party proposals of {instance_name} added no owner, so there is no new \
+                 owner key to record"
+            );
+            return Ok(());
+        };
+        add_party::steps::record_new_member_owner_key(
+            node_config,
+            db,
+            party,
+            new_member,
+            &owner_key,
+        )
+        .await
+        .map(|_| ())
+    }
+    .await;
+    if let Err(e) = recorded {
+        tracing::warn!("Could not record the owner key of new member {new_member}: {e:#}");
+    }
+}
+
 async fn retry_peer_step(
     consecutive_failures: &mut usize,
     command: MessageType,
@@ -2658,6 +2750,75 @@ mod tests {
             "a cancelled rotate-key signed"
         );
         Ok(())
+    }
+
+    fn record_refusal() -> anyhow::Error {
+        anyhow::Error::new(validation::OwnerRecordRefusal(
+            "no owner key on record".to_string(),
+        ))
+    }
+
+    /// The case of #624: the first check refuses on a missing record, the
+    /// refresh fills it, and the second check passes.
+    #[tokio::test]
+    async fn a_record_refusal_refreshes_once_and_checks_again() -> Result {
+        let checks = std::cell::Cell::new(0);
+        let refreshes = std::cell::Cell::new(0);
+        let mut refreshed = false;
+        check_with_one_owner_refresh(
+            &mut refreshed,
+            || {
+                checks.set(checks.get() + 1);
+                let refused = refreshes.get() == 0;
+                async move {
+                    if refused {
+                        Err(record_refusal())
+                    } else {
+                        Ok(())
+                    }
+                }
+            },
+            || async { refreshes.set(refreshes.get() + 1) },
+        )
+        .await?;
+        assert_eq!((checks.get(), refreshes.get()), (2, 1));
+        assert!(refreshed);
+        Ok(())
+    }
+
+    /// A refresh that cannot fill the record leaves the refusal in place.
+    /// A later attempt of the same run does not refresh again.
+    #[tokio::test]
+    async fn a_run_refreshes_its_owner_records_only_once() {
+        let refreshes = std::cell::Cell::new(0);
+        let mut refreshed = false;
+        for _ in 0..2 {
+            let outcome = check_with_one_owner_refresh(
+                &mut refreshed,
+                || async { Err(record_refusal()) },
+                || async { refreshes.set(refreshes.get() + 1) },
+            )
+            .await;
+            let refusal = outcome.expect_err("a record that stays missing still refuses");
+            assert!(validation::is_owner_record_refusal(&refusal));
+        }
+        assert_eq!(refreshes.get(), 1);
+    }
+
+    /// A refusal that the records do not decide gains nothing from a refresh.
+    #[tokio::test]
+    async fn another_refusal_does_not_refresh() {
+        let refreshes = std::cell::Cell::new(0);
+        let mut refreshed = false;
+        let outcome = check_with_one_owner_refresh(
+            &mut refreshed,
+            || async { Err(anyhow::anyhow!("DNS proposal repeats an owner namespace")) },
+            || async { refreshes.set(refreshes.get() + 1) },
+        )
+        .await;
+        assert!(outcome.is_err());
+        assert_eq!(refreshes.get(), 0);
+        assert!(!refreshed);
     }
 }
 

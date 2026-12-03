@@ -446,7 +446,10 @@ impl PeerExpectations {
         } else {
             None
         };
-        let legacy_keys = self
+        let HeadDelta {
+            legacy_keys,
+            added_owner,
+        } = self
             .check_on_chain_delta(
                 config,
                 dec_party_id,
@@ -479,6 +482,18 @@ impl PeerExpectations {
                 &proposed,
                 &claims,
             )?;
+        }
+        if self.kind == WorkflowKind::AddParty
+            && let Some(owner_key) = added_owner
+        {
+            storage
+                .write_artifact(
+                    instance_name,
+                    artifact_kinds::ADD_PARTY_ACCEPTED_OWNER_KEY,
+                    None,
+                    owner_key.as_bytes(),
+                )
+                .await?;
         }
 
         tracing::info!(
@@ -692,7 +707,7 @@ impl PeerExpectations {
         p2p: (u32, &PartyToParticipant),
         new_member: Option<(&str, &str)>,
         records: Option<&OwnerRecords>,
-    ) -> Result<Option<Vec<SigningPublicKey>>> {
+    ) -> Result<HeadDelta> {
         let head = SynchronizerHead {
             config,
             synchronizer_id: utils::get_synchronizer_id(config).await?,
@@ -1418,10 +1433,25 @@ async fn check_against_head(
         .map(|_| ())
 }
 
+/// What a proposal pair changes on top of the on-chain state, as far as a
+/// later step of the run needs it.
+#[derive(Debug, Default)]
+struct HeadDelta {
+    /// The on-chain key set, when it comes from a legacy `PartyToKeyMapping`.
+    legacy_keys: Option<Vec<SigningPublicKey>>,
+    /// The owner an add-party DNS proposal adds to the owners in force.
+    added_owner: Option<String>,
+}
+
 /// See [`check_against_head`]. Returns the on-chain key set when it comes
 /// from a legacy `PartyToKeyMapping`. Such a set still holds departed
 /// members' keys, so the caller pins the proposal to this node's records
 /// with [`check_legacy_claims`].
+///
+/// Also returns the owner that an add-party proposal adds. The delta check
+/// allows at most one. The new member checks that this owner is its own
+/// namespace, and Canton makes the new member sign the mapping that hosts
+/// it. So once the new member is hosted, the added owner is its key.
 async fn check_keys_against_head(
     head: &impl TopologyHead,
     kind: WorkflowKind,
@@ -1430,7 +1460,7 @@ async fn check_keys_against_head(
     (p2p_serial, mapping): (u32, &PartyToParticipant),
     new_member: Option<(&str, &str)>,
     departing: Departing<'_>,
-) -> Result<Option<Vec<SigningPublicKey>>> {
+) -> Result<HeadDelta> {
     let (head_dns_serial, current_def) = head
         .namespace_definition(&dec_party_id.namespace.to_hex())
         .await
@@ -1489,7 +1519,8 @@ async fn check_keys_against_head(
                 &current_p2p,
                 &current_def.owners,
                 departing.records.unwrap_or(&OwnerRecords::default()),
-            )?;
+            )
+            .map_err(|e| anyhow::Error::new(OwnerRecordRefusal(format!("{e:#}"))))?;
         }
     }
 
@@ -1500,12 +1531,27 @@ async fn check_keys_against_head(
         new_member.map(|(namespace, _)| namespace),
         kicked_owner,
     )?;
+    let added_owner = if kind == WorkflowKind::AddParty && dns_serial != head_dns_serial {
+        let mut added = namespace_def
+            .owners
+            .iter()
+            .filter(|owner| !current_def.owners.contains(owner));
+        match (added.next(), added.next()) {
+            (Some(owner), None) => Some(owner.clone()),
+            _ => None,
+        }
+    } else {
+        None
+    };
     if already_applied(
         "P2P",
         (p2p_serial, mapping),
         (head_p2p_serial, &current_p2p),
     )? {
-        return Ok(None);
+        return Ok(HeadDelta {
+            legacy_keys: None,
+            added_owner,
+        });
     }
 
     let (current_keys, legacy) = signing_key_baseline(head, dec_party_id, &current_p2p).await?;
@@ -1538,7 +1584,10 @@ async fn check_keys_against_head(
         legacy,
     )?;
     check_signing_key_attributes(kind, &current_keys, &proposed_keys.keys)?;
-    Ok(legacy.then_some(current_keys))
+    Ok(HeadDelta {
+        legacy_keys: legacy.then_some(current_keys),
+        added_owner,
+    })
 }
 
 /// Hold a proposal built from a legacy key set to this node's records of
@@ -1897,6 +1946,18 @@ fn hosts_not_in<'a>(from: &'a PartyToParticipant, other: &PartyToParticipant) ->
         .collect()
 }
 
+/// A kick refusal that rests on this node's owner-key records. The records
+/// can be stale, so a refresh of them can change the outcome.
+#[derive(Debug, thiserror::Error)]
+#[error("{0}")]
+pub struct OwnerRecordRefusal(pub(crate) String);
+
+/// Whether `error` is an [`OwnerRecordRefusal`].
+#[must_use]
+pub fn is_owner_record_refusal(error: &anyhow::Error) -> bool {
+    error.downcast_ref::<OwnerRecordRefusal>().is_some()
+}
+
 /// The owner key a kick removes must belong to the member the invitation
 /// names, and to no host that stays.
 ///
@@ -1937,7 +1998,8 @@ fn check_kicked_owner_key(
             match recorded {
                 Some(found) if found != owner => anyhow::bail!(
                     "Kick invitation removes owner key {owner} with host {uid}, but this node has \
-                     {found} on record for {uid}"
+                     {found} on record for {uid}. Refresh /decentralized-parties on this node and \
+                     retry"
                 ),
                 Some(_) => {}
                 None => {
@@ -1947,7 +2009,8 @@ fn check_kicked_owner_key(
                         anyhow::bail!(
                             "Kick invitation removes owner key {owner} with host {uid}, but this \
                              node has no owner key on record for {uid} and has {owner} on record \
-                             as claimed by {claimant}"
+                             as claimed by {claimant}. Refresh /decentralized-parties on this \
+                             node and retry"
                         );
                     }
                 }
@@ -1974,7 +2037,8 @@ fn check_kicked_owner_key(
     {
         anyhow::bail!(
             "Kick invitation removes owner key {owner} with {participant}, but this node has the \
-             key on record as claimed by {claimant}"
+             key on record as claimed by {claimant}. Refresh /decentralized-parties on this node \
+             and retry"
         );
     }
     Ok(())
@@ -4416,6 +4480,113 @@ mod tests {
             error.contains("stops hosting p3::"),
             "unexpected error: {error}"
         );
+        Ok(())
+    }
+
+    /// The owner an add-party proposal adds over [`owner_only_head`], whose
+    /// owners in force are "a", "b" and "c" at serial 2.
+    async fn added_owner(dns: (u32, &[&str])) -> Result<Option<String>> {
+        let hosts = [
+            canton_id("p1", 1)?,
+            canton_id("p2", 2)?,
+            canton_id("p3", 3)?,
+        ];
+        let proposal = PartyToParticipant {
+            party_signing_keys: Some(signing_keys(3, 1)),
+            ..p2p("party", &hosts, 1)
+        };
+        let delta = check_keys_against_head(
+            &owner_only_head()?,
+            WorkflowKind::AddParty,
+            &canton_id("party", 9)?,
+            (dns.0, &namespace(dns.1)),
+            (6, &proposal),
+            None,
+            Departing::default(),
+        )
+        .await?;
+        Ok(delta.added_owner)
+    }
+
+    /// A peer keeps the owner the add-party adds, to record it as the new
+    /// member's key once the run is in force.
+    #[tokio::test]
+    async fn an_add_party_reports_the_owner_it_adds() -> Result {
+        assert_eq!(
+            added_owner((3, &["a", "b", "c", "d"])).await?.as_deref(),
+            Some("d")
+        );
+        Ok(())
+    }
+
+    /// A former host hosted again under its old owner key adds no owner, and
+    /// a namespace already in force adds none either.
+    #[tokio::test]
+    async fn an_add_party_without_a_new_owner_reports_none() -> Result {
+        assert_eq!(added_owner((3, &["a", "b", "c"])).await?, None);
+        assert_eq!(added_owner((2, &["a", "b", "c"])).await?, None);
+        Ok(())
+    }
+
+    /// A refusal that rests on this node's owner records is typed, so the
+    /// peer can refresh the records and check again. It tells the operator
+    /// what to do.
+    #[tokio::test]
+    async fn a_departing_host_refusal_is_a_record_refusal_with_a_hint() -> Result {
+        let outcome = host_kick(&["a", "b", "c"], (3, &["a", "b"]), "c", &owner_records()?).await;
+        let Err(error) = outcome else {
+            anyhow::bail!("a key recorded for another host must be refused");
+        };
+        assert!(is_owner_record_refusal(&error), "untyped refusal: {error}");
+        let text = error.to_string();
+        assert!(
+            text.contains("this node has b on record for p2::"),
+            "{text}"
+        );
+        assert!(
+            text.contains("Refresh /decentralized-parties on this node and retry"),
+            "{text}"
+        );
+
+        let mut records = owner_records()?;
+        records.host_keys.remove(&canton_id("p2", 2)?.to_string());
+        let outcome = host_kick(&["a", "b", "c"], (3, &["a", "b"]), "c", &records).await;
+        let Err(error) = outcome else {
+            anyhow::bail!("a key claimed by another participant must be refused");
+        };
+        assert!(is_owner_record_refusal(&error), "untyped refusal: {error}");
+        assert!(
+            error.to_string().contains("as claimed by p3::1220"),
+            "{error}"
+        );
+        assert!(
+            error
+                .to_string()
+                .contains("Refresh /decentralized-parties on this node and retry"),
+            "{error}"
+        );
+        Ok(())
+    }
+
+    /// A refusal that no record decides is not a record refusal, so it does
+    /// not trigger a refresh.
+    #[tokio::test]
+    async fn a_refusal_on_the_chain_alone_is_not_a_record_refusal() -> Result {
+        let outcome = host_kick(
+            &["a", "b", "c"],
+            (2, &["a", "b", "c"]),
+            "b",
+            &owner_records()?,
+        )
+        .await;
+        let Err(error) = outcome else {
+            anyhow::bail!("a kick that keeps the namespace in force must be refused");
+        };
+        assert!(
+            error.to_string().contains("keeps the namespace in force"),
+            "{error}"
+        );
+        assert!(!is_owner_record_refusal(&error));
         Ok(())
     }
 

@@ -1,0 +1,353 @@
+use canton_proto_rs::com::digitalasset::canton::protocol::v30::{
+    PartyToParticipant, enums::ParticipantPermission,
+};
+use sqlx::SqlitePool;
+
+use crate::{
+    canton_id::CantonId,
+    config::NodeConfig,
+    db::{
+        rows::AddedMemberRecord,
+        schema::{Commitable, SchemaWrite},
+    },
+    error::Result,
+    utils,
+    workflow::{
+        onboarding::steps::proposals::create::decode_keys_payload,
+        storage::{WorkflowStorage, artifact_kinds},
+        topology,
+    },
+};
+
+/// Record the new member's owner key in this node's party cache once the
+/// add-party is in force.
+///
+/// A kick checks the owner key it removes against these records. Without
+/// this step, a peer learns the new member's key only from a later refresh,
+/// and a member that runs no reachable DecMan never reports it.
+///
+/// `owner_key` is the key this node already trusts for the new member: the
+/// coordinator has it from the new member's key upload, and a peer has it
+/// from the DNS proposal it validated. The chain head must host the new
+/// member and list `owner_key` as an owner, or nothing is written. A run
+/// that never took effect therefore leaves no record.
+///
+/// # Errors
+///
+/// Errors when the chain head cannot be read, when it does not confirm the
+/// key, or when the write fails.
+pub async fn record_new_member_owner_key(
+    config: &NodeConfig,
+    db: &SqlitePool,
+    party_id: &CantonId,
+    new_member: &CantonId,
+    owner_key: &str,
+) -> Result<AddedMemberRecord> {
+    let synchronizer_id = utils::get_synchronizer_id(config).await?;
+    let (_, namespace_def) = topology::fetch_namespace_definition_at_head(
+        config,
+        &synchronizer_id,
+        &party_id.namespace.to_hex(),
+    )
+    .await?;
+    let (_, mapping) =
+        topology::fetch_p2p_mapping_at_head(config, &synchronizer_id, party_id).await?;
+    record_against_head(
+        db,
+        party_id,
+        (&mapping, &namespace_def.owners),
+        new_member,
+        owner_key,
+    )
+    .await
+}
+
+/// The part of [`record_new_member_owner_key`] that follows the chain read.
+async fn record_against_head(
+    db: &SqlitePool,
+    party_id: &CantonId,
+    (mapping, owners): (&PartyToParticipant, &[String]),
+    new_member: &CantonId,
+    owner_key: &str,
+) -> Result<AddedMemberRecord> {
+    let new_member = new_member.to_string();
+    let host = mapping
+        .participants
+        .iter()
+        .find(|host| host.participant_uid == new_member)
+        .ok_or_else(|| {
+            anyhow::anyhow!("the topology of {party_id} does not host {new_member} yet")
+        })?;
+    if !owners.iter().any(|owner| owner == owner_key) {
+        anyhow::bail!("the topology of {party_id} does not list {owner_key} as an owner");
+    }
+
+    let mut tx = db.begin_transaction().await?;
+    let recorded = tx
+        .record_added_member(
+            party_id,
+            &new_member,
+            permission_label(host.permission),
+            owner_key,
+        )
+        .await?;
+    Commitable::commit(tx).await?;
+    match &recorded {
+        AddedMemberRecord::Recorded => tracing::info!(
+            "Recorded owner key {owner_key} for new member {new_member} of {party_id}"
+        ),
+        AddedMemberRecord::PartyNotCached => tracing::info!(
+            "{party_id} is not in this node's party cache, so the owner key of new member \
+             {new_member} is left to the next refresh"
+        ),
+        AddedMemberRecord::Refused(refusal) => tracing::warn!(
+            "Kept owner key {owner_key} of new member {new_member} off the record of \
+             {party_id}: {refusal:?}"
+        ),
+    }
+    Ok(recorded)
+}
+
+/// The cached form of a hosting permission, as the party refresh writes it.
+fn permission_label(permission: i32) -> &'static str {
+    match ParticipantPermission::try_from(permission) {
+        Ok(ParticipantPermission::Submission) => "submission",
+        Ok(ParticipantPermission::Confirmation) => "confirmation",
+        Ok(ParticipantPermission::Observation) => "observation",
+        _ => "unknown",
+    }
+}
+
+/// The new member's namespace fingerprint, from the key bundle it uploaded
+/// to this coordinator. The namespace key is the first key of the bundle.
+///
+/// # Errors
+///
+/// Errors when the upload is missing or does not decode.
+pub async fn new_member_namespace(
+    db: &SqlitePool,
+    instance_name: &str,
+    new_member: &CantonId,
+) -> Result<String> {
+    let payload = db
+        .read_artifact(
+            instance_name,
+            artifact_kinds::PEER_PUBLIC_KEYS,
+            Some(&new_member.to_string()),
+        )
+        .await?
+        .ok_or_else(|| anyhow::anyhow!("PEER_PUBLIC_KEYS artifact missing for {new_member}"))?;
+    let keys = decode_keys_payload(&payload)?;
+    let namespace = keys
+        .first()
+        .ok_or_else(|| anyhow::anyhow!("the key upload of {new_member} holds no key"))?;
+    Ok(utils::compute_fingerprint(namespace).to_string())
+}
+
+/// The owner key this peer accepted for the new member in SignAddParty, if
+/// the DNS proposal it validated added one.
+///
+/// # Errors
+///
+/// Errors when the artifact cannot be read or is not UTF-8.
+pub async fn accepted_owner_key(db: &SqlitePool, instance_name: &str) -> Result<Option<String>> {
+    db.read_artifact(
+        instance_name,
+        artifact_kinds::ADD_PARTY_ACCEPTED_OWNER_KEY,
+        None,
+    )
+    .await?
+    .map(|bytes| String::from_utf8(bytes).map_err(anyhow::Error::from))
+    .transpose()
+}
+
+#[cfg(test)]
+mod tests {
+    use canton_proto_rs::com::digitalasset::canton::protocol::v30::party_to_participant::HostingParticipant;
+
+    use super::*;
+    use crate::db::{
+        MIGRATOR,
+        rows::{DecPartyParticipantRow, DecPartyRow, OwnerKeyRefusal},
+        schema::SchemaRead,
+    };
+
+    const TEST_NS: &str = "1220aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+    const NODE1: &str =
+        "node1::12201111111111111111111111111111111111111111111111111111111111111111";
+    const NODE2: &str =
+        "node2::12202222222222222222222222222222222222222222222222222222222222222222";
+    const NEW: &str = "node3::12203333333333333333333333333333333333333333333333333333333333333333";
+
+    /// A cached party hosted by NODE1 and NODE2, as a refresh before the
+    /// add-party left it: their keys on record, no row for the new member.
+    async fn seed(pool: &SqlitePool) -> Result<CantonId> {
+        let party_id = CantonId::parse(&format!("net-a::{TEST_NS}"))?;
+        let host = |uid: &str, key: &str| DecPartyParticipantRow {
+            dec_party_id: party_id.to_string(),
+            participant_uid: uid.to_string(),
+            permission: "confirmation".to_string(),
+            owner_key: Some(key.to_string()),
+            signing_key: None,
+        };
+        let mut tx = pool.begin_transaction().await?;
+        tx.upsert_dec_party(&DecPartyRow {
+            party_id: party_id.to_string(),
+            prefix: "net-a".to_string(),
+            threshold: 2,
+            updated_at: 1000,
+            my_owner_key: None,
+            confirmation_threshold: None,
+        })
+        .await?;
+        tx.replace_dec_party_owners(&party_id, &["k1".to_string(), "k2".to_string()])
+            .await?;
+        tx.replace_dec_party_participants(&party_id, &[host(NODE1, "k1"), host(NODE2, "k2")])
+            .await?;
+        Commitable::commit(tx).await?;
+        Ok(party_id)
+    }
+
+    fn hosting(uids: &[&str]) -> PartyToParticipant {
+        PartyToParticipant {
+            participants: uids
+                .iter()
+                .map(|uid| HostingParticipant {
+                    participant_uid: (*uid).to_string(),
+                    permission: ParticipantPermission::Confirmation as i32,
+                    ..Default::default()
+                })
+                .collect(),
+            ..Default::default()
+        }
+    }
+
+    fn owners(keys: &[&str]) -> Vec<String> {
+        keys.iter().map(|key| (*key).to_string()).collect()
+    }
+
+    async fn new_member_row(
+        pool: &SqlitePool,
+        party_id: &CantonId,
+    ) -> Result<Option<DecPartyParticipantRow>> {
+        Ok(pool
+            .get_dec_party_participants(party_id)
+            .await?
+            .into_iter()
+            .find(|row| row.participant_uid == NEW))
+    }
+
+    /// The bug of #624: after an add-party, a peer had no owner key on
+    /// record for the new member until a refresh reached that member.
+    #[sqlx::test(migrator = "MIGRATOR")]
+    async fn a_completed_add_records_the_new_members_key(pool: SqlitePool) -> Result {
+        let party_id = seed(&pool).await?;
+
+        let recorded = record_against_head(
+            &pool,
+            &party_id,
+            (&hosting(&[NODE1, NODE2, NEW]), &owners(&["k1", "k2", "k3"])),
+            &CantonId::parse(NEW)?,
+            "k3",
+        )
+        .await?;
+
+        assert_eq!(recorded, AddedMemberRecord::Recorded);
+        let row = new_member_row(&pool, &party_id)
+            .await?
+            .ok_or_else(|| anyhow::anyhow!("no row for the new member"))?;
+        assert_eq!(row.owner_key.as_deref(), Some("k3"));
+        assert_eq!(row.permission, "confirmation");
+        let claim = pool
+            .get_dec_party_owners(&party_id)
+            .await?
+            .into_iter()
+            .find(|owner| owner.owner_key == "k3")
+            .and_then(|owner| owner.participant_uid);
+        assert_eq!(claim.as_deref(), Some(NEW));
+        Ok(())
+    }
+
+    /// A run that never put the new host in force records nothing.
+    #[sqlx::test(migrator = "MIGRATOR")]
+    async fn an_add_that_is_not_in_force_records_nothing(pool: SqlitePool) -> Result {
+        let party_id = seed(&pool).await?;
+
+        let err = record_against_head(
+            &pool,
+            &party_id,
+            (&hosting(&[NODE1, NODE2]), &owners(&["k1", "k2", "k3"])),
+            &CantonId::parse(NEW)?,
+            "k3",
+        )
+        .await
+        .err()
+        .ok_or_else(|| anyhow::anyhow!("an unhosted member was recorded"))?;
+
+        assert!(format!("{err}").contains("does not host"), "{err}");
+        assert!(new_member_row(&pool, &party_id).await?.is_none());
+        Ok(())
+    }
+
+    /// The key must be an owner in force, so a key the DNS change never
+    /// added stays off the record.
+    #[sqlx::test(migrator = "MIGRATOR")]
+    async fn a_key_that_is_not_an_owner_records_nothing(pool: SqlitePool) -> Result {
+        let party_id = seed(&pool).await?;
+
+        let err = record_against_head(
+            &pool,
+            &party_id,
+            (&hosting(&[NODE1, NODE2, NEW]), &owners(&["k1", "k2"])),
+            &CantonId::parse(NEW)?,
+            "k3",
+        )
+        .await
+        .err()
+        .ok_or_else(|| anyhow::anyhow!("a key that is not an owner was recorded"))?;
+
+        assert!(format!("{err}").contains("as an owner"), "{err}");
+        assert!(new_member_row(&pool, &party_id).await?.is_none());
+        Ok(())
+    }
+
+    /// A staying host's key stays with that host, even when a run names it
+    /// for the new member.
+    #[sqlx::test(migrator = "MIGRATOR")]
+    async fn a_staying_hosts_key_is_not_given_to_the_new_member(pool: SqlitePool) -> Result {
+        let party_id = seed(&pool).await?;
+
+        let recorded = record_against_head(
+            &pool,
+            &party_id,
+            (&hosting(&[NODE1, NODE2, NEW]), &owners(&["k1", "k2"])),
+            &CantonId::parse(NEW)?,
+            "k2",
+        )
+        .await?;
+
+        assert_eq!(
+            recorded,
+            AddedMemberRecord::Refused(OwnerKeyRefusal::HeldBy(NODE2.to_string()))
+        );
+        assert!(new_member_row(&pool, &party_id).await?.is_none());
+        Ok(())
+    }
+
+    #[test]
+    fn permissions_use_the_refreshs_labels() {
+        assert_eq!(
+            permission_label(ParticipantPermission::Submission as i32),
+            "submission"
+        );
+        assert_eq!(
+            permission_label(ParticipantPermission::Confirmation as i32),
+            "confirmation"
+        );
+        assert_eq!(
+            permission_label(ParticipantPermission::Observation as i32),
+            "observation"
+        );
+        assert_eq!(permission_label(-1), "unknown");
+    }
+}

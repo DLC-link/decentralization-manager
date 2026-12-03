@@ -860,6 +860,32 @@ pub(crate) async fn refresh_party_members(data: &web::Data<AppState>, party: &Ca
     resolve_owner_keys_from_peers(&data.config, &data.db, &parties).await;
 }
 
+/// Ask the peers again for the owner keys of one party this node has
+/// cached, without a new discovery.
+///
+/// A peer run has no app state to run a discovery with, and the accept of
+/// its invitation already ran one through [`refresh_party_members`]. A peer
+/// that answers now fills in a key that was missing then. Failures are
+/// logged: the check that follows refuses the run if a key is still missing.
+pub(crate) async fn refresh_cached_owner_keys(
+    config: &NodeConfig,
+    db: &SqlitePool,
+    party: &CantonId,
+) {
+    let parties: Vec<DecentralizedParty> = cached_parties(db, &party.prefix)
+        .await
+        .into_iter()
+        .filter(|cached| cached.party_id == *party)
+        .collect();
+    if parties.is_empty() {
+        tracing::warn!(
+            "{party} is not in this node's party cache, so no owner keys were asked for"
+        );
+        return;
+    }
+    resolve_owner_keys_from_peers(config, db, &parties).await;
+}
+
 async fn cached_parties(db: &SqlitePool, prefix: &str) -> Vec<DecentralizedParty> {
     match load_cached_parties(db, prefix).await {
         Ok(Some((response, _))) => response.parties,
