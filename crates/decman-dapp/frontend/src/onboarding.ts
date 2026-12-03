@@ -635,7 +635,7 @@ export async function submitProposal(id: string, wallet: Wallet): Promise<void> 
     throw error
   }
 
-  addParty(findProposal(id), plan, wallet)
+  addParty(findProposal(id), plan)
 }
 
 /** Marks every host that reports the party as local. */
@@ -723,7 +723,7 @@ async function waitUntilHosted(id: string, partyId: string): Promise<void> {
 }
 
 /** Records the party from the plan computed from the proposal itself. */
-function addParty(proposal: Proposal, plan: PartyPlan, wallet: Wallet): void {
+function addParty(proposal: Proposal, plan: PartyPlan): void {
   // Without an accepted bundle, every owner's participant said the party
   // exists or already reported it, or its reply was lost.
   const unconfirmed = !proposal.bundleAccepted
@@ -749,15 +749,6 @@ function addParty(proposal: Proposal, plan: PartyPlan, wallet: Wallet): void {
     namespaceThreshold: plan.namespaceThreshold,
     confirmationThreshold: plan.confirmationThreshold,
     createdAt: now(),
-    holdings: {},
-    connections: [],
-    requests: [],
-    history: [
-      {
-        at: now(),
-        text: `${unconfirmed ? `${NOT_CONFIRMED_NOTE} ` : ''}Every host reports the party.${proposal.simulated ? ' The hosts are simulated.' : ''} ${wallet.name} started the creation.`,
-      },
-    ],
   }
   update((s) => ({
     ...s,

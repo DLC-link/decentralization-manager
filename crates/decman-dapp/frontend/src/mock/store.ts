@@ -1,7 +1,6 @@
 // The dApp's state in localStorage: wallets, covalidators, proposals and
 // parties. Party creation is real, so a proposal records what each
-// participant answered. The party's holdings, history and dApp connections
-// stay simulated.
+// participant answered.
 import { useSyncExternalStore } from 'react'
 
 import type { Onboarding, PartyPlan, PartyProposal, PlannedOwner } from '../checks'
@@ -88,29 +87,6 @@ export type Proposal = {
 
 export type Host = { participant: string; role: 'owner' | 'covalidator'; approval: string }
 
-export type Connection = {
-  id: string
-  dappName: string
-  dappUrl: string
-  status: 'pending' | 'connected' | 'rejected'
-  createdAt: string
-}
-
-export type TransferRequest = {
-  id: string
-  connectionId: string
-  dappName: string
-  receiver: string
-  instrument: string
-  amount: number
-  payload: string
-  digest: string
-  signatures: Signature[]
-  status: 'pending' | 'executed' | 'rejected' | 'failed'
-  result?: string
-  createdAt: string
-}
-
 export type Party = {
   partyId: string
   /** Whether simulated participants host the party. */
@@ -127,10 +103,6 @@ export type Party = {
   namespaceThreshold: number
   confirmationThreshold: number
   createdAt: string
-  holdings: Record<string, number>
-  connections: Connection[]
-  requests: TransferRequest[]
-  history: { at: string; text: string }[]
 }
 
 export type AppState = {

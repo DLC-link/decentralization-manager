@@ -1,8 +1,7 @@
 # decman-dapp
 
 `decman-dapp` is the browser-only DecMan dApp. Owners use it to create a party
-that several owners control, and to approve the requests that connected dApps
-send to that party.
+that several owners control.
 
 ## What is real and what is simulated
 
@@ -49,8 +48,6 @@ The rest is simulated in the browser:
   This stands in for the covalidator's DecMan approval.
 - Proposals, signatures and the party list live only in this browser. The
   coordination contract replaces that storage later.
-- Holdings, transfers, history and dApp connections are simulated. Only an
-  owner with a browser key can sign a simulated transfer request.
 
 The Rust code is in this crate, compiled to WebAssembly. It shares the
 namespace, topology format and hash code with the server through the `common`
@@ -153,8 +150,6 @@ refuses a proposal that mixes simulated and real records.
    participant refused it, the proposer can also withdraw it.
 7. If no owner's participant confirmed that it accepted the bundle, the party
    is marked **Not confirmed as created by this proposal**.
-8. Open the party. Simulate an incoming transfer, a dApp connection and a
-   transfer request. Sign the request with enough owners, then submit it.
 
 **Reset browser data** deletes everything that the dApp keeps in the browser.
 It does not touch the ledger.
@@ -166,8 +161,7 @@ It does not touch the ledger.
 - `frontend/src/ledger.ts` calls the JSON Ledger API.
 - `frontend/src/onboarding.ts` creates the party on the participants.
 - `frontend/src/walletExtension.ts` talks to CIP-103 wallet extensions.
-- `frontend/src/mock/` holds the browser keys, the stored state and the
-  simulated party wallet.
+- `frontend/src/mock/` holds the browser keys and the stored state.
 - `frontend/src/pages/` holds one file per page.
 - `npm test` runs the frontend tests in `frontend/src/*.test.ts`. They load
   the WebAssembly module, so run `npm run build` first. A fake wallet
