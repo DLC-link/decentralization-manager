@@ -1,18 +1,26 @@
 import { useEffect, useState } from 'react'
 
 import { shortUid } from './format'
-import { setActingWallet } from './mock/actions'
-import { actingWallet, resetState, useAppState } from './mock/store'
+import { hostOwnParties, isComplete, proposalsOf, verifiedOwners } from './onboarding'
+import { clearProposals, subscribeProposals, useProposals } from './proposalStore'
 import { NewParty } from './pages/NewParty'
+import { Login } from './pages/Login'
 import { Parties, PartyDetail } from './pages/Parties'
 import { Proposals } from './pages/Proposals'
-import { Wallets } from './pages/Wallets'
+import { Settings } from './pages/Settings'
+import { SigningInfo } from './pages/SigningInfo'
+import { loadOwner, logOut, type Owner } from './session'
+import { clearCovalidators } from './settings'
 import { Avatar, Icon, type IconName } from './ui'
 
-// The page lives in the URL hash, so a reload keeps it: #/wallets, #/new,
-// #/proposals, #/parties, or #/party/<party id>.
+// While the page is open, the tab checks this often whether its owner's node
+// has a part to take, or a host has taken it.
+const HOSTING_POLL_MS = 3_000
+
+// The page lives in the URL hash, so a reload keeps it: #/signing-info,
+// #/new, #/proposals, #/parties, #/party/<party id> or #/settings.
 function useHashRoute(): [string, (route: string) => void] {
-  const read = () => decodeURIComponent(window.location.hash.replace(/^#\/?/, '')) || 'wallets'
+  const read = () => decodeURIComponent(window.location.hash.replace(/^#\/?/, '')) || 'signing-info'
   const [route, setRoute] = useState(read)
   useEffect(() => {
     const onChange = () => setRoute(read())
@@ -25,26 +33,83 @@ function useHashRoute(): [string, (route: string) => void] {
   return [route, navigate]
 }
 
+/**
+ * Runs the owner's part in every party that every owner has signed, now,
+ * after each change to the proposals, and on a timer. Returns what keeps the
+ * owner's node from its part.
+ */
+function useOwnHosting(owner: Owner | null): string | null {
+  const [notice, setNotice] = useState<string | null>(null)
+  useEffect(() => {
+    if (!owner) return
+    let stopped = false
+    let running = false
+    let again = false
+    const run = async () => {
+      if (running) {
+        again = true
+        return
+      }
+      running = true
+      try {
+        do {
+          again = false
+          const next = await hostOwnParties(owner)
+          if (!stopped) setNotice(next)
+        } while (again && !stopped)
+      } catch (error) {
+        if (!stopped) setNotice(error instanceof Error ? error.message : String(error))
+      } finally {
+        running = false
+      }
+    }
+    const unsubscribe = subscribeProposals(() => void run())
+    const timer = setInterval(() => void run(), HOSTING_POLL_MS)
+    void run()
+    return () => {
+      stopped = true
+      unsubscribe()
+      clearInterval(timer)
+      setNotice(null)
+    }
+  }, [owner])
+  return notice
+}
+
 const TITLES: Record<string, string> = {
-  wallets: 'Wallets',
+  'signing-info': 'Your signing info',
   new: 'New party',
   proposals: 'Proposals',
   parties: 'Parties',
+  settings: 'Settings',
 }
 
 export function App() {
-  const state = useAppState()
-  const acting = actingWallet(state)
+  const [owner, setOwner] = useState(loadOwner)
+  const notice = useOwnHosting(owner)
+  const proposals = useProposals()
   const [route, navigate] = useHashRoute()
+  if (!owner) return <Login onLoggedIn={setOwner} />
+
+  const mine = proposalsOf(proposals, owner)
   const openParty = (partyId: string) => navigate(`party/${partyId}`)
-  const pending = state.proposals.filter((p) => p.status === 'collecting').length
+  const toSign = mine.filter((p) => {
+    if (p.status !== 'open' || isComplete(p)) return false
+    try {
+      return !verifiedOwners(p.plan, p.onboarding, p.signatures).has(owner.publicKey)
+    } catch {
+      return false
+    }
+  }).length
+  const parties = mine.filter((p) => p.status === 'open' && isComplete(p)).length
   const page = route.startsWith('party/') ? 'parties' : route
 
   const tabs: [string, string, IconName, number][] = [
-    ['wallets', 'Wallets', 'wallet', state.wallets.length],
+    ['signing-info', 'Signing info', 'key', 0],
     ['new', 'New party', 'plus', 0],
-    ['proposals', 'Proposals', 'signature', pending],
-    ['parties', 'Parties', 'party', state.parties.length],
+    ['proposals', 'Proposals', 'signature', toSign],
+    ['parties', 'Parties', 'party', parties],
+    ['settings', 'Settings', 'gear', 0],
   ]
 
   return (
@@ -71,9 +136,9 @@ export function App() {
           <button
             className="ghost"
             onClick={() => {
-              if (window.confirm('Delete every wallet, covalidator, proposal and party in this browser?')) {
-                resetState()
-                navigate('wallets')
+              if (window.confirm('Delete every proposal and covalidator in this browser, for every tab?')) {
+                clearProposals()
+                clearCovalidators()
               }
             }}
           >
@@ -84,34 +149,35 @@ export function App() {
       <div className="content">
         <header className="topbar">
           <h1>{route.startsWith('party/') ? 'Party' : (TITLES[route] ?? 'DecMan dApp')}</h1>
-          <label className="acting">
-            {acting ? <Avatar name={acting.name} /> : null}
-            <span className="muted">Acting as</span>
-            <select
-              aria-label="Acting as"
-              value={state.actingWalletId ?? ''}
-              onChange={(e) => setActingWallet(e.target.value)}
-              disabled={state.wallets.length === 0}
+          <div className="owner">
+            <Avatar name={owner.name} />
+            <span>
+              {owner.name} <span className="muted">in {owner.providerName} on {shortUid(owner.participantId)}</span>
+            </span>
+            <button
+              className="ghost"
+              onClick={() => {
+                logOut()
+                setOwner(null)
+              }}
             >
-              {state.wallets.length === 0 && <option value="">no wallets</option>}
-              {state.wallets.map((wallet) => (
-                <option key={wallet.id} value={wallet.id}>
-                  {wallet.name} ({shortUid(wallet.participant.participantId)})
-                </option>
-              ))}
-            </select>
-          </label>
+              Log out
+            </button>
+          </div>
         </header>
         <div className="page">
           <p className="banner">
-            Wallets and covalidators use real participants through the JSON Ledger API. Generated owner keys stay in this browser and stand in for wallets. An owner can keep their key in a wallet
-            extension instead.
+            This tab acts only as the owner you logged in as, through your wallet. Proposals and signatures stay in this
+            browser and reach its other tabs only, until a coordination contract on the ledger carries them. The
+            covalidator approval buttons stand in for each covalidator's DecMan.
           </p>
-          {route === 'wallets' && <Wallets />}
-          {route === 'new' && <NewParty onCreated={() => navigate('proposals')} />}
-          {route === 'proposals' && <Proposals onOpenParty={openParty} />}
-          {route === 'parties' && <Parties onOpenParty={openParty} />}
-          {route.startsWith('party/') && <PartyDetail partyId={route.slice('party/'.length)} />}
+          {notice && <p className="warning">{notice}</p>}
+          {route === 'signing-info' && <SigningInfo owner={owner} />}
+          {route === 'new' && <NewParty owner={owner} onCreated={() => navigate('proposals')} />}
+          {route === 'proposals' && <Proposals owner={owner} onOpenParty={openParty} />}
+          {route === 'parties' && <Parties owner={owner} onOpenParty={openParty} />}
+          {route.startsWith('party/') && <PartyDetail owner={owner} partyId={route.slice('party/'.length)} />}
+          {route === 'settings' && <Settings />}
         </div>
       </div>
     </div>
