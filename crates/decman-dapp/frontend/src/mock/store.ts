@@ -10,15 +10,22 @@ import type { Connection as LedgerConnection } from '../ledger'
 /** A participant's JSON Ledger API and the id it reported. */
 export type ParticipantLink = LedgerConnection & { participantId: string }
 
-/** An owner. The browser key stands in for a wallet. */
-export type Wallet = {
+type Owner = {
   id: string
   name: string
   participant: ParticipantLink
   publicKey: string
   namespace: string
-  privateKeyJwk: JsonWebKey
 }
+
+/**
+ * An owner. Either the browser keeps the private key, which stands in for a
+ * wallet, or a wallet extension keeps it. Wallets saved before wallet
+ * extensions have no kind and hold a browser key.
+ */
+export type Wallet =
+  | (Owner & { kind?: 'browserKey'; privateKeyJwk: JsonWebKey })
+  | (Owner & { kind: 'extension'; providerId: string; providerName: string })
 
 /** A participant that hosts parties but holds no owner key. */
 export type Covalidator = { id: string; name: string; participant: ParticipantLink }
