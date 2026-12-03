@@ -739,7 +739,10 @@ async fn add_party_clear_proposal_survives_restart(db: SqlitePool) -> Result {
         AddPartyStep::ProposeClearOnboarding,
         MessageType::AddPartyClearProposal,
         artifact_kinds::ADD_PARTY_CLEAR_PROPOSAL_UPLOAD,
-        utils::encode_length_prefixed_message(&SignedTopologyTransaction::default()),
+        utils::encode_length_prefixed_message(&SignedTopologyTransaction {
+            transaction: vec![1],
+            ..Default::default()
+        }),
     )
     .await
 }
@@ -775,7 +778,10 @@ async fn add_party_clear_rejects_malformed_and_conflicting_uploads(db: SqlitePoo
         .await?,
         None
     );
-    let proposal = utils::encode_length_prefixed_message(&SignedTopologyTransaction::default());
+    let proposal = utils::encode_length_prefixed_message(&SignedTopologyTransaction {
+        transaction: vec![1],
+        ..Default::default()
+    });
     assert_eq!(
         send(&server, 1, MessageType::AddPartyClearProposal, &proposal).await?,
         MessageType::Ack
@@ -873,7 +879,10 @@ async fn resumed_coordinator_prepares_saved_new_member_proposal(db: SqlitePool) 
     let step = AddPartyStep::ProposeClearOnboarding;
     let config = add_party_upload_run(&db, step).await?;
     let server = start(&db, &root, step).await?;
-    let proposal = utils::encode_length_prefixed_message(&SignedTopologyTransaction::default());
+    let proposal = utils::encode_length_prefixed_message(&SignedTopologyTransaction {
+        transaction: vec![1],
+        ..Default::default()
+    });
     send(&server, 1, MessageType::AddPartyClearProposal, &proposal).await?;
     send(&server, 2, MessageType::StatusUpdate, b"skip").await?;
     drop(server);
@@ -1014,7 +1023,13 @@ async fn invalid_pair_protobuf_members_allow_corrected_replay(db: SqlitePool) ->
         KickStep::SignProposals,
         MessageType::KickSignatures,
         artifact_kinds::KICK_SIGNATURE_UPLOAD,
-        &[&[1, 255, 3, 10, 1, 2], &[3, 10, 1, 1, 1, 255]],
+        &[
+            &[1, 255, 3, 10, 1, 2],
+            &[3, 10, 1, 1, 1, 255],
+            &[0, 3, 10, 1, 2],
+            &[3, 10, 1, 1, 0],
+            &[2, 32, 1, 3, 10, 1, 2],
+        ],
         PAIR,
     )
     .await
@@ -1027,7 +1042,7 @@ async fn invalid_clearing_protobuf_allows_corrected_replay(db: SqlitePool) -> Re
         AddPartyStep::SignClearOnboarding,
         MessageType::AddPartyClearSignatures,
         artifact_kinds::SIGNED_ADD_PARTY_CLEAR,
-        &[&[1, 255]],
+        &[&[1, 255], &[0], &[2, 32, 1], &[3, 10, 1, 1, 0]],
         &PAIR[..4],
     )
     .await
@@ -1040,7 +1055,13 @@ async fn invalid_add_party_pair_allows_corrected_replay_after_restart(db: Sqlite
         AddPartyStep::SignProposals,
         MessageType::AddPartySignatures,
         artifact_kinds::ADD_PARTY_SIGNATURE_UPLOAD,
-        &[&[1, 255, 3, 10, 1, 2], &[3, 10, 1, 1, 1, 255]],
+        &[
+            &[1, 255, 3, 10, 1, 2],
+            &[3, 10, 1, 1, 1, 255],
+            &[0, 3, 10, 1, 2],
+            &[3, 10, 1, 1, 0],
+            &[2, 32, 1, 3, 10, 1, 2],
+        ],
         PAIR,
     )
     .await
@@ -1053,7 +1074,13 @@ async fn invalid_threshold_pair_allows_corrected_replay_after_restart(db: Sqlite
         ChangeThresholdStep::SignProposals,
         MessageType::ChangeThresholdSignatures,
         artifact_kinds::CHANGE_THRESHOLD_SIGNATURE_UPLOAD,
-        &[&[1, 255, 3, 10, 1, 2], &[3, 10, 1, 1, 1, 255]],
+        &[
+            &[1, 255, 3, 10, 1, 2],
+            &[3, 10, 1, 1, 1, 255],
+            &[0, 3, 10, 1, 2],
+            &[3, 10, 1, 1, 0],
+            &[2, 32, 1, 3, 10, 1, 2],
+        ],
         PAIR,
     )
     .await
@@ -1068,25 +1095,72 @@ async fn invalid_clear_proposal_returns_generic_error_before_correction(db: Sqli
     let invalid = b"\xffprivate-upload-marker";
     let mut payload = vec![invalid.len() as u8];
     payload.extend_from_slice(invalid);
-    let response = server
-        .handle_command(
-            peer(1),
-            Message::new(MessageType::AddPartyClearProposal, payload),
+    for payload in [
+        payload,
+        vec![0],
+        vec![2, 32, 1],
+        vec![3, 10, 1, 1, 0],
+        vec![3, 10, 1, 1, 3, 10, 1, 2],
+    ] {
+        let response = server
+            .handle_command(
+                peer(1),
+                Message::new(MessageType::AddPartyClearProposal, payload),
+            )
+            .await?;
+        assert_eq!(response.msg_type, MessageType::Error);
+        assert_eq!(response.payload, b"Invalid upload");
+        assert!(!server.workflow_state.has_peer_completed(&peer(1)).await);
+        assert!(
+            db.list_artifacts(RUN, artifact_kinds::ADD_PARTY_CLEAR_PROPOSAL_UPLOAD)
+                .await?
+                .is_empty()
+        );
+        let completed: String = sqlx::query_scalar(
+            "SELECT completed_peers_json FROM workflow_runs WHERE instance_name = ?",
         )
+        .bind(RUN)
+        .fetch_one(&db)
         .await?;
-    assert_eq!(response.msg_type, MessageType::Error);
-    assert_eq!(response.payload, b"Invalid upload");
-    assert!(!server.workflow_state.has_peer_completed(&peer(1)).await);
-    assert!(
-        db.list_artifacts(RUN, artifact_kinds::ADD_PARTY_CLEAR_PROPOSAL_UPLOAD)
-            .await?
-            .is_empty()
-    );
-    let corrected = utils::encode_length_prefixed_message(&SignedTopologyTransaction::default());
+        assert_eq!(completed, "[]");
+    }
+    let corrected = utils::encode_length_prefixed_message(&SignedTopologyTransaction {
+        transaction: vec![1],
+        ..Default::default()
+    });
     assert_eq!(
         send(&server, 1, MessageType::AddPartyClearProposal, &corrected).await?,
         MessageType::Ack
     );
     assert!(server.workflow_state.has_peer_completed(&peer(1)).await);
+    Ok(())
+}
+
+#[sqlx::test(migrator = "MIGRATOR")]
+async fn rejected_signature_preserves_existing_artifacts(db: SqlitePool) -> Result {
+    let root = tempfile::tempdir()?;
+    let step = AddPartyStep::SignClearOnboarding;
+    insert_run(&db, step).await?;
+    let kind = artifact_kinds::SIGNED_ADD_PARTY_CLEAR;
+    db.write_artifact(RUN, kind, Some(&peer(1).to_string()), &PAIR[..4])
+        .await?;
+    let server = start(&db, &root, step).await?;
+    for payload in [&[0][..], &[2, 32, 1], &[3, 10, 1, 1, 0]] {
+        assert_eq!(
+            send(&server, 1, MessageType::AddPartyClearSignatures, payload).await?,
+            MessageType::Error
+        );
+        assert_eq!(
+            db.read_artifact(RUN, kind, Some(&peer(1).to_string()))
+                .await?,
+            Some(PAIR[..4].to_vec())
+        );
+        assert!(!server.workflow_state.has_peer_completed(&peer(1)).await);
+        assert_eq!(
+            db.read_artifact(RUN, artifact_kinds::ADD_PARTY_CLEAR_PROPOSAL, None)
+                .await?,
+            Some(b"saved clear".to_vec())
+        );
+    }
     Ok(())
 }
