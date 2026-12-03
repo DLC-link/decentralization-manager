@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, within } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import { SnackbarProvider } from "../contexts";
@@ -27,7 +27,10 @@ const holding = (admin: string, id: string, amount: string) => ({
 
 beforeEach(() => {
   authenticatedFetch.mockReset();
-  authenticatedFetch.mockImplementation((url: string) => {
+  authenticatedFetch.mockImplementation((url: string, init?: RequestInit) => {
+    if (url.includes("/governance/propose") && init?.method === "POST") {
+      return ok({});
+    }
     if (url.includes("/governance/confirmations")) {
       return ok({ rules_contract_id: "rules-1", threshold: 2, domain_actions: [] });
     }
@@ -66,6 +69,13 @@ const chooseInstrument = async (name: RegExp) => {
   fireEvent.click(await within(screen.getByRole("listbox")).findByRole("option", { name }));
 };
 
+const postedProposal = async () => {
+  const proposeCalls = () =>
+    authenticatedFetch.mock.calls.filter(([url]) => String(url).includes("/governance/propose"));
+  await waitFor(() => expect(proposeCalls()).toHaveLength(1));
+  return JSON.parse(String(proposeCalls()[0][1]?.body)).proposal;
+};
+
 const roundNotice = () => screen.queryByText(/can execute only while its mining round is open/);
 
 // GovernanceSection is large, so give each render room on a loaded CI runner.
@@ -76,6 +86,32 @@ describe("canton coin transfer form", { timeout: 20_000 }, () => {
     await chooseInstrument(/^CC — available/);
 
     expect(roundNotice()).toBeTruthy();
+  });
+
+  // #711: a Canton Coin transfer needs no contract ids typed by hand. The
+  // form names the DSO and Amulet and leaves the holdings to the node.
+  it("proposes a Canton Coin transfer with no hand-typed contract ids", async () => {
+    const receiver = `receiver::${ns}`;
+    renderForm();
+    await chooseType("Transfer");
+    await chooseInstrument(/^CC — available/);
+    fireEvent.change(screen.getByRole("textbox", { name: /^Receiver Party/ }), {
+      target: { value: receiver },
+    });
+    fireEvent.change(screen.getByRole("spinbutton", { name: /^Amount/ }), {
+      target: { value: "10.5" },
+    });
+    fireEvent.click(screen.getAllByRole("button", { name: /Submit Proposal/ })[0]);
+
+    expect(await postedProposal()).toEqual({
+      type: "transfer",
+      transfer_factory_cid: "00amuletrules",
+      expected_admin: dso,
+      receiver,
+      amount: "10.5",
+      instrument_id: { admin: dso, id: "Amulet" },
+      input_holding_cids: [],
+    });
   });
 
   it("shows no round notice for another token", async () => {

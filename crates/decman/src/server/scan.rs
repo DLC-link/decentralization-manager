@@ -381,6 +381,70 @@ mod tests {
         );
     }
 
+    fn factory_request() -> canton_registry::transfer_factory::Request {
+        serde_json::from_value(serde_json::json!({
+            "choiceArguments": {
+                "expectedAdmin": "DSO::1220aa",
+                "transfer": {
+                    "sender": "gov::1220aa",
+                    "receiver": "receiver::1220aa",
+                    "amount": "1.0",
+                    "instrumentId": { "admin": "DSO::1220aa", "id": "Amulet" },
+                    "requestedAt": "2026-10-21T14:00:00+00:00",
+                    "executeBefore": "2026-10-22T14:00:00+00:00",
+                    "inputHoldingCids": ["00holding"],
+                    "meta": { "values": {} },
+                },
+                "extraArgs": { "context": { "values": {} }, "meta": { "values": {} } },
+            },
+            "excludeDebugFields": true,
+        }))
+        .expect("a valid transfer-factory request")
+    }
+
+    #[tokio::test]
+    async fn a_transfer_factory_answer_that_does_not_parse_is_an_error() {
+        let scan = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/registry/transfer-instruction/v1/transfer-factory"))
+            .respond_with(ResponseTemplate::new(200).set_body_string(r#"{"error":"nope"}"#))
+            .expect(1)
+            .mount(&scan)
+            .await;
+
+        let err = fetch_transfer_factory(
+            &reqwest::Client::new(),
+            &format!("{}/api/scan", scan.uri()),
+            &factory_request(),
+        )
+        .await
+        .expect_err("the answer has no factory");
+
+        assert!(
+            format!("{err:#}").contains("unexpected transfer factory response"),
+            "{err:#}"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_scan_url_without_the_api_path_reaches_no_registry() {
+        let scan = MockServer::start().await;
+        Mock::given(method("POST"))
+            .respond_with(ResponseTemplate::new(500))
+            .expect(0)
+            .mount(&scan)
+            .await;
+
+        let err = fetch_transfer_factory(&reqwest::Client::new(), &scan.uri(), &factory_request())
+            .await
+            .expect_err("only a scan API URL names the registry");
+
+        assert!(
+            format!("{err:#}").contains("does not end in /api/scan"),
+            "{err:#}"
+        );
+    }
+
     #[tokio::test]
     async fn a_scan_error_status_is_reported_with_its_body() {
         let scan = MockServer::start().await;

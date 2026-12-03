@@ -1064,6 +1064,11 @@ mod tests {
         /// Scan's answer to `transfer-factory`, in the shape the token-standard
         /// OpenAPI gives.
         fn factory_answer() -> serde_json::Value {
+            factory_answer_naming(CURRENT_ROUND)
+        }
+
+        /// As [`factory_answer`], with `round` as the current open round.
+        fn factory_answer_naming(round: &str) -> serde_json::Value {
             let disclosed = |cid: &str, blob: &str| {
                 serde_json::json!({
                     "templateId": "pkg:Module:Entity",
@@ -1078,12 +1083,12 @@ mod tests {
                 "choiceContext": {
                     "choiceContextData": { "values": {
                         "amulet-rules": { "tag": "AV_ContractId", "value": AMULET_RULES },
-                        "open-round": { "tag": "AV_ContractId", "value": CURRENT_ROUND },
+                        "open-round": { "tag": "AV_ContractId", "value": round },
                     }},
                     "disclosedContracts": [
                         disclosed(FACTORY, "ZmFjdG9yeQ=="),
                         disclosed(AMULET_RULES, "cnVsZXM="),
-                        disclosed(CURRENT_ROUND, "cm91bmQ="),
+                        disclosed(round, "cm91bmQ="),
                     ],
                 },
             })
@@ -1297,10 +1302,170 @@ mod tests {
             )
             .await?;
 
+            // Each disclosure carries the blob scan served for that contract.
+            let older_round = fixture_round(OLDER_OPEN_ROUND)?;
+            assert_eq!(
+                blob_of(&disclosed, OLDER_OPEN_ROUND),
+                Some(older_round.created_event_blob.as_str())
+            );
+            assert_eq!(blob_of(&disclosed, FACTORY), Some("ZmFjdG9yeQ=="));
+            assert_eq!(blob_of(&disclosed, AMULET_RULES), Some("cnVsZXM="));
             let mut disclosed = cids(&disclosed);
             disclosed.sort_unstable();
             assert_eq!(disclosed, [AMULET_RULES, OLDER_OPEN_ROUND, FACTORY]);
             Ok(())
+        }
+
+        fn blob_of<'a>(disclosed: &'a [RegistryDisclosedContract], cid: &str) -> Option<&'a str> {
+            disclosed
+                .iter()
+                .find(|dc| dc.contract_id == cid)
+                .map(|dc| dc.created_event_blob.as_str())
+        }
+
+        /// The round with contract id `cid` in the open-rounds fixture.
+        fn fixture_round(cid: &str) -> Result<crate::server::scan::ScanContract> {
+            crate::server::scan::parse_open_mining_rounds(ROUNDS)?
+                .into_iter()
+                .map(|round| round.contract)
+                .find(|contract| contract.contract_id == cid)
+                .with_context(|| format!("the fixture lists no round {cid}"))
+        }
+
+        /// The newest round in the open-rounds fixture, 66345.
+        fn newest_fixture_round() -> Result<crate::server::scan::ScanContract> {
+            crate::server::scan::parse_open_mining_rounds(ROUNDS)?
+                .pop()
+                .map(|round| round.contract)
+                .context("the fixture lists no round")
+        }
+
+        #[tokio::test]
+        async fn execute_asks_scan_again_for_the_transfer_the_proposal_stores() -> Result {
+            let scan = MockServer::start().await;
+            Mock::given(method("POST"))
+                .and(path("/registry/transfer-instruction/v1/transfer-factory"))
+                .and(body_partial_json(serde_json::json!({
+                    "choiceArguments": {
+                        "expectedAdmin": id("DSO").to_string(),
+                        "transfer": {
+                            "sender": id("pool").to_string(),
+                            "receiver": id("receiver").to_string(),
+                            "amount": "25.5",
+                            "instrumentId": { "admin": id("DSO").to_string(), "id": "Amulet" },
+                            "requestedAt": "2023-11-14T22:13:20+00:00",
+                            "executeBefore": "2023-11-15T22:13:20+00:00",
+                            "inputHoldingCids": ["00holding"],
+                        },
+                    },
+                })))
+                .respond_with(ResponseTemplate::new(200).set_body_json(factory_answer()))
+                .expect(1)
+                .mount(&scan)
+                .await;
+            Mock::given(method("POST"))
+                .and(path("/api/scan/v0/open-and-issuing-mining-rounds"))
+                .respond_with(ResponseTemplate::new(200).set_body_string(ROUNDS))
+                .mount(&scan)
+                .await;
+            let event = proposal_event(proposal_args(AMULET_INSTRUMENT_ID, CURRENT_ROUND));
+
+            let disclosed = cc_transfer_disclosures(
+                &reqwest::Client::new(),
+                &format!("{}/api/scan", scan.uri()),
+                &event,
+            )
+            .await?;
+
+            assert_eq!(disclosed.len(), 3);
+            Ok(())
+        }
+
+        /// Scan names the current round in its factory answer and lists it
+        /// again among the open rounds. The execute discloses it once.
+        #[tokio::test]
+        async fn execute_discloses_the_current_round_once_when_scan_lists_it_twice() -> Result {
+            let current = newest_fixture_round()?;
+            let scan = MockServer::start().await;
+            Mock::given(method("POST"))
+                .and(path("/registry/transfer-instruction/v1/transfer-factory"))
+                .respond_with(
+                    ResponseTemplate::new(200)
+                        .set_body_json(factory_answer_naming(&current.contract_id)),
+                )
+                .mount(&scan)
+                .await;
+            Mock::given(method("POST"))
+                .and(path("/api/scan/v0/open-and-issuing-mining-rounds"))
+                .respond_with(ResponseTemplate::new(200).set_body_string(ROUNDS))
+                .mount(&scan)
+                .await;
+            let event = proposal_event(proposal_args(AMULET_INSTRUMENT_ID, &current.contract_id));
+
+            let disclosed = cc_transfer_disclosures(
+                &reqwest::Client::new(),
+                &format!("{}/api/scan", scan.uri()),
+                &event,
+            )
+            .await?;
+
+            let mut disclosed = cids(&disclosed);
+            disclosed.sort_unstable();
+            let mut expected = [AMULET_RULES, current.contract_id.as_str(), FACTORY];
+            expected.sort_unstable();
+            assert_eq!(disclosed, expected);
+            Ok(())
+        }
+
+        #[tokio::test]
+        async fn execute_fails_when_scan_refuses_the_factory_call() {
+            let scan = MockServer::start().await;
+            Mock::given(method("POST"))
+                .and(path("/registry/transfer-instruction/v1/transfer-factory"))
+                .respond_with(ResponseTemplate::new(503).set_body_string("registry is down"))
+                .mount(&scan)
+                .await;
+            let event = proposal_event(proposal_args(AMULET_INSTRUMENT_ID, CURRENT_ROUND));
+
+            let err = cc_transfer_disclosures(
+                &reqwest::Client::new(),
+                &format!("{}/api/scan", scan.uri()),
+                &event,
+            )
+            .await
+            .expect_err("a scan error fails the execute");
+
+            let message = format!("{err:#}");
+            assert!(message.contains("503"), "{message}");
+            assert!(message.contains("registry is down"), "{message}");
+        }
+
+        #[tokio::test]
+        async fn execute_fails_when_scan_cannot_list_the_open_rounds() {
+            let scan = MockServer::start().await;
+            Mock::given(method("POST"))
+                .and(path("/registry/transfer-instruction/v1/transfer-factory"))
+                .respond_with(ResponseTemplate::new(200).set_body_json(factory_answer()))
+                .mount(&scan)
+                .await;
+            Mock::given(method("POST"))
+                .and(path("/api/scan/v0/open-and-issuing-mining-rounds"))
+                .respond_with(ResponseTemplate::new(500).set_body_string("rounds unavailable"))
+                .mount(&scan)
+                .await;
+            let event = proposal_event(proposal_args(AMULET_INSTRUMENT_ID, CURRENT_ROUND));
+
+            let err = cc_transfer_disclosures(
+                &reqwest::Client::new(),
+                &format!("{}/api/scan", scan.uri()),
+                &event,
+            )
+            .await
+            .expect_err("without the open rounds the execute cannot disclose its round");
+
+            let message = format!("{err:#}");
+            assert!(message.contains("open mining rounds"), "{message}");
+            assert!(message.contains("rounds unavailable"), "{message}");
         }
 
         #[tokio::test]
