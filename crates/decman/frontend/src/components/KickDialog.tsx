@@ -49,6 +49,7 @@ export const KickDialog = ({
   currentOwnerCount,
   currentHostCount,
 }: KickDialogProps) => {
+  const [manualOwnerKey, setManualOwnerKey] = useState("");
   const [newThreshold, setNewThreshold] = useState(1);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -117,6 +118,7 @@ export const KickDialog = ({
 
   useEffect(() => {
     if (!open) {
+      setManualOwnerKey("");
       setError(null);
       setStatus(null);
       setLoading(false);
@@ -169,7 +171,9 @@ export const KickDialog = ({
     const request: KickRequest = {
       decentralized_party_id: partyId,
       participant_id: participantUid,
-      owner_key: hosting ? undefined : resolvedOwnerKey,
+      owner_key: hosting
+        ? resolvedOwnerKey ? undefined : manualOwnerKey.trim() || undefined
+        : resolvedOwnerKey,
       new_threshold: newThreshold,
       previous_threshold: currentThreshold,
     };
@@ -277,14 +281,15 @@ export const KickDialog = ({
 
           <TextField
             label="Namespace Fingerprint (Owner Key)"
-            value={resolvedOwnerKey ?? ""}
-            disabled
+            value={resolvedOwnerKey ?? manualOwnerKey}
+            onChange={(event) => setManualOwnerKey(event.target.value)}
+            disabled={Boolean(resolvedOwnerKey) || loading}
             fullWidth
             size="small"
             helperText={
               resolvedOwnerKey
                 ? "The DNS owner key that will be removed"
-                : "Owner key not yet known — waiting for cache resolution"
+                : "Leave blank to resolve by elimination, or paste an unclaimed owner key. Ambiguous results list the candidates."
             }
             slotProps={{
               input: {
@@ -367,7 +372,7 @@ export const KickDialog = ({
             onClick={handleKick}
             variant="contained"
             color="error"
-            disabled={loading || newThreshold < 1 || newThreshold > maxThreshold || !resolvedOwnerKey}
+            disabled={loading || newThreshold < 1 || newThreshold > maxThreshold || (!hosting && !resolvedOwnerKey)}
           >
             {loading ? (
               <CircularProgress size={20} />

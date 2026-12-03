@@ -18,6 +18,7 @@ const mockedFetch = vi.mocked(authenticatedFetch);
 const renderDialog = (props: {
   participantUid?: string;
   hosting: boolean;
+  unresolved?: boolean;
 }) =>
   render(
     <SnackbarProvider>
@@ -27,7 +28,7 @@ const renderDialog = (props: {
         onKickComplete={() => {}}
         partyId={partyId}
         participantUid={props.participantUid}
-        participantOwnerKey={ownerKey}
+        participantOwnerKey={props.unresolved ? undefined : ownerKey}
         hosting={props.hosting}
         currentThreshold={2}
         currentOwnerCount={3}
@@ -107,5 +108,42 @@ describe("KickDialog for a host", () => {
     expect(body.participant_id).toBe(claimant);
     expect(body).not.toHaveProperty("owner_key");
     expect(body.new_threshold).toBe(1);
+  });
+});
+
+
+describe("KickDialog for an unresolved host", () => {
+  it("lets the server resolve the key and displays candidate errors", async () => {
+    mockedFetch.mockImplementation(async (url) => new Response(
+      String(url).endsWith("/kick") ? JSON.stringify({ error: "Candidates: [key-a, key-b]" }) : JSON.stringify({ parties: [] }),
+      { status: String(url).endsWith("/kick") ? 409 : 200 },
+    ));
+    renderDialog({ participantUid: claimant, hosting: true, unresolved: true });
+    fireEvent.click(screen.getByRole("button", { name: "Kick Participant" }));
+    expect(await postedKick()).not.toHaveProperty("owner_key");
+    expect(await screen.findByText("Candidates: [key-a, key-b]")).toBeTruthy();
+  });
+
+  it("stops submitting a pasted key when polling resolves the host", async () => {
+    let resolvePoll!: (response: Response) => void;
+    mockedFetch.mockImplementation((url) => String(url).endsWith("/kick")
+      ? Promise.resolve(new Response("{}", { status: 202 }))
+      : new Promise<Response>((resolve) => { resolvePoll = resolve; }));
+    renderDialog({ participantUid: claimant, hosting: true, unresolved: true });
+    fireEvent.change(screen.getByLabelText("Namespace Fingerprint (Owner Key)"), { target: { value: "manual-key" } });
+    resolvePoll(new Response(JSON.stringify({ parties: [{ party_id: partyId, participants: [{ participant_uid: claimant, owner_key: ownerKey }] }] }), { status: 200 }));
+    await waitFor(() => expect((screen.getByLabelText("Namespace Fingerprint (Owner Key)") as HTMLInputElement).value).toBe(ownerKey));
+    fireEvent.click(screen.getByRole("button", { name: "Kick Participant" }));
+    expect(await postedKick()).not.toHaveProperty("owner_key");
+  });
+
+  it("submits the pasted owner key", async () => {
+    mockedFetch.mockImplementation(async (url) => new Response(
+      String(url).endsWith("/kick") ? "{}" : JSON.stringify({ parties: [] }), { status: 200 },
+    ));
+    renderDialog({ participantUid: claimant, hosting: true, unresolved: true });
+    fireEvent.change(screen.getByLabelText("Namespace Fingerprint (Owner Key)"), { target: { value: ` ${ownerKey} ` } });
+    fireEvent.click(screen.getByRole("button", { name: "Kick Participant" }));
+    expect((await postedKick()).owner_key).toBe(ownerKey);
   });
 });
