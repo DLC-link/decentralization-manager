@@ -1,13 +1,15 @@
 // A browser window and a wallet extension for the tests. The extension
 // answers the window events and messages the way a CIP-103 wallet
 // extension's content script does. It signs with real Ed25519 keys from
-// WebCrypto.
+// WebCrypto, and sends ledgerApi calls to the fake participant of its node.
+import { LedgerRefusal, type FakeParticipant } from './fakeParticipants'
 
 export const ORIGIN = 'http://localhost:5182'
 
 const REQUEST_FRAME = 'SPLICE_WALLET_REQUEST'
 const RESPONSE_FRAME = 'SPLICE_WALLET_RESPONSE'
 const TOPOLOGY_MESSAGE_TYPE = 'canton-topology-transactions'
+const LEDGER_API_METHODS = ['get', 'post']
 
 // Canton's hash purposes for one topology transaction and for a set of them.
 const TOPOLOGY_TRANSACTION_PURPOSE = 11
@@ -74,10 +76,12 @@ async function multiTransactionHash(transactions: Uint8Array[]): Promise<Uint8Ar
 
 class RpcError extends Error {
   readonly code: number
+  readonly data: unknown
 
-  constructor(code: number, message: string) {
+  constructor(code: number, message: string, data?: unknown) {
     super(message)
     this.code = code
+    this.data = data
   }
 }
 
@@ -87,6 +91,8 @@ export class FakeWalletExtension {
   readonly id: string
   readonly name: string
   account: FakeAccount
+  /** The node that the wallet's gateway reaches for ledgerApi. */
+  node: FakeParticipant | null = null
   connected = false
   supportedMessageTypes = [TOPOLOGY_MESSAGE_TYPE]
   /** The methods that the user refuses in the wallet window. */
@@ -131,7 +137,10 @@ export class FakeWalletExtension {
     try {
       response = { jsonrpc: '2.0', id, result: await this.handle(method, params) }
     } catch (e) {
-      const error = e instanceof RpcError ? { code: e.code, message: e.message } : { code: -32603, message: String(e) }
+      const error =
+        e instanceof RpcError
+          ? { code: e.code, message: e.message, ...(e.data === undefined ? {} : { data: e.data }) }
+          : { code: -32603, message: String(e) }
       response = { jsonrpc: '2.0', id, error }
     }
     await new Promise((resolve) => setTimeout(resolve, this.delayMs[method] ?? 0))
@@ -156,6 +165,9 @@ export class FakeWalletExtension {
       case 'signMessage':
         this.checkConnected()
         return { signature: toBase64(await this.signTopology(params)) }
+      case 'ledgerApi':
+        this.checkConnected()
+        return this.ledgerApi(params)
       default:
         throw new RpcError(-32601, 'Unknown method.')
     }
@@ -163,6 +175,29 @@ export class FakeWalletExtension {
 
   private checkConnected(): void {
     if (!this.connected) throw new RpcError(4100, 'Not connected.')
+  }
+
+  /** Checks the params as the wallet does, and passes the call to the node. */
+  private ledgerApi(params: unknown): unknown {
+    const p = (params ?? {}) as Record<string, unknown>
+    const { requestMethod, resource, body } = p
+    if (typeof requestMethod !== 'string' || typeof resource !== 'string') throw new RpcError(-32602, 'Bad params.')
+    if (p.query !== undefined || p.path !== undefined || resource.includes('?')) {
+      throw new RpcError(4100, 'The wallet does not allow this ledger read.')
+    }
+    if (body !== undefined && (typeof body !== 'object' || body === null || Array.isArray(body))) {
+      throw new RpcError(-32602, 'The body is not an object.')
+    }
+    if (!LEDGER_API_METHODS.includes(requestMethod)) throw new RpcError(4100, 'The wallet does not allow this ledger read.')
+    if (!this.node) throw new RpcError(-32603, 'Something went wrong in the wallet.')
+    try {
+      return this.node.handle(requestMethod.toUpperCase(), resource, body)
+    } catch (e) {
+      if (!(e instanceof LedgerRefusal)) throw e
+      // The wallet keeps the participant's answer as the error's data.
+      if (e.status >= 400 && e.status < 500) throw new RpcError(-32602, 'The ledger refused the read.', e.answer)
+      throw new RpcError(-32603, 'Something went wrong in the wallet.', e.answer)
+    }
   }
 
   private async signTopology(params: unknown): Promise<Uint8Array> {
