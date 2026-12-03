@@ -3,8 +3,9 @@ import { useId, useState } from 'react'
 import { LOCALNET_PARTICIPANTS, LOCALNET_TOKEN } from '../localnet'
 import { setActingWallet } from '../mock/actions'
 import { useAppState, type ParticipantLink } from '../mock/store'
-import { addCovalidator, createWallet, replaceToken } from '../onboarding'
+import { addCovalidator, createExtensionWallet, createWallet, replaceToken } from '../onboarding'
 import { Badge, EmptyState, ErrorText, Hex, Person, Section, SimulatedBadge, Uid, useAction } from '../ui'
+import { discoverWalletExtensions, type WalletExtension } from '../walletExtension'
 
 export function Wallets() {
   const state = useAppState()
@@ -12,8 +13,9 @@ export function Wallets() {
     <>
       <Section title="Owner wallets">
         <p className="hint">
-          Each owner has an Ed25519 key and a participant that hosts the party for them. The browser keeps every key, so
-          you can act as each owner in turn. The key stands in for a wallet.
+          Each owner has an Ed25519 key and a participant that hosts the party for them. The browser can keep an owner's
+          key, so you can act as each owner in turn. That key stands in for a wallet. An owner can also keep their key in
+          a wallet extension.
         </p>
         {state.wallets.length === 0 ? (
           <EmptyState icon="wallet">No wallets yet. Add at least two owners below.</EmptyState>
@@ -24,6 +26,7 @@ export function Wallets() {
                 <th>Name</th>
                 <th>Participant</th>
                 <th>Namespace</th>
+                <th>Key</th>
                 <th />
               </tr>
             </thead>
@@ -39,6 +42,7 @@ export function Wallets() {
                   <td>
                     <Hex value={wallet.namespace} />
                   </td>
+                  <td>{wallet.kind === 'extension' ? `In ${wallet.providerName}` : 'In this browser'}</td>
                   <td>
                     <div className="row">
                       {wallet.id === state.actingWalletId ? (
@@ -60,6 +64,7 @@ export function Wallets() {
         namePlaceholder="Alice"
         button="Generate key and add"
         onAdd={createWallet}
+        onConnectExtension={createExtensionWallet}
       />
       <Section title="Covalidators">
         <p className="hint">
@@ -157,27 +162,59 @@ function ParticipantCell({ link }: { link: ParticipantLink }) {
   )
 }
 
-/** Name, JSON Ledger API URL and token. Adding reads the participant id. */
+/**
+ * Name, JSON Ledger API URL and token. Adding reads the participant id. With
+ * `onConnectExtension`, the key can come from a wallet extension instead.
+ */
 function ParticipantForm({
   title,
   namePlaceholder,
   button,
   onAdd,
+  onConnectExtension,
 }: {
   title: string
   namePlaceholder: string
   button: string
   onAdd: (name: string, apiUrl: string, token: string) => Promise<void>
+  onConnectExtension?: (name: string, apiUrl: string, token: string, extension: WalletExtension) => Promise<void>
 }) {
   const [name, setName] = useState('')
   const [apiUrl, setApiUrl] = useState(LOCALNET_PARTICIPANTS[0].apiUrl)
   const [token, setToken] = useState(LOCALNET_TOKEN)
+  // The extensions that answered, shown for the user to pick one.
+  const [extensions, setExtensions] = useState<WalletExtension[] | null>(null)
+  const [waitingFor, setWaitingFor] = useState<string | null>(null)
   const [error, run] = useAction()
   const listId = useId()
 
   const add = () =>
     run(async () => {
       await onAdd(name, apiUrl, token)
+      setName('')
+    })
+
+  const findExtensions = () =>
+    run(async () => {
+      setExtensions(null)
+      if (!name.trim()) throw new Error('Enter a name.')
+      const found = await discoverWalletExtensions()
+      if (found.length === 0) {
+        throw new Error('No wallet extension answered. Install a CIP-103 wallet extension, or turn it on, and try again.')
+      }
+      setExtensions(found)
+    })
+
+  const connect = (extension: WalletExtension) =>
+    run(async () => {
+      if (!onConnectExtension) return
+      setWaitingFor(extension.name)
+      try {
+        await onConnectExtension(name, apiUrl, token, extension)
+      } finally {
+        setWaitingFor(null)
+      }
+      setExtensions(null)
       setName('')
     })
 
@@ -203,8 +240,40 @@ function ParticipantForm({
           Token (the localnet token by default)
           <input type="password" value={token} onChange={(e) => setToken(e.target.value)} autoComplete="off" />
         </label>
-        <button onClick={add}>{button}</button>
+        <button onClick={add} disabled={waitingFor !== null}>
+          {button}
+        </button>
+        {onConnectExtension && (
+          <button onClick={findExtensions} disabled={waitingFor !== null}>
+            Connect a wallet extension
+          </button>
+        )}
       </div>
+      {onConnectExtension && (
+        <p className="hint">
+          A wallet extension can hold several accounts, so whenever you act as this owner, select the account you
+          connect here in the extension.
+        </p>
+      )}
+      {extensions && (
+        <div className="actions">
+          {waitingFor ? (
+            <span className="muted">Waiting for {waitingFor}. Approve the connection there.</span>
+          ) : (
+            <>
+              <span className="muted">Connect with</span>
+              {extensions.map((extension) => (
+                <button key={extension.id} onClick={() => connect(extension)}>
+                  {extension.name}
+                </button>
+              ))}
+              <button className="ghost" onClick={() => setExtensions(null)}>
+                Cancel
+              </button>
+            </>
+          )}
+        </div>
+      )}
       <p className="hint">
         The dApp reads the participant id from the participant when you add it. If a token expires, use Replace token in
         the list above. It changes the token of every wallet and covalidator with the same URL.
