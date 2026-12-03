@@ -15,6 +15,7 @@ import {
   type PartyPlan,
   type PartyProposal,
 } from './checks'
+import { shortHex } from './format'
 import * as ledger from './ledger'
 import { generateKeyPair, signDigest } from './mock/keys'
 import { isSimulated } from './mock/participants'
@@ -30,6 +31,17 @@ import {
   type Signature,
   type Wallet,
 } from './mock/store'
+import {
+  TOPOLOGY_MESSAGE_TYPE,
+  WALLET_ERROR,
+  WalletExtensionError,
+  connectWallet,
+  findWalletExtension,
+  primaryAccountKey,
+  signTopologyTransactions,
+  walletStatus,
+  type WalletExtension,
+} from './walletExtension'
 
 const HOSTING_TIMEOUT_MS = 120_000
 const HOSTING_POLL_MS = 2_000
@@ -125,22 +137,72 @@ async function linkParticipant(apiUrl: string, token: string): Promise<Participa
 
 // ---- Wallets and covalidators ----------------------------------------------
 
-export async function createWallet(name: string, apiUrl: string, token: string): Promise<void> {
-  if (!name.trim()) throw new Error('Enter a name.')
-  const participant = await linkParticipant(apiUrl, token)
-  const keys = await generateKeyPair()
-  const wallet: Wallet = {
-    id: newId(),
-    name: name.trim(),
-    participant,
-    ...keys,
-    namespace: publicKeyNamespace(keys.publicKey),
-  }
+function addWallet(wallet: Wallet): void {
   update((s) => ({
     ...s,
     wallets: [...s.wallets, wallet],
     actingWalletId: s.actingWalletId ?? wallet.id,
   }))
+}
+
+export async function createWallet(name: string, apiUrl: string, token: string): Promise<void> {
+  if (!name.trim()) throw new Error('Enter a name.')
+  const participant = await linkParticipant(apiUrl, token)
+  const keys = await generateKeyPair()
+  addWallet({
+    id: newId(),
+    name: name.trim(),
+    participant,
+    kind: 'browserKey',
+    ...keys,
+    namespace: publicKeyNamespace(keys.publicKey),
+  })
+}
+
+/** The text for a failed call to a wallet extension. `hint` follows any other error from the wallet. */
+function walletFailure(error: unknown, walletName: string, refused: string, hint?: string): string {
+  if (!(error instanceof WalletExtensionError)) return message(error)
+  if (error.code === WALLET_ERROR.userRejected) return refused
+  if (error.code === WALLET_ERROR.disconnected) return `${walletName} stopped before it answered. Try again.`
+  return hint ? `${walletName} said: ${error.message} ${hint}` : `${walletName} said: ${error.message}`
+}
+
+/**
+ * Adds an owner whose key stays in a wallet extension. The user approves the
+ * connection in the wallet, and the dApp reads the selected account's key.
+ */
+export async function createExtensionWallet(
+  name: string,
+  apiUrl: string,
+  token: string,
+  extension: WalletExtension,
+): Promise<void> {
+  if (!name.trim()) throw new Error('Enter a name.')
+  const participant = await linkParticipant(apiUrl, token)
+  let publicKey: string
+  try {
+    const connection = await connectWallet(extension)
+    if (!connection.isConnected) {
+      throw new Error(`${extension.name} did not connect. ${connection.reason ?? 'It gave no reason.'}`)
+    }
+    publicKey = await primaryAccountKey(extension)
+  } catch (error) {
+    throw new Error(walletFailure(error, extension.name, `The connection was refused in ${extension.name}.`))
+  }
+  const existing = getState().wallets.find((w) => w.publicKey === publicKey)
+  if (existing) {
+    throw new Error(`${existing.name} already holds this key. Select another account in ${extension.name}.`)
+  }
+  addWallet({
+    id: newId(),
+    name: name.trim(),
+    participant,
+    kind: 'extension',
+    providerId: extension.id,
+    providerName: extension.name,
+    publicKey,
+    namespace: publicKeyNamespace(publicKey),
+  })
 }
 
 export async function addCovalidator(name: string, apiUrl: string, token: string): Promise<void> {
@@ -339,7 +401,7 @@ export async function createProposal(
   // Creating the proposal carries the proposer's signature, after the same
   // check as any other signature.
   const { onboarding } = recheckProposal(entry)
-  const signature = await signDigest(creator.privateKeyJwk, onboarding.combinedHash)
+  const signature = await ownerSignature(creator, onboarding)
   entry.signatures = [{ publicKey: creator.publicKey, signature, signedAt: now() }]
   update((s) => ({ ...s, proposals: [entry, ...s.proposals] }))
 }
@@ -403,6 +465,40 @@ export function verifiedOwners(plan: PartyPlan, onboarding: Onboarding, signatur
   )
 }
 
+/** The owner's signature on the combined hash, as hex. */
+async function ownerSignature(wallet: Wallet, onboarding: Onboarding): Promise<string> {
+  if (wallet.kind !== 'extension') return signDigest(wallet.privateKeyJwk, onboarding.combinedHash)
+  const { providerName } = wallet
+  const extension = await findWalletExtension(wallet.providerId)
+  if (!extension) {
+    throw new Error(`${providerName} did not answer. Check that the wallet extension is installed and turned on, and try again.`)
+  }
+  const unsupported = `${providerName} cannot sign topology transactions. It must support the ${TOPOLOGY_MESSAGE_TYPE} message type.`
+  const selectAccount = `Select the account with key fingerprint ${shortHex(wallet.namespace)} in ${providerName} and try again.`
+  let signature: string
+  try {
+    const status = await walletStatus(extension)
+    if (!status.supportedMessageTypes.includes(TOPOLOGY_MESSAGE_TYPE)) throw new Error(unsupported)
+    // The wallet signs only for a connected site.
+    if (!status.isConnected && !(await connectWallet(extension)).isConnected) {
+      throw new Error(`${providerName} did not connect.`)
+    }
+    // The wallet computes the combined hash from the transactions itself.
+    signature = await signTopologyTransactions(
+      extension,
+      onboarding.transactions.map((t) => t.transaction),
+    )
+  } catch (error) {
+    if (error instanceof WalletExtensionError && error.code === WALLET_ERROR.unsupported) throw new Error(unsupported)
+    // A wallet may refuse when its selected account is not one of the owners.
+    throw new Error(walletFailure(error, providerName, `${wallet.name} refused to sign in ${providerName}.`, selectAccount))
+  }
+  if (!isValidSignature(wallet.publicKey, onboarding.combinedHash, signature)) {
+    throw new Error(`${providerName} signed with another key. ${selectAccount}`)
+  }
+  return signature
+}
+
 export async function signProposal(id: string, wallet: Wallet): Promise<void> {
   const proposal = findProposal(id)
   const { plan, onboarding } = recheckProposal(proposal)
@@ -412,7 +508,7 @@ export async function signProposal(id: string, wallet: Wallet): Promise<void> {
   checkOpen(proposal)
   // A stored signature that fails to verify is replaced, not kept.
   if (verifiedOwners(plan, onboarding, proposal.signatures).has(wallet.publicKey)) return
-  const signature = await signDigest(wallet.privateKeyJwk, onboarding.combinedHash)
+  const signature = await ownerSignature(wallet, onboarding)
   const entry: Signature = { publicKey: wallet.publicKey, signature, signedAt: now() }
   changeProposal(id, (p) => ({
     ...p,
