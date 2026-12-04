@@ -1538,6 +1538,15 @@ const DomainActionCard = ({
         </Typography>
       )}
 
+      {domainAction.transfer_details?.instrument_id === "Amulet" && (
+        <Alert severity="info" sx={{ py: 0.5 }}>
+          A Canton Coin transfer can execute only while its mining round is
+          open. A round stays open for minutes, not hours. Confirm and execute
+          right away. If the round closes first, cancel this proposal and
+          propose again.
+        </Alert>
+      )}
+
       {domainAction.transfer_details && (() => {
         const td = domainAction.transfer_details;
         // Canton Coin's token-standard `instrument_id` is the literal
