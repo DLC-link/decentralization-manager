@@ -26,11 +26,13 @@ use crate::{
 /// this step, a peer learns the new member's key only from a later refresh,
 /// and a member that runs no reachable DecMan never reports it.
 ///
-/// `owner_key` is the key this node already trusts for the new member: the
-/// coordinator has it from the new member's key upload, and a peer has it
-/// from the DNS proposal it validated. The chain head must host the new
-/// member and list `owner_key` as an owner, or nothing is written. A run
-/// that never took effect therefore leaves no record.
+/// Only the coordinator calls this, with the namespace key that the new
+/// member uploaded to it. The chain head must host the new member and list
+/// `owner_key` as an owner, or nothing is written. A run that never took
+/// effect therefore leaves no record.
+///
+/// A peer records nothing here. Its DNS proposal comes from the coordinator,
+/// and the new member's signature does not bind that DNS (#716).
 ///
 /// # Errors
 ///
@@ -144,21 +146,31 @@ pub async fn new_member_namespace(
     Ok(utils::compute_fingerprint(namespace).to_string())
 }
 
-/// The owner key this peer accepted for the new member in SignAddParty, if
-/// the DNS proposal it validated added one.
+/// The owner key the coordinator records for the new member: the namespace
+/// key from its upload, when this run's DNS proposal adds that key.
+///
+/// Canton makes an added owner sign the DNS that adds it, so a run in force
+/// proves that the new member holds the key. A re-host adds no owner. The
+/// new member then never signs with the key, so it stays off the record.
 ///
 /// # Errors
 ///
-/// Errors when the artifact cannot be read or is not UTF-8.
-pub async fn accepted_owner_key(db: &SqlitePool, instance_name: &str) -> Result<Option<String>> {
-    db.read_artifact(
-        instance_name,
-        artifact_kinds::ADD_PARTY_ACCEPTED_OWNER_KEY,
-        None,
-    )
-    .await?
-    .map(|bytes| String::from_utf8(bytes).map_err(anyhow::Error::from))
-    .transpose()
+/// Errors when an artifact cannot be read or the upload does not decode.
+pub async fn coordinator_owner_key(
+    db: &SqlitePool,
+    instance_name: &str,
+    new_member: &CantonId,
+) -> Result<Option<String>> {
+    if db
+        .read_artifact(instance_name, artifact_kinds::ADD_PARTY_REHOST, None)
+        .await?
+        .is_some()
+    {
+        return Ok(None);
+    }
+    new_member_namespace(db, instance_name, new_member)
+        .await
+        .map(Some)
 }
 
 #[cfg(test)]
@@ -240,7 +252,7 @@ mod tests {
             .find(|row| row.participant_uid == NEW))
     }
 
-    /// The bug of #624: after an add-party, a peer had no owner key on
+    /// The bug of #624: after an add-party, a node had no owner key on
     /// record for the new member until a refresh reached that member.
     #[sqlx::test(migrator = "MIGRATOR")]
     async fn a_completed_add_records_the_new_members_key(pool: SqlitePool) -> Result {
@@ -337,9 +349,8 @@ mod tests {
         Ok(())
     }
 
-    /// A resumed run, or the coordinator and a peer on one node, records the
-    /// same key twice. The second record gives the same result and the same
-    /// rows.
+    /// A resumed run records the same key twice. The second record gives the
+    /// same result and the same rows.
     #[sqlx::test(migrator = "MIGRATOR")]
     async fn a_repeated_record_is_idempotent(pool: SqlitePool) -> Result {
         let party_id = seed(&pool).await?;
@@ -500,24 +511,32 @@ mod tests {
         Ok(())
     }
 
-    /// A peer reads back the owner that its proposal check stored, and reads
-    /// nothing when the check stored none.
+    /// A plain add records the uploaded namespace key. A re-host adds no
+    /// owner, so the new member never signs with that key, and the
+    /// coordinator records nothing.
     #[sqlx::test(migrator = "MIGRATOR")]
-    async fn a_peer_reads_back_the_owner_it_accepted(pool: SqlitePool) -> Result {
+    async fn a_rehost_gives_the_coordinator_no_key_to_record(pool: SqlitePool) -> Result {
         insert_run(&pool, "add-1").await?;
-        assert_eq!(accepted_owner_key(&pool, "add-1").await?, None);
-
+        let new_member = CantonId::parse(NEW)?;
+        let namespace = signing_key(1);
         pool.write_artifact(
             "add-1",
-            artifact_kinds::ADD_PARTY_ACCEPTED_OWNER_KEY,
-            None,
-            b"1220abcd",
+            artifact_kinds::PEER_PUBLIC_KEYS,
+            Some(NEW),
+            &namespace.encode_length_delimited_to_vec(),
         )
         .await?;
 
         assert_eq!(
-            accepted_owner_key(&pool, "add-1").await?.as_deref(),
-            Some("1220abcd")
+            coordinator_owner_key(&pool, "add-1", &new_member).await?,
+            Some(utils::compute_fingerprint(&namespace).to_string())
+        );
+
+        pool.write_artifact("add-1", artifact_kinds::ADD_PARTY_REHOST, None, b"1")
+            .await?;
+        assert_eq!(
+            coordinator_owner_key(&pool, "add-1", &new_member).await?,
+            None
         );
         Ok(())
     }

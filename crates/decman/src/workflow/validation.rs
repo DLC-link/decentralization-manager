@@ -446,10 +446,7 @@ impl PeerExpectations {
         } else {
             None
         };
-        let HeadDelta {
-            legacy_keys,
-            added_owner,
-        } = self
+        let legacy_keys = self
             .check_on_chain_delta(
                 config,
                 dec_party_id,
@@ -482,18 +479,6 @@ impl PeerExpectations {
                 &proposed,
                 &claims,
             )?;
-        }
-        if self.kind == WorkflowKind::AddParty
-            && let Some(owner_key) = added_owner
-        {
-            storage
-                .write_artifact(
-                    instance_name,
-                    artifact_kinds::ADD_PARTY_ACCEPTED_OWNER_KEY,
-                    None,
-                    owner_key.as_bytes(),
-                )
-                .await?;
         }
 
         tracing::info!(
@@ -707,7 +692,7 @@ impl PeerExpectations {
         p2p: (u32, &PartyToParticipant),
         new_member: Option<(&str, &str)>,
         records: Option<&OwnerRecords>,
-    ) -> Result<HeadDelta> {
+    ) -> Result<Option<Vec<SigningPublicKey>>> {
         let head = SynchronizerHead {
             config,
             synchronizer_id: utils::get_synchronizer_id(config).await?,
@@ -1433,25 +1418,10 @@ async fn check_against_head(
         .map(|_| ())
 }
 
-/// What a proposal pair changes on top of the on-chain state, as far as a
-/// later step of the run needs it.
-#[derive(Debug, Default)]
-struct HeadDelta {
-    /// The on-chain key set, when it comes from a legacy `PartyToKeyMapping`.
-    legacy_keys: Option<Vec<SigningPublicKey>>,
-    /// The owner an add-party DNS proposal adds to the owners in force.
-    added_owner: Option<String>,
-}
-
 /// See [`check_against_head`]. Returns the on-chain key set when it comes
 /// from a legacy `PartyToKeyMapping`. Such a set still holds departed
 /// members' keys, so the caller pins the proposal to this node's records
 /// with [`check_legacy_claims`].
-///
-/// Also returns the owner that an add-party proposal adds. The delta check
-/// allows at most one. The new member checks that this owner is its own
-/// namespace, and Canton makes the new member sign the mapping that hosts
-/// it. So once the new member is hosted, the added owner is its key.
 async fn check_keys_against_head(
     head: &impl TopologyHead,
     kind: WorkflowKind,
@@ -1460,7 +1430,7 @@ async fn check_keys_against_head(
     (p2p_serial, mapping): (u32, &PartyToParticipant),
     new_member: Option<(&str, &str)>,
     departing: Departing<'_>,
-) -> Result<HeadDelta> {
+) -> Result<Option<Vec<SigningPublicKey>>> {
     let (head_dns_serial, current_def) = head
         .namespace_definition(&dec_party_id.namespace.to_hex())
         .await
@@ -1531,27 +1501,12 @@ async fn check_keys_against_head(
         new_member.map(|(namespace, _)| namespace),
         kicked_owner,
     )?;
-    let added_owner = if kind == WorkflowKind::AddParty && dns_serial != head_dns_serial {
-        let mut added = namespace_def
-            .owners
-            .iter()
-            .filter(|owner| !current_def.owners.contains(owner));
-        match (added.next(), added.next()) {
-            (Some(owner), None) => Some(owner.clone()),
-            _ => None,
-        }
-    } else {
-        None
-    };
     if already_applied(
         "P2P",
         (p2p_serial, mapping),
         (head_p2p_serial, &current_p2p),
     )? {
-        return Ok(HeadDelta {
-            legacy_keys: None,
-            added_owner,
-        });
+        return Ok(None);
     }
 
     let (current_keys, legacy) = signing_key_baseline(head, dec_party_id, &current_p2p).await?;
@@ -1584,10 +1539,7 @@ async fn check_keys_against_head(
         legacy,
     )?;
     check_signing_key_attributes(kind, &current_keys, &proposed_keys.keys)?;
-    Ok(HeadDelta {
-        legacy_keys: legacy.then_some(current_keys),
-        added_owner,
-    })
+    Ok(legacy.then_some(current_keys))
 }
 
 /// Hold a proposal built from a legacy key set to this node's records of
@@ -4480,51 +4432,6 @@ mod tests {
             error.contains("stops hosting p3::"),
             "unexpected error: {error}"
         );
-        Ok(())
-    }
-
-    /// The owner an add-party proposal adds over [`owner_only_head`], whose
-    /// owners in force are "a", "b" and "c" at serial 2.
-    async fn added_owner(dns: (u32, &[&str])) -> Result<Option<String>> {
-        let hosts = [
-            canton_id("p1", 1)?,
-            canton_id("p2", 2)?,
-            canton_id("p3", 3)?,
-        ];
-        let proposal = PartyToParticipant {
-            party_signing_keys: Some(signing_keys(3, 1)),
-            ..p2p("party", &hosts, 1)
-        };
-        let delta = check_keys_against_head(
-            &owner_only_head()?,
-            WorkflowKind::AddParty,
-            &canton_id("party", 9)?,
-            (dns.0, &namespace(dns.1)),
-            (6, &proposal),
-            None,
-            Departing::default(),
-        )
-        .await?;
-        Ok(delta.added_owner)
-    }
-
-    /// A peer keeps the owner the add-party adds, to record it as the new
-    /// member's key once the run is in force.
-    #[tokio::test]
-    async fn an_add_party_reports_the_owner_it_adds() -> Result {
-        assert_eq!(
-            added_owner((3, &["a", "b", "c", "d"])).await?.as_deref(),
-            Some("d")
-        );
-        Ok(())
-    }
-
-    /// A former host hosted again under its old owner key adds no owner, and
-    /// a namespace already in force adds none either.
-    #[tokio::test]
-    async fn an_add_party_without_a_new_owner_reports_none() -> Result {
-        assert_eq!(added_owner((3, &["a", "b", "c"])).await?, None);
-        assert_eq!(added_owner((2, &["a", "b", "c"])).await?, None);
         Ok(())
     }
 

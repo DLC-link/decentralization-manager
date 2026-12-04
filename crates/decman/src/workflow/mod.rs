@@ -593,10 +593,6 @@ async fn run_peer(
             }
             MessageType::Disconnect => {
                 tracing::info!("Received disconnect command, shutting down");
-                if peer_kind == WorkflowKind::AddParty {
-                    record_accepted_owner_key(&node_config, &db, &instance_name, &expectations)
-                        .await;
-                }
                 break;
             }
             MessageType::UploadDars => {
@@ -1571,13 +1567,10 @@ const SIGNATURE_UPLOAD_BACKOFF: std::time::Duration = std::time::Duration::from_
 
 const PEER_RETRY_BACKOFF: std::time::Duration = std::time::Duration::from_secs(2);
 
-/// Apply one retry budget to decoding, authorization, and execution failures.
-/// Control messages do not reset it; only completing (or legitimately skipping)
-/// a step does. The last failure returns immediately without another delay.
 /// Run `check`, and when it refuses on this node's owner-key records, run
 /// `refresh` and `check` again. `refreshed` keeps the refresh to once per
-/// run: a record that one refresh cannot fill, another one will not fill
-/// either.
+/// run, so the refusals of one run cost at most one round of owner-key
+/// requests.
 async fn check_with_one_owner_refresh<C, CheckFut, R, RefreshFut>(
     refreshed: &mut bool,
     mut check: C,
@@ -1602,44 +1595,9 @@ where
     }
 }
 
-/// Record the owner key that this peer accepted for the new member of a
-/// completed add-party. A failure is logged: the record is a cache, and a
-/// later refresh can still fill it.
-async fn record_accepted_owner_key(
-    node_config: &NodeConfig,
-    db: &SqlitePool,
-    instance_name: &str,
-    expectations: &PeerExpectations,
-) {
-    let (Some(party), Some(new_member)) =
-        (&expectations.dec_party_id, &expectations.new_participant)
-    else {
-        return;
-    };
-    let recorded = async {
-        let Some(owner_key) = add_party::steps::accepted_owner_key(db, instance_name).await? else {
-            tracing::info!(
-                "The add-party proposals of {instance_name} added no owner, so there is no new \
-                 owner key to record"
-            );
-            return Ok(());
-        };
-        add_party::steps::record_new_member_owner_key(
-            node_config,
-            db,
-            party,
-            new_member,
-            &owner_key,
-        )
-        .await
-        .map(|_| ())
-    }
-    .await;
-    if let Err(e) = recorded {
-        tracing::warn!("Could not record the owner key of new member {new_member}: {e:#}");
-    }
-}
-
+/// Apply one retry budget to decoding, authorization, and execution failures.
+/// Control messages do not reset it; only completing (or legitimately skipping)
+/// a step does. The last failure returns immediately without another delay.
 async fn retry_peer_step(
     consecutive_failures: &mut usize,
     command: MessageType,

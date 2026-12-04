@@ -25,7 +25,7 @@ use crate::{
 use super::{
     AddPartyConfig, AddPartyStep, resolve_ledger_token,
     steps::{
-        create_proposals, export_state, new_member_namespace, record_new_member_owner_key,
+        coordinator_owner_key, create_proposals, export_state, record_new_member_owner_key,
         submit_clear_proposal, submit_proposals,
     },
 };
@@ -320,7 +320,15 @@ async fn run_workflow(
                 // A cache write: the run is in force whether or not it lands.
                 if let Err(e) = async {
                     let new_member = &add_party_config.new_participant_id;
-                    let owner_key = new_member_namespace(&db, &instance_name, new_member).await?;
+                    let Some(owner_key) =
+                        coordinator_owner_key(&db, &instance_name, new_member).await?
+                    else {
+                        tracing::info!(
+                            "{new_member} is hosted again under an owner key it did not sign \
+                             with in this run, so its key is left to the next refresh"
+                        );
+                        return Ok(());
+                    };
                     record_new_member_owner_key(
                         &node_config,
                         &db,
@@ -329,6 +337,7 @@ async fn run_workflow(
                         &owner_key,
                     )
                     .await
+                    .map(|_| ())
                 }
                 .await
                 {
