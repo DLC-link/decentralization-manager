@@ -920,8 +920,7 @@ impl<S: WorkflowStep + 'static> NoiseServer<S> {
                     utils::decode_length_prefixed(payload, 2)?;
                 } else if !payload.is_empty() {
                     let _: SignedTopologyTransaction =
-                        utils::read_first_message_from_bytes(payload)
-                            .context(InvalidSignatureProtobuf)?;
+                        validate_uploaded_signature(payload).context(InvalidSignatureProtobuf)?;
                 }
                 if let Some(saved) = self
                     .db
@@ -942,12 +941,15 @@ impl<S: WorkflowStep + 'static> NoiseServer<S> {
             ) {
                 let (dns, p2p) = split_signed_pair(payload)?;
                 let _: SignedTopologyTransaction =
-                    utils::read_first_message_from_bytes(&dns).context(InvalidSignatureProtobuf)?;
+                    validate_uploaded_signature(&dns).context(InvalidSignatureProtobuf)?;
                 let _: SignedTopologyTransaction =
-                    utils::read_first_message_from_bytes(&p2p).context(InvalidSignatureProtobuf)?;
-            } else if command == MessageType::SignClearOnboarding {
-                let _: SignedTopologyTransaction = utils::read_first_message_from_bytes(payload)
-                    .context(InvalidSignatureProtobuf)?;
+                    validate_uploaded_signature(&p2p).context(InvalidSignatureProtobuf)?;
+            } else if matches!(
+                command,
+                MessageType::SignClearOnboarding | MessageType::SignRotateKey
+            ) {
+                let _: SignedTopologyTransaction =
+                    validate_uploaded_signature(payload).context(InvalidSignatureProtobuf)?;
             }
             Ok(())
         }
@@ -1112,6 +1114,21 @@ impl<S: WorkflowStep + 'static> NoiseServer<S> {
             }
         }
     }
+}
+
+fn validate_uploaded_signature(payload: &[u8]) -> anyhow::Result<SignedTopologyTransaction> {
+    let mut remaining = payload;
+    let signed =
+        <SignedTopologyTransaction as prost::Message>::decode_length_delimited(&mut remaining)?;
+    anyhow::ensure!(
+        remaining.is_empty(),
+        "Trailing data after signed transaction"
+    );
+    anyhow::ensure!(
+        !signed.transaction.is_empty(),
+        "Signed transaction has no transaction"
+    );
+    Ok(signed)
 }
 
 #[cfg(test)]
@@ -1533,7 +1550,7 @@ mod tests {
                 &before,
                 &peer(1),
                 MessageType::RotateKeySignatures,
-                b"signed by p1",
+                &[3, 10, 1, 1],
             )
             .await?;
             assert_eq!(reply, MessageType::Ack);
@@ -1551,7 +1568,7 @@ mod tests {
                 &after,
                 &peer(2),
                 MessageType::RotateKeySignatures,
-                b"signed by p2",
+                &[3, 10, 1, 2],
             )
             .await?;
             assert_eq!(state.current_step().await, RotateKeyStep::Submit);
@@ -1561,8 +1578,8 @@ mod tests {
                 .await?;
             stored.sort();
             let mut expected = vec![
-                (peer(1).to_string(), b"signed by p1".to_vec()),
-                (peer(2).to_string(), b"signed by p2".to_vec()),
+                (peer(1).to_string(), vec![3, 10, 1, 1]),
+                (peer(2).to_string(), vec![3, 10, 1, 2]),
             ];
             expected.sort();
             assert_eq!(stored, expected);
