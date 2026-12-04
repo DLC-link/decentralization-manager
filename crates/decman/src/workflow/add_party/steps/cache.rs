@@ -1,5 +1,5 @@
 use canton_proto_rs::com::digitalasset::canton::protocol::v30::{
-    PartyToParticipant, enums::ParticipantPermission,
+    DecentralizedNamespaceDefinition, PartyToParticipant, enums::ParticipantPermission,
 };
 use sqlx::SqlitePool;
 
@@ -126,7 +126,7 @@ fn permission_label(permission: i32) -> &'static str {
 /// # Errors
 ///
 /// Errors when the upload is missing or does not decode.
-pub async fn new_member_namespace(
+async fn new_member_namespace(
     db: &SqlitePool,
     instance_name: &str,
     new_member: &CantonId,
@@ -149,13 +149,18 @@ pub async fn new_member_namespace(
 /// The owner key the coordinator records for the new member: the namespace
 /// key from its upload, when this run's DNS proposal adds that key.
 ///
-/// Canton makes an added owner sign the DNS that adds it, so a run in force
-/// proves that the new member holds the key. A re-host adds no owner. The
-/// new member then never signs with the key, so it stays off the record.
+/// Canton makes an added owner sign the DNS that adds it. So a run in force
+/// shows that the holder of the key signed this DNS, and that the new member
+/// sent that key to the coordinator over authenticated Noise. The new member
+/// does not prove that it holds the key (#716).
+///
+/// A key that was an owner before the run is not added by it, so its holder
+/// never signs in this run and the key stays off the record. A re-host is
+/// one such run.
 ///
 /// # Errors
 ///
-/// Errors when an artifact cannot be read or the upload does not decode.
+/// Errors when an artifact cannot be read or does not decode.
 pub async fn coordinator_owner_key(
     db: &SqlitePool,
     instance_name: &str,
@@ -168,9 +173,17 @@ pub async fn coordinator_owner_key(
     {
         return Ok(None);
     }
-    new_member_namespace(db, instance_name, new_member)
-        .await
-        .map(Some)
+    let namespace = new_member_namespace(db, instance_name, new_member).await?;
+    let starting_def = db
+        .read_artifact(instance_name, artifact_kinds::ADD_PARTY_NAMESPACE_DEF, None)
+        .await?
+        .ok_or_else(|| anyhow::anyhow!("ADD_PARTY_NAMESPACE_DEF artifact missing"))?;
+    let starting_def: DecentralizedNamespaceDefinition =
+        utils::read_first_message_from_bytes(&starting_def)?;
+    if starting_def.owners.contains(&namespace) {
+        return Ok(None);
+    }
+    Ok(Some(namespace))
 }
 
 #[cfg(test)]
@@ -535,6 +548,7 @@ mod tests {
             &namespace.encode_length_delimited_to_vec(),
         )
         .await?;
+        write_starting_owners(&pool, &["k1", "k2"]).await?;
 
         assert_eq!(
             coordinator_owner_key(&pool, "add-1", &new_member).await?,
@@ -546,6 +560,70 @@ mod tests {
         assert_eq!(
             coordinator_owner_key(&pool, "add-1", &new_member).await?,
             None
+        );
+        Ok(())
+    }
+
+    /// The DNS the run started from, with `owners`.
+    async fn write_starting_owners(pool: &SqlitePool, owners_list: &[&str]) -> Result {
+        let def = DecentralizedNamespaceDefinition {
+            decentralized_namespace: TEST_NS.to_string(),
+            threshold: 1,
+            owners: owners(owners_list),
+        };
+        pool.write_artifact(
+            "add-1",
+            artifact_kinds::ADD_PARTY_NAMESPACE_DEF,
+            None,
+            &utils::encode_length_prefixed_message(&def),
+        )
+        .await
+    }
+
+    /// A key that was an owner before the run is not added by it, so its
+    /// holder never signs in this run. The coordinator records nothing, even
+    /// when no re-host marker was written.
+    #[sqlx::test(migrator = "MIGRATOR")]
+    async fn a_key_that_was_an_owner_before_the_run_is_not_recorded(pool: SqlitePool) -> Result {
+        insert_run(&pool, "add-1").await?;
+        let new_member = CantonId::parse(NEW)?;
+        let namespace = signing_key(1);
+        pool.write_artifact(
+            "add-1",
+            artifact_kinds::PEER_PUBLIC_KEYS,
+            Some(NEW),
+            &namespace.encode_length_delimited_to_vec(),
+        )
+        .await?;
+        let fingerprint = utils::compute_fingerprint(&namespace).to_string();
+        write_starting_owners(&pool, &["k1", &fingerprint]).await?;
+
+        let key = coordinator_owner_key(&pool, "add-1", &new_member).await?;
+
+        assert_eq!(key, None);
+        Ok(())
+    }
+
+    /// Without the starting DNS, the coordinator cannot tell whether the run
+    /// added the key, so it records nothing and reports why.
+    #[sqlx::test(migrator = "MIGRATOR")]
+    async fn a_missing_starting_dns_gives_no_key(pool: SqlitePool) -> Result {
+        insert_run(&pool, "add-1").await?;
+        pool.write_artifact(
+            "add-1",
+            artifact_kinds::PEER_PUBLIC_KEYS,
+            Some(NEW),
+            &signing_key(1).encode_length_delimited_to_vec(),
+        )
+        .await?;
+
+        let err = coordinator_owner_key(&pool, "add-1", &CantonId::parse(NEW)?)
+            .await
+            .expect_err("no starting DNS");
+
+        assert!(
+            err.to_string().contains("ADD_PARTY_NAMESPACE_DEF"),
+            "{err:#}"
         );
         Ok(())
     }
