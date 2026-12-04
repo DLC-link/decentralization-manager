@@ -2988,7 +2988,7 @@ pub async fn select_input_holdings(
     instrument_admin: &CantonId,
     instrument_id: &str,
     max_inputs: Option<usize>,
-) -> Result<Vec<String>> {
+) -> Result<InputHoldings> {
     let raw = fetch_holding_views(config, party_id, token).await?;
     Ok(pick_input_holdings(
         raw,
@@ -2998,12 +2998,20 @@ pub async fn select_input_holdings(
     ))
 }
 
+/// The holdings picked to fund a transfer.
+#[derive(Debug)]
+pub struct InputHoldings {
+    pub contract_ids: Vec<String>,
+    /// The sum of the picked holdings' amounts.
+    pub total: DamlDecimal,
+}
+
 fn pick_input_holdings(
     views: Vec<HoldingView>,
     instrument_admin: &CantonId,
     instrument_id: &str,
     max_inputs: Option<usize>,
-) -> Vec<String> {
+) -> InputHoldings {
     let mut picked: Vec<HoldingView> = views
         .into_iter()
         .filter(|h| {
@@ -3016,7 +3024,10 @@ fn pick_input_holdings(
         picked.sort_by_key(|h| std::cmp::Reverse(h.amount));
         picked.truncate(max);
     }
-    picked.into_iter().map(|h| h.contract_id).collect()
+    InputHoldings {
+        total: picked.iter().map(|h| h.amount).sum(),
+        contract_ids: picked.into_iter().map(|h| h.contract_id).collect(),
+    }
 }
 
 /// Result of the per-party preapproval lookup. `utility` is the set of
@@ -3184,7 +3195,11 @@ mod tests {
 
         let picked = pick_input_holdings(views, &dso, "Amulet", None);
 
-        assert_eq!(picked, ["00a", "00b"]);
+        assert_eq!(picked.contract_ids, ["00a", "00b"]);
+        assert_eq!(
+            picked.total,
+            DamlDecimal::parse("4.0").expect("valid decimal")
+        );
     }
 
     #[test]
@@ -3199,7 +3214,11 @@ mod tests {
 
         let picked = pick_input_holdings(views, &dso, "Amulet", Some(2));
 
-        assert_eq!(picked, ["00big", "00mid"]);
+        assert_eq!(picked.contract_ids, ["00big", "00mid"]);
+        assert_eq!(
+            picked.total,
+            DamlDecimal::parse("47.25").expect("valid decimal")
+        );
     }
 
     /// Only the DSO's Amulet is Canton Coin. A token another party names
@@ -3217,9 +3236,12 @@ mod tests {
             ]
         };
 
-        assert_eq!(pick_input_holdings(views(), &dso, "Amulet", None), ["00cc"]);
         assert_eq!(
-            pick_input_holdings(views(), &dso, "Amulet", Some(100)),
+            pick_input_holdings(views(), &dso, "Amulet", None).contract_ids,
+            ["00cc"]
+        );
+        assert_eq!(
+            pick_input_holdings(views(), &dso, "Amulet", Some(100)).contract_ids,
             ["00cc"]
         );
     }

@@ -264,6 +264,15 @@ pub async fn cc_transfer_disclosures(
         },
     )
     .await?;
+    // A proposal made before DecMan read the factory from scan names
+    // `AmuletRules`, which scan still offers as a context contract.
+    let stored_factory = &named[0].1;
+    anyhow::ensure!(
+        *stored_factory == factory.factory_cid,
+        "The proposal names transfer factory {stored_factory}, but the Canton Coin transfer \
+         factory is {}. Cancel this proposal and propose again.",
+        factory.factory_cid
+    );
     let rounds = crate::server::scan::fetch_open_mining_rounds(http_client, scan_url)
         .await
         .context("Failed to fetch the open mining rounds from scan")?;
@@ -1131,8 +1140,12 @@ mod tests {
         /// The create arguments DecMan writes for a Canton Coin transfer that
         /// names `round`, built by the encoder the propose handler uses.
         fn proposal_args(instrument_id: &str, round: &str) -> Record {
+            proposal_args_with_factory(FACTORY, instrument_id, round)
+        }
+
+        fn proposal_args_with_factory(factory: &str, instrument_id: &str, round: &str) -> Record {
             let transfer = TransferPayload {
-                transfer_factory_cid: FACTORY.to_string(),
+                transfer_factory_cid: factory.to_string(),
                 expected_admin: id("DSO"),
                 receiver: id("receiver"),
                 amount: "25.5".parse().expect("valid decimal"),
@@ -1481,6 +1494,29 @@ mod tests {
                 )
                 .await,
                 "which has closed",
+            );
+        }
+
+        /// A proposal made before DecMan read the factory from scan names
+        /// `AmuletRules` as its factory. Scan offers that contract too, as a
+        /// context contract, so only the factory check stops it.
+        #[tokio::test]
+        async fn execute_refuses_a_proposal_that_names_another_factory() {
+            let scan = scan_with_factory().await;
+            let event = proposal_event(proposal_args_with_factory(
+                AMULET_RULES,
+                AMULET_INSTRUMENT_ID,
+                CURRENT_ROUND,
+            ));
+
+            assert_err_contains(
+                cc_transfer_disclosures(
+                    &reqwest::Client::new(),
+                    &format!("{}/api/scan", scan.uri()),
+                    &event,
+                )
+                .await,
+                "Cancel this proposal and propose again",
             );
         }
 

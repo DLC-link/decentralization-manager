@@ -26,6 +26,23 @@ impl std::fmt::Display for ScanNotConfigured {
 
 impl std::error::Error for ScanNotConfigured {}
 
+/// `DECPM_SCAN_URL` does not end in `/api/scan`, so this node cannot find
+/// scan's token-standard registry. The message leaves the URL out, because
+/// an operator may put a login in it.
+#[derive(Debug)]
+pub(crate) struct ScanUrlNotScanApi;
+
+impl std::fmt::Display for ScanUrlNotScanApi {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(
+            "DECPM_SCAN_URL does not end in /api/scan, so this node cannot find scan's \
+             token-standard registry. Set it to a Splice scan API URL that ends in /api/scan.",
+        )
+    }
+}
+
+impl std::error::Error for ScanUrlNotScanApi {}
+
 /// A contract as scan serves it.
 #[derive(Debug, Deserialize)]
 pub(crate) struct ScanContract {
@@ -83,6 +100,19 @@ struct RoundNumber {
 #[derive(Deserialize)]
 struct LookupFeaturedAppRightResponse {
     featured_app_right: Option<ScanContract>,
+}
+
+/// `GetExternalPartyAmuletRulesResponse`.
+#[derive(Deserialize)]
+struct ExternalPartyAmuletRulesResponse {
+    external_party_amulet_rules_update: MaybeCachedScanContract,
+}
+
+/// `MaybeCachedContractWithState`, for a contract whose payload decman does
+/// not read.
+#[derive(Deserialize)]
+struct MaybeCachedScanContract {
+    contract: Option<ScanContract>,
 }
 
 /// Parse a `/v0/open-and-issuing-mining-rounds` response into its open rounds.
@@ -193,13 +223,36 @@ pub(crate) struct ScanRefused {
 /// The root of scan's token-standard registry. `DECPM_SCAN_URL` names the
 /// scan API, which ends in `/api/scan`. Scan serves the registry on the same
 /// host under `/registry`.
-fn scan_registry_root(scan_url: &str) -> anyhow::Result<&str> {
-    scan_url.strip_suffix("/api/scan").with_context(|| {
-        format!(
-            "DECPM_SCAN_URL is {scan_url}, which does not end in /api/scan, so this node \
-             cannot find scan's token-standard registry"
-        )
-    })
+///
+/// # Errors
+/// Returns [`ScanUrlNotScanApi`] when `scan_url` does not end in `/api/scan`.
+pub(crate) fn scan_registry_root(scan_url: &str) -> Result<&str, ScanUrlNotScanApi> {
+    scan_url.strip_suffix("/api/scan").ok_or(ScanUrlNotScanApi)
+}
+
+/// The DSO's `ExternalPartyAmuletRules` contract: the token-standard
+/// `TransferFactory` of Canton Coin.
+///
+/// # Errors
+/// Returns an error when scan cannot be reached, answers with an error
+/// status, or answers without the contract.
+pub(crate) async fn fetch_external_party_amulet_rules(
+    http_client: &reqwest::Client,
+    scan_url: &str,
+) -> anyhow::Result<ScanContract> {
+    let res = http_client
+        .post(format!("{scan_url}/v0/external-party-amulet-rules"))
+        .json(&serde_json::json!({}))
+        .send()
+        .await
+        .context("Failed to reach the scan API")?;
+    let response: ExternalPartyAmuletRulesResponse =
+        serde_json::from_str(&success_body(res).await?)
+            .context("Scan answered with an unexpected ExternalPartyAmuletRules response")?;
+    response
+        .external_party_amulet_rules_update
+        .contract
+        .context("Scan answered without the ExternalPartyAmuletRules contract")
 }
 
 /// Ask scan's token-standard registry for the factory of a Canton Coin
@@ -373,11 +426,59 @@ mod tests {
             scan_registry_root("https://scan.example/api/scan").expect("a scan API URL"),
             "https://scan.example"
         );
-        let err = scan_registry_root("https://scan.example/registry")
+        let err = scan_registry_root("https://user:secret@scan.example/registry")
             .expect_err("only a scan API URL names the registry");
+        let message = err.to_string();
+        assert!(message.contains("does not end in /api/scan"), "{message}");
+        assert!(!message.contains("secret"), "{message}");
+    }
+
+    #[tokio::test]
+    async fn fetches_the_external_party_amulet_rules() {
+        let scan = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/api/scan/v0/external-party-amulet-rules"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "external_party_amulet_rules_update": {
+                    "contract": {
+                        "template_id": "pkg:Splice.ExternalPartyAmuletRules:ExternalPartyAmuletRules",
+                        "contract_id": "00epar",
+                        "payload": {},
+                        "created_event_blob": "ZXBhcg==",
+                        "created_at": "2026-10-21T13:44:17.279730Z"
+                    },
+                    "domain_id": "global-domain::1220aa"
+                }
+            })))
+            .expect(1)
+            .mount(&scan)
+            .await;
+
+        let rules = fetch_external_party_amulet_rules(
+            &reqwest::Client::new(),
+            &format!("{}/api/scan", scan.uri()),
+        )
+        .await
+        .expect("scan answers");
+        assert_eq!(rules.contract_id, "00epar");
+    }
+
+    #[tokio::test]
+    async fn external_party_amulet_rules_without_a_contract_is_an_error() {
+        let scan = MockServer::start().await;
+        Mock::given(method("POST"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                "external_party_amulet_rules_update": { "domain_id": "global-domain::1220aa" }
+            })))
+            .mount(&scan)
+            .await;
+
+        let err = fetch_external_party_amulet_rules(&reqwest::Client::new(), &scan.uri())
+            .await
+            .expect_err("a missing contract is an error");
         assert!(
-            err.to_string().contains("does not end in /api/scan"),
-            "{err}"
+            format!("{err:#}").contains("without the ExternalPartyAmuletRules"),
+            "{err:#}"
         );
     }
 
