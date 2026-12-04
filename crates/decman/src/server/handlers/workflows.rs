@@ -771,7 +771,8 @@ impl KickTargetError {
 
 /// Work out which member a kick request names, from the cached membership.
 ///
-/// A host is named by its participant, and its owner key comes from the cache.
+/// A host is named by its participant. A departing host with no recorded key
+/// can use an unclaimed current owner after every staying host is resolved.
 /// An owner that hosts nothing is named by its owner key, or by the
 /// participant that claimed the key. Such a kick waits until every host's own
 /// key is known, because until then the key may belong to a host whose key
@@ -798,6 +799,49 @@ fn resolve_kick_target(
             .clone()
             .filter(|key| owners.is_empty() || owners.iter().any(|o| o.owner_key == *key))
     };
+    // As in peer validation, an unclaimed non-hosting owner is not protected.
+    // A claim can exclude the departing key and leave an unrelated owner as
+    // the only candidate. Automatic elimination accepts this attribution risk.
+    if let Some(participant) = participant
+        && let Some(departing) = host_of(participant)
+        && departing.owner_key.is_none()
+    {
+        let staying: Vec<_> = hosts
+            .iter()
+            .filter(|host| host.participant_uid != departing.participant_uid)
+            .collect();
+        if let Some(host) = staying.iter().find(|host| known_key(host).is_none()) {
+            return Err(KickTargetError::Conflict(format!(
+                "Staying host {} has not been resolved yet. {REFRESH}",
+                host.participant_uid
+            )));
+        }
+        let candidates: Vec<_> = owners
+            .iter()
+            .filter(|owner| {
+                owner.participant_uid.is_none()
+                    && !staying
+                        .iter()
+                        .any(|host| known_key(host).as_deref() == Some(owner.owner_key.as_str()))
+            })
+            .map(|owner| owner.owner_key.as_str())
+            .collect();
+        let key = match owner_key {
+            Some(key) if candidates.contains(&key) => key,
+            None if candidates.len() == 1 => candidates[0],
+            _ => {
+                return Err(KickTargetError::Conflict(format!(
+                    "Cannot resolve owner key for {participant}: the key must be a current, unclaimed owner not held by a staying host. Candidates: [{}]. Supply owner_key when several candidates remain.",
+                    candidates.join(", ")
+                )));
+            }
+        };
+        return Ok(KickTarget {
+            owner_key: key.to_string(),
+            participant: Some(participant.clone()),
+            hosts: true,
+        });
+    }
     let unresolved_host = |key: &str| {
         hosts
             .iter()
@@ -5885,19 +5929,99 @@ mod tests {
         Ok(())
     }
 
-    /// Host 2 rotated its owner key to k4, and the cache still holds k2. The
-    /// unclaimed k4 may be host 2's new key, so neither k4 nor host 2 can be
-    /// kicked until a refresh resolves it.
     #[test]
-    fn a_host_key_that_is_no_longer_an_owner_counts_as_unresolved() -> anyhow::Result<()> {
+    fn unresolved_host_uses_only_unclaimed_remaining_owners() -> anyhow::Result<()> {
+        let (mut hosts, mut owners) = owner_only_party()?;
+        hosts[1].owner_key = None;
+        let p2 = pid(2)?;
+        owners[1].participant_uid = None;
+        let ambiguous = resolve_kick_target(Some(&p2), None, &hosts, &owners);
+        assert!(matches!(ambiguous, Err(KickTargetError::Conflict(e)) if e.contains("k2, k4")));
+        for key in ["k1", "k3", "missing"] {
+            assert!(resolve_kick_target(Some(&p2), Some(key), &hosts, &owners).is_err());
+        }
+        assert_eq!(
+            resolve_kick_target(Some(&p2), Some("k2"), &hosts, &owners),
+            Ok(KickTarget {
+                owner_key: "k2".into(),
+                participant: Some(p2.clone()),
+                hosts: true,
+            })
+        );
+        owners.retain(|owner| owner.owner_key != "k4");
+        assert_eq!(
+            resolve_kick_target(Some(&p2), None, &hosts, &owners)
+                .unwrap()
+                .owner_key,
+            "k2"
+        );
+        hosts[0].owner_key = None;
+        assert!(resolve_kick_target(Some(&p2), Some("k2"), &hosts, &owners).is_err());
+        hosts[0].owner_key = Some("k1".into());
+        owners.retain(|owner| owner.owner_key != "k2");
+        assert!(
+            matches!(resolve_kick_target(Some(&p2), None, &hosts, &owners), Err(KickTargetError::Conflict(e)) if e.contains("Candidates: []"))
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn unresolved_host_rejects_claims_even_from_the_departing_host() -> anyhow::Result<()> {
+        let departing = pid(2)?;
+        let hosts = vec![host_row(&pid(1)?, Some("k1")), host_row(&departing, None)];
+        let owners = vec![owner_row("k1", None), owner_row("k2", Some(&departing))];
+        for supplied in [None, Some("k2")] {
+            assert!(matches!(
+                resolve_kick_target(Some(&departing), supplied, &hosts, &owners),
+                Err(KickTargetError::Conflict(message)) if message.contains("Candidates: []")
+            ));
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn stale_staying_key_blocks_explicit_and_automatic_resolution() -> anyhow::Result<()> {
+        let departing = pid(2)?;
+        let hosts = vec![
+            host_row(&pid(1)?, Some("old-key")),
+            host_row(&departing, None),
+        ];
+        let owners = vec![owner_row("replacement", None), owner_row("k2", None)];
+        for supplied in [None, Some("k2")] {
+            assert!(matches!(
+                resolve_kick_target(Some(&departing), supplied, &hosts, &owners),
+                Err(KickTargetError::Conflict(message)) if message.contains("Staying host")
+            ));
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn unresolved_host_with_no_owner_cache_cannot_use_an_explicit_key() -> anyhow::Result<()> {
+        let departing = pid(2)?;
+        let hosts = vec![host_row(&pid(1)?, Some("k1")), host_row(&departing, None)];
+        for supplied in [None, Some("k2")] {
+            assert!(matches!(
+                resolve_kick_target(Some(&departing), supplied, &hosts, &[]),
+                Err(KickTargetError::Conflict(message)) if message.contains("Candidates: []")
+            ));
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn stale_departing_key_still_requires_resolution() -> anyhow::Result<()> {
         let (hosts, mut owners) = owner_only_party()?;
         owners.retain(|owner| owner.owner_key != "k2");
-        for (participant, key) in [(None, Some("k4")), (Some(pid(2)?), None)] {
-            let target = resolve_kick_target(participant.as_ref(), key, &hosts, &owners);
-            assert!(
-                matches!(&target, Err(KickTargetError::Conflict(e)) if e.contains("not been resolved")),
-                "{participant:?} / {key:?}: unexpected result: {target:?}"
-            );
+        for (participant, key) in [
+            (None, Some("k4")),
+            (Some(pid(2)?), None),
+            (Some(pid(2)?), Some("k4")),
+        ] {
+            assert!(matches!(
+                resolve_kick_target(participant.as_ref(), key, &hosts, &owners),
+                Err(KickTargetError::Conflict(message)) if message.contains("not been resolved")
+            ));
         }
         Ok(())
     }

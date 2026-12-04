@@ -979,6 +979,7 @@ export const PartyDetail = ({
         }
         hosting={selectedOwner === null}
         currentThreshold={party.threshold}
+        currentOwnerKeys={party.owners}
         currentOwnerCount={party.owners.length}
         currentHostCount={party.participants.length}
       />

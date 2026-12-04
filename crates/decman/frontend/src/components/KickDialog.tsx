@@ -34,7 +34,13 @@ interface KickDialogProps {
   hosting?: boolean;
   currentThreshold: number;
   currentOwnerCount: number;
+  currentOwnerKeys: string[];
   currentHostCount: number;
+}
+
+function ownerKeyResolution(key: string | undefined, owners: string[]) {
+  const stale = Boolean(key && owners.length > 0 && !owners.includes(key));
+  return { key: stale ? undefined : key, stale };
 }
 
 export const KickDialog = ({
@@ -47,8 +53,10 @@ export const KickDialog = ({
   hosting = true,
   currentThreshold,
   currentOwnerCount,
+  currentOwnerKeys,
   currentHostCount,
 }: KickDialogProps) => {
+  const [manualOwnerKey, setManualOwnerKey] = useState("");
   const [newThreshold, setNewThreshold] = useState(1);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -58,13 +66,14 @@ export const KickDialog = ({
   // polling /decentralized-parties while the dialog is open and the key is
   // still unknown — covers the cold-cache case where server-side resolution
   // finishes after App.tsx fetched its initial parties snapshot.
-  const [resolvedOwnerKey, setResolvedOwnerKey] = useState<string | undefined>(
-    participantOwnerKey,
+  const [ownerKeyState, setOwnerKeyState] = useState(() =>
+    ownerKeyResolution(participantOwnerKey, currentOwnerKeys),
   );
+  const { key: resolvedOwnerKey, stale: hasStaleOwnerKey } = ownerKeyState;
 
   useEffect(() => {
-    setResolvedOwnerKey(participantOwnerKey);
-  }, [participantOwnerKey]);
+    setOwnerKeyState(ownerKeyResolution(participantOwnerKey, currentOwnerKeys));
+  }, [participantOwnerKey, currentOwnerKeys]);
 
   useEffect(() => {
     if (!open || resolvedOwnerKey || !participantUid) return;
@@ -90,11 +99,9 @@ export const KickDialog = ({
         if (!res.ok) return;
         const data: DecentralizedPartiesResponse = await res.json();
         if (cancelled) return;
-        const found = data.parties
-          .find((p) => p.party_id === partyId)
-          ?.participants.find((p) => p.participant_uid === participantUid)
-          ?.owner_key;
-        if (found) setResolvedOwnerKey(found);
+        const party = data.parties.find((p) => p.party_id === partyId);
+        const found = party?.participants.find((p) => p.participant_uid === participantUid)?.owner_key;
+        if (found && party) setOwnerKeyState(ownerKeyResolution(found, party.owners));
       } catch {
         // Ignore polling errors
       }
@@ -117,6 +124,7 @@ export const KickDialog = ({
 
   useEffect(() => {
     if (!open) {
+      setManualOwnerKey("");
       setError(null);
       setStatus(null);
       setLoading(false);
@@ -169,7 +177,9 @@ export const KickDialog = ({
     const request: KickRequest = {
       decentralized_party_id: partyId,
       participant_id: participantUid,
-      owner_key: hosting ? undefined : resolvedOwnerKey,
+      owner_key: hosting
+        ? resolvedOwnerKey ? undefined : manualOwnerKey.trim() || undefined
+        : resolvedOwnerKey,
       new_threshold: newThreshold,
       previous_threshold: currentThreshold,
     };
@@ -277,14 +287,19 @@ export const KickDialog = ({
 
           <TextField
             label="Namespace Fingerprint (Owner Key)"
-            value={resolvedOwnerKey ?? ""}
-            disabled
+            value={hasStaleOwnerKey ? "" : resolvedOwnerKey ?? manualOwnerKey}
+            onChange={(event) => setManualOwnerKey(event.target.value)}
+            disabled={!hosting || hasStaleOwnerKey || Boolean(resolvedOwnerKey) || loading}
             fullWidth
             size="small"
             helperText={
               resolvedOwnerKey
                 ? "The DNS owner key that will be removed"
-                : "Owner key not yet known — waiting for cache resolution"
+                : hasStaleOwnerKey
+                  ? "Owner key is stale — waiting for cache resolution"
+                  : hosting
+                  ? "Leave blank to resolve by elimination, or paste an unclaimed owner key. Ambiguous results list the candidates."
+                  : "The owner key must be supplied by the selected owner row."
             }
             slotProps={{
               input: {
@@ -367,7 +382,7 @@ export const KickDialog = ({
             onClick={handleKick}
             variant="contained"
             color="error"
-            disabled={loading || newThreshold < 1 || newThreshold > maxThreshold || !resolvedOwnerKey}
+            disabled={loading || newThreshold < 1 || newThreshold > maxThreshold || hasStaleOwnerKey || (!hosting && !resolvedOwnerKey)}
           >
             {loading ? (
               <CircularProgress size={20} />
