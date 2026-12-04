@@ -416,6 +416,19 @@ async fn run_peer(
     workflow_auth: Option<WorkflowAuth>,
 ) -> Result {
     let peer_kind = expectations.kind;
+    if peer_kind == WorkflowKind::AddParty {
+        let response = client
+            .send_message(&crate::noise::Message::new_empty(MessageType::Health))
+            .await?;
+        let health = crate::server::health::classify_health_reply(&response);
+        anyhow::ensure!(
+            health
+                .features
+                .iter()
+                .any(|feature| feature == crate::consts::ADD_PARTY_DISCONNECT_ACK),
+            "Coordinator lacks AddParty completion acknowledgement support"
+        );
+    }
 
     // Command polling loop
     let mut consecutive_errors = 0;
@@ -589,6 +602,22 @@ async fn run_peer(
                     .await?;
             }
             MessageType::Disconnect => {
+                if peer_kind == WorkflowKind::AddParty {
+                    loop {
+                        match client
+                            .send_status(add_party::COMPLETION_STATUS.to_vec())
+                            .await
+                        {
+                            Ok(()) => break,
+                            Err(error) => {
+                                if client.verify_add_party_receipt().await.is_ok() {
+                                    break;
+                                }
+                                fail_step!("Failed to acknowledge AddParty completion: {error}");
+                            }
+                        }
+                    }
+                }
                 tracing::info!("Received disconnect command, shutting down");
                 break;
             }
@@ -2608,6 +2637,280 @@ mod tests {
             fake.authorized().is_empty(),
             "a cancelled rotate-key signed"
         );
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+#[allow(dead_code)]
+mod old_add_party_coordinator_tests {
+    use std::{collections::VecDeque, sync::Mutex, time::Duration};
+
+    use hyper::{Body, Response};
+    use tokio::net::TcpListener;
+    use tokio_noise::handshakes::nn_psk2::Responder;
+
+    use super::add_party::AddPartyStep;
+    use super::*;
+    use crate::noise::{Message, NoiseKeypair, server::NoiseServer};
+
+    /// What the scripted coordinator saw of one peer run.
+    struct PeerRun {
+        result: Result,
+        polls: Vec<std::time::Instant>,
+        completions: usize,
+        /// Failure reports the peer sent after giving up.
+        reports: Vec<DeclineInvitationPayload>,
+    }
+
+    /// Drive the real peer loop through `commands` from a scripted coordinator.
+    ///
+    /// Each run opens its own database, so concurrent runs never wait on one
+    /// SQLite write lock.
+    async fn run_commands(kind: WorkflowKind, commands: Vec<Message>) -> Result<PeerRun> {
+        let root = tempfile::tempdir()?;
+        let mut node = NodeConfig::default().with_root_dir(root.path());
+        node.node.participant_id = Some(CantonId::parse(&format!("peer::1220{}", "a".repeat(64)))?);
+        run_commands_on(node, PeerRow::in_progress(kind), commands).await
+    }
+
+    /// The peer's own `workflow_runs` row, as its operator left it.
+    struct PeerRow {
+        kind: WorkflowKind,
+        status: &'static str,
+        dec_party_id: Option<String>,
+    }
+
+    impl PeerRow {
+        fn in_progress(kind: WorkflowKind) -> Self {
+            Self {
+                kind,
+                status: "inprogress",
+                dec_party_id: None,
+            }
+        }
+    }
+
+    /// Drive the real peer loop on `node` from a peer row in the state `row`.
+    async fn run_commands_on(
+        node: NodeConfig,
+        row: PeerRow,
+        commands: Vec<Message>,
+    ) -> Result<PeerRun> {
+        run_commands_with_route(node, row, commands, None, None).await
+    }
+
+    async fn run_commands_with_route(
+        node: NodeConfig,
+        row: PeerRow,
+        commands: Vec<Message>,
+        route: Option<Arc<NoiseServer<AddPartyStep>>>,
+        receipt_path: Option<std::path::PathBuf>,
+    ) -> Result<PeerRun> {
+        let kind = row.kind;
+        let db = crate::db::connect(&node.db_path()).await?;
+        crate::db::MIGRATOR.run(&db).await?;
+        let keys = NoiseKeypair::generate();
+        tokio::fs::create_dir_all(node.data_dir()).await?;
+        keys.save_to_file(node.key_file_path()).await?;
+
+        let coordinator_keys = NoiseKeypair::generate();
+        let psk = *coordinator_keys.derive_psk(&keys.public_key);
+        let listener = TcpListener::bind("127.0.0.1:0").await?;
+        let coordinator = Peer {
+            participant_id: CantonId::parse(&format!("coordinator::1220{}", "b".repeat(64)))?,
+            name: "Scripted coordinator".into(),
+            address: "127.0.0.1".into(),
+            port: listener.local_addr()?.port(),
+            public_key: coordinator_keys.public_key_hex(),
+            party: None,
+        };
+        let instance = uuid::Uuid::new_v4().to_string();
+        sqlx::query(
+            "INSERT INTO workflow_runs
+         (instance_name, kind, role, status, current_step, step_index, step_total,
+          config_json, expected_peers_json, completed_peers_json, created_at, updated_at,
+          dec_party_id)
+         VALUES (?, ?, 'Peer', ?, 'Active', 0, 1, '{}', '[]', '[]', 0, 0, ?)",
+        )
+        .bind(&instance)
+        .bind(kind.as_str())
+        .bind(row.status)
+        .bind(row.dec_party_id)
+        .execute(&db)
+        .await?;
+
+        let polls = Arc::new(Mutex::new(Vec::new()));
+        let completions = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let reports = Arc::new(Mutex::new(Vec::new()));
+        let commands = Arc::new(Mutex::new(VecDeque::from(commands)));
+        let server_polls = polls.clone();
+        let server_completions = completions.clone();
+        let server_reports = reports.clone();
+        let route = Arc::new(tokio::sync::Mutex::new(route));
+        let server = tokio::spawn(async move {
+            loop {
+                let (socket, _) = listener.accept().await?;
+                let route = route.clone();
+                let receipt_path = receipt_path.clone();
+                let commands = commands.clone();
+                let polls = server_polls.clone();
+                let completions = server_completions.clone();
+                let reports = server_reports.clone();
+                hyper_noise::server::serve_http(
+                socket,
+                Responder::new(move |_: &[u8]| Some(psk)),
+                move |_: &[u8], request: hyper::Request<Body>| {
+                    let route = route.clone();
+                    let receipt_path = receipt_path.clone();
+                    let commands = commands.clone();
+                    let polls = polls.clone();
+                    let completions = completions.clone();
+                    let reports = reports.clone();
+                    async move {
+                        let bytes = hyper::body::to_bytes(request.into_body()).await?;
+                        let message = Message::from_bytes(&bytes)?;
+                        if message.msg_type == MessageType::Health {
+                            let reply = Message::new(MessageType::HealthResponse, serde_json::to_vec(&serde_json::json!({"participant_id":"test", "in_workflow":false, "workflow":null, "version":"1.17.1", "features":[]}))?);
+                            return Ok::<_, anyhow::Error>(Response::new(Body::from(reply.to_bytes())));
+                        }
+                        if message.msg_type == MessageType::AddPartyReceipt {
+                            let reply = if let Some(path) = receipt_path.as_ref() {
+                                let db = crate::db::connect(path).await?;
+                                let peer = format!("peer::1220{}", "a".repeat(64));
+                                let valid = crate::server::validate_add_party_receipt(&db, Some(&peer), &message).await.is_ok();
+                                db.close().await;
+                                Message::new_empty(if valid { MessageType::Ack } else { MessageType::Error })
+                            } else {
+                                Message::new_empty(MessageType::Error)
+                            };
+                            return Ok::<_, anyhow::Error>(Response::new(Body::from(reply.to_bytes())));
+                        }
+                        let mut active_route = route.lock().await;
+                        if let Some(route) = active_route.as_ref() {
+                            if message.msg_type == MessageType::GetNextCommand {
+                                tokio::time::sleep(Duration::from_secs(3)).await;
+                            }
+                            let terminal = message.msg_type == MessageType::StatusUpdate
+                                && message.payload == add_party::COMPLETION_STATUS;
+                            let reply = route
+                                .handle_command(
+                                    CantonId::parse(&format!("peer::1220{}", "a".repeat(64)))?,
+                                    message,
+                                )
+                                .await?;
+                            let reply = if terminal && receipt_path.is_some() {
+                                assert_eq!(reply.msg_type, MessageType::Ack);
+                                active_route.take();
+                                Message::new_empty(MessageType::Error)
+                            } else { reply };
+                            return Ok::<_, anyhow::Error>(Response::new(Body::from(
+                                reply.to_bytes(),
+                            )));
+                        }
+                        let reply = if message.msg_type == MessageType::DeclineInvitation {
+                            reports
+                                .lock()
+                                .map_err(|_| anyhow::anyhow!("report lock poisoned"))?
+                                .push(serde_json::from_slice(&message.payload)?);
+                            Message::new_empty(MessageType::Ack)
+                        } else if message.msg_type == MessageType::GetNextCommand {
+                            polls
+                                .lock()
+                                .map_err(|_| anyhow::anyhow!("poll lock poisoned"))?
+                                .push(std::time::Instant::now());
+                            commands
+                                .lock()
+                                .map_err(|_| anyhow::anyhow!("command lock poisoned"))?
+                                .pop_front()
+                                .unwrap_or_else(|| Message::new_empty(MessageType::Disconnect))
+                        } else {
+                            let attempt =
+                                completions.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                            // A status update waits for an ack; other reports
+                            // take any reply.
+                            if message.msg_type == MessageType::StatusUpdate {
+                                if message.payload == add_party::COMPLETION_STATUS && attempt == 0 {
+                                    Message::new_empty(MessageType::Error)
+                                } else {
+                                    Message::new_empty(MessageType::Ack)
+                                }
+                            } else {
+                                Message::new_empty(MessageType::Wait)
+                            }
+                        };
+                        Ok::<_, anyhow::Error>(Response::new(Body::from(reply.to_bytes())))
+                    }
+                },
+                Some(Duration::from_secs(5)),
+            )
+            .await?;
+            }
+            #[allow(unreachable_code)]
+            Ok::<(), anyhow::Error>(())
+        });
+        let outcome = tokio::time::timeout(
+            Duration::from_secs(30),
+            start_peer(
+                node,
+                coordinator,
+                db.clone(),
+                instance,
+                "coordinator-run".into(),
+                None,
+            ),
+        )
+        .await;
+        if matches!(outcome, Ok(Err(_))) {
+            // The peer reports its failure from a background task.
+            let reported = async {
+                while reports.lock().map_or(true, |reports| reports.is_empty()) {
+                    tokio::time::sleep(Duration::from_millis(20)).await;
+                }
+            };
+            let _ = tokio::time::timeout(Duration::from_secs(5), reported).await;
+        }
+        server.abort();
+        match server.await {
+            Err(error) if error.is_cancelled() => {}
+            result => result??,
+        }
+        db.close().await;
+        let polls = polls
+            .lock()
+            .map_err(|_| anyhow::anyhow!("poll lock poisoned"))?
+            .clone();
+        let reports = reports
+            .lock()
+            .map_err(|_| anyhow::anyhow!("report lock poisoned"))?
+            .clone();
+        Ok(PeerRun {
+            result: outcome?,
+            polls,
+            completions: completions.load(std::sync::atomic::Ordering::Relaxed),
+            reports,
+        })
+    }
+
+    /// Check that a peer which gave up told the coordinator, once, and why.
+
+    #[tokio::test]
+    async fn old_coordinator_is_refused_before_any_command_poll() -> Result {
+        let run = run_commands(
+            WorkflowKind::AddParty,
+            vec![Message::new(
+                MessageType::GenerateAddPartyKeys,
+                b"{}".to_vec(),
+            )],
+        )
+        .await?;
+        let error = run.result.expect_err("an old coordinator must be refused");
+        assert!(format!("{error:#}").contains("Coordinator lacks AddParty"));
+        assert!(
+            run.polls.is_empty(),
+            "the peer requested an AddParty command"
+        );
+        assert_eq!(run.completions, 0, "the peer executed a command");
         Ok(())
     }
 }

@@ -367,6 +367,16 @@ impl NoiseClient {
         .await
     }
 
+    /// Verify this authenticated peer's durable terminal receipt.
+    pub async fn verify_add_party_receipt(&self) -> Result<(), NoiseError> {
+        self.send_and_verify_ack(
+            MessageType::AddPartyReceipt,
+            Vec::new(),
+            "Querying completion receipt",
+        )
+        .await
+    }
+
     /// Poll coordinator for next command, returning full message with payload
     pub async fn get_next_command_with_payload(&self) -> Result<Message, NoiseError> {
         tracing::debug!("Polling coordinator for next command");
