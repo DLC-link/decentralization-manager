@@ -323,7 +323,7 @@ async fn run_workflow(
     Ok(())
 }
 
-async fn wait_for_completion_acknowledgements(
+pub(crate) async fn wait_for_completion_acknowledgements(
     state: &WorkflowState<AddPartyStep>,
     db: &SqlitePool,
 ) -> Result {

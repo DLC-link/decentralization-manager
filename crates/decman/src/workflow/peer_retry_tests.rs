@@ -6,8 +6,9 @@ use hyper::{Body, Response};
 use tokio::net::TcpListener;
 use tokio_noise::handshakes::nn_psk2::Responder;
 
+use super::add_party::AddPartyStep;
 use super::*;
-use crate::noise::{Message, NoiseKeypair};
+use crate::noise::{Message, NoiseKeypair, server::NoiseServer};
 
 /// What the scripted coordinator saw of one peer run.
 struct PeerRun {
@@ -52,6 +53,15 @@ async fn run_commands_on(
     row: PeerRow,
     commands: Vec<Message>,
 ) -> Result<PeerRun> {
+    run_commands_with_route(node, row, commands, None).await
+}
+
+async fn run_commands_with_route(
+    node: NodeConfig,
+    row: PeerRow,
+    commands: Vec<Message>,
+    route: Option<Arc<NoiseServer<AddPartyStep>>>,
+) -> Result<PeerRun> {
     let kind = row.kind;
     let db = crate::db::connect(&node.db_path()).await?;
     crate::db::MIGRATOR.run(&db).await?;
@@ -95,6 +105,7 @@ async fn run_commands_on(
     let server = tokio::spawn(async move {
         loop {
             let (socket, _) = listener.accept().await?;
+            let route = route.clone();
             let commands = commands.clone();
             let polls = server_polls.clone();
             let completions = server_completions.clone();
@@ -103,6 +114,7 @@ async fn run_commands_on(
                 socket,
                 Responder::new(move |_: &[u8]| Some(psk)),
                 move |_: &[u8], request: hyper::Request<Body>| {
+                    let route = route.clone();
                     let commands = commands.clone();
                     let polls = polls.clone();
                     let completions = completions.clone();
@@ -110,6 +122,20 @@ async fn run_commands_on(
                     async move {
                         let bytes = hyper::body::to_bytes(request.into_body()).await?;
                         let message = Message::from_bytes(&bytes)?;
+                        if let Some(route) = route {
+                            if message.msg_type == MessageType::GetNextCommand {
+                                tokio::time::sleep(Duration::from_secs(3)).await;
+                            }
+                            let reply = route
+                                .handle_command(
+                                    CantonId::parse(&format!("peer::1220{}", "a".repeat(64)))?,
+                                    message,
+                                )
+                                .await?;
+                            return Ok::<_, anyhow::Error>(Response::new(Body::from(
+                                reply.to_bytes(),
+                            )));
+                        }
                         let reply = if message.msg_type == MessageType::DeclineInvitation {
                             reports
                                 .lock()
@@ -559,5 +585,66 @@ async fn add_party_peer_acknowledges_disconnect_before_exiting() -> Result {
         "Disconnect must receive an acknowledgement"
     );
     assert!(run.reports.is_empty());
+    Ok(())
+}
+
+#[sqlx::test(migrator = "crate::db::MIGRATOR")]
+async fn delayed_add_party_peer_and_coordinator_both_complete(db: sqlx::SqlitePool) -> Result {
+    let root = tempfile::tempdir()?;
+    let mut node = NodeConfig::default().with_root_dir(root.path());
+    let peer = CantonId::parse(&format!("peer::1220{}", "a".repeat(64)))?;
+    node.node.participant_id = Some(peer.clone());
+    let coordinator_root = tempfile::tempdir()?;
+    let coordinator_node = NodeConfig::default().with_root_dir(coordinator_root.path());
+    tokio::fs::create_dir_all(coordinator_node.data_dir()).await?;
+    NoiseKeypair::generate()
+        .save_to_file(coordinator_node.key_file_path())
+        .await?;
+    sqlx::query(
+        "INSERT INTO workflow_runs (instance_name, kind, role, status,
+        current_step, step_index, step_total, config_json, expected_peers_json,
+        completed_peers_json, created_at, updated_at)
+        VALUES ('coordinator-run', 'AddParty', 'Coordinator', 'inprogress', 'Complete',
+        13, 14, '{}', ?, '[]', 0, 0)",
+    )
+    .bind(serde_json::to_string(&vec![peer])?)
+    .execute(&db)
+    .await?;
+    let server = Arc::new(
+        NoiseServer::new(
+            coordinator_node,
+            NetworkConfig::default(),
+            db.clone(),
+            "coordinator-run".into(),
+            AddPartyStep::WaitingForPeers,
+            None,
+            Arc::new(tokio::sync::RwLock::new(std::collections::HashMap::new())),
+        )
+        .await?,
+    );
+    let state = server.get_workflow_state();
+    let coordinator_db = db.clone();
+    let coordinator = tokio::spawn(async move {
+        add_party::coordinator::wait_for_completion_acknowledgements(&state, &coordinator_db).await
+    });
+    let peer = tokio::spawn(run_commands_with_route(
+        node,
+        PeerRow::in_progress(WorkflowKind::AddParty),
+        vec![],
+        Some(server),
+    ));
+    tokio::time::sleep(Duration::from_millis(2500)).await;
+    assert!(
+        !coordinator.is_finished(),
+        "the coordinator exits before the delayed peer"
+    );
+    assert!(
+        !peer.is_finished(),
+        "the peer must remain delayed beyond two seconds"
+    );
+    let run = tokio::time::timeout(Duration::from_secs(10), peer).await???;
+    run.result?;
+    assert!(run.reports.is_empty());
+    tokio::time::timeout(Duration::from_secs(2), coordinator).await???;
     Ok(())
 }
