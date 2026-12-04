@@ -3,6 +3,7 @@ use std::{collections::HashSet, sync::LazyLock};
 use actix_web::{HttpRequest, HttpResponse, Responder, get, post, web};
 use anyhow::Context;
 use base64::Engine;
+use canton_common::decimal::DamlDecimal;
 use prometheus::IntCounterVec;
 use serde::Deserialize;
 
@@ -55,15 +56,17 @@ use crate::{
         chain_audit,
         middleware::require_admin,
         queries::{
-            GovernanceQueue, get_governance_confirmations,
+            GovernanceQueue, InputHoldings, get_governance_confirmations,
             get_governance_state as query_governance_state, resolve_contract_package_ref,
             select_input_holdings,
         },
-        scan::{self, OpenMiningRound, ScanNotConfigured},
+        scan::{self, OpenMiningRound, ScanNotConfigured, ScanUrlNotScanApi},
         transfer_context::{
-            AcceptTransferContext, ProposeTransferArgs, fetch as fetch_accept_transfer_context,
-            fetch_factory_for_propose, fetch_proposal_created_event, has_template,
-            maybe_fetch_for_proposal_event, needs_registry_context, to_proto_disclosed_contracts,
+            AMULET_INSTRUMENT_ID, AcceptTransferContext, MAX_CC_INPUT_HOLDINGS,
+            ProposeTransferArgs, amulet_transfer_admin, cc_transfer_disclosures,
+            fetch as fetch_accept_transfer_context, fetch_cc_factory, fetch_factory_for_propose,
+            fetch_proposal_created_event, has_template, maybe_fetch_for_proposal_event,
+            needs_registry_context, to_proto_disclosed_contracts,
         },
         types::{
             ActionType, ActiveCouponReassignmentDelegation, AuditLogEntry, AuditLogQuery,
@@ -782,6 +785,125 @@ fn credential_id_nonce() -> String {
     nonce
 }
 
+/// Resolve a Canton Coin transfer against scan before the proposal is
+/// created. The proposal stores the holdings to spend, the DSO's
+/// `ExternalPartyAmuletRules` as the factory, and scan's choice context.
+///
+/// The context names the current open mining round, so the proposal can
+/// execute only until that round closes.
+#[allow(clippy::result_large_err)]
+async fn resolve_canton_coin_transfer(
+    data: &AppState,
+    party_id: &CantonId,
+    token: &str,
+    transfer: &mut Transfer,
+    dso: &CantonId,
+    validity: TransferValidity,
+) -> std::result::Result<AcceptTransferContext, HttpResponse> {
+    let Some(scan_url) = data.config.scan_url() else {
+        return Err(HttpResponse::UnprocessableEntity().json(ErrorResponse {
+            error: ScanNotConfigured.to_string(),
+        }));
+    };
+    if let Err(e) = scan::scan_registry_root(scan_url) {
+        return Err(HttpResponse::UnprocessableEntity().json(ErrorResponse {
+            error: e.to_string(),
+        }));
+    }
+    if transfer.expected_admin != *dso {
+        return Err(HttpResponse::BadRequest().json(ErrorResponse {
+            error: format!(
+                "A Canton Coin transfer's expected_admin must be the DSO party {dso}, not {}",
+                transfer.expected_admin
+            ),
+        }));
+    }
+    if transfer.input_holding_cids.len() > MAX_CC_INPUT_HOLDINGS {
+        return Err(HttpResponse::BadRequest().json(ErrorResponse {
+            error: format!(
+                "A Canton Coin transfer spends at most {MAX_CC_INPUT_HOLDINGS} holdings, \
+                 but the proposal names {}",
+                transfer.input_holding_cids.len()
+            ),
+        }));
+    }
+    if transfer.input_holding_cids.is_empty() {
+        match select_input_holdings(
+            &data.config,
+            party_id,
+            Some(token.to_owned()),
+            dso,
+            AMULET_INSTRUMENT_ID,
+            Some(MAX_CC_INPUT_HOLDINGS),
+        )
+        .await
+        {
+            Ok(picked) => {
+                transfer.input_holding_cids =
+                    canton_coin_funding(picked, party_id, &transfer.amount).map_err(|error| {
+                        HttpResponse::BadRequest().json(ErrorResponse { error })
+                    })?;
+            }
+            Err(e) => {
+                tracing::error!("Failed to select Canton Coin holdings for a transfer: {e:#}");
+                return Err(HttpResponse::InternalServerError().json(ErrorResponse {
+                    error: format!("Failed to select input holdings: {e}"),
+                }));
+            }
+        }
+    }
+    let resolved = fetch_cc_factory(
+        &data.http_client,
+        scan_url,
+        ProposeTransferArgs {
+            sender: party_id,
+            receiver: &transfer.receiver,
+            amount: &transfer.amount,
+            instrument_admin: dso,
+            instrument_id: AMULET_INSTRUMENT_ID,
+            input_holding_cids: &transfer.input_holding_cids,
+            requested_at_micros: validity.requested_at_micros,
+            execute_before_micros: validity.execute_before_micros,
+        },
+    )
+    .await
+    .map_err(|e| {
+        tracing::error!("Failed to fetch the Canton Coin transfer factory from scan: {e:#}");
+        HttpResponse::BadGateway().json(ErrorResponse {
+            error: format!("Failed to fetch the Canton Coin transfer factory from scan: {e:#}"),
+        })
+    })?;
+    transfer.transfer_factory_cid = resolved.factory_cid;
+    Ok(AcceptTransferContext {
+        context: resolved.context,
+        disclosed_contracts: resolved.disclosed_contracts,
+    })
+}
+
+/// The holdings that fund a Canton Coin transfer, or why they cannot.
+/// Fees come on top of the amount, so a total at or above it can still fall
+/// short at execute. A total below it always does.
+fn canton_coin_funding(
+    picked: InputHoldings,
+    party_id: &CantonId,
+    amount: &DamlDecimal,
+) -> std::result::Result<Vec<String>, String> {
+    if picked.contract_ids.is_empty() {
+        return Err(format!(
+            "{party_id} owns no unlocked Canton Coin holdings to fund the transfer"
+        ));
+    }
+    if picked.total < *amount {
+        return Err(format!(
+            "The unlocked Canton Coin that one transfer can spend adds up to {}, less than \
+             the amount {amount}. One transfer spends at most {MAX_CC_INPUT_HOLDINGS} \
+             holdings. Send less.",
+            picked.total
+        ));
+    }
+    Ok(picked.contract_ids)
+}
+
 /// Propose a domain governance action (creates a GovernableAction proposal contract)
 #[utoipa::path(
     tag = "Governance",
@@ -793,7 +915,9 @@ fn credential_id_nonce() -> String {
         (status = 403, description = "Forbidden: admin role required", body = ErrorResponse),
         (status = 404, description = "No credentials configured for party", body = ErrorResponse),
         (status = 409, description = "A CouponReassignmentDelegation is already active; set prior_delegation to replace it", body = ErrorResponse),
+        (status = 422, description = "A Canton Coin transfer needs DECPM_SCAN_URL, which is not set or does not end in /api/scan", body = ErrorResponse),
         (status = 500, description = "Internal server error", body = ErrorResponse),
+        (status = 502, description = "The token registry, scan or the DSO API could not resolve a transfer", body = ErrorResponse),
         (status = 503, description = "Node not provisioned for this proposal: the target package is not configured (the response says so, and whether the proposal was already created), or it cannot be confirmed whether a CouponReassignmentDelegation is already active", body = ErrorResponse)
     )
 )]
@@ -889,8 +1013,9 @@ pub async fn propose_action(
     //     whether the dec party administers the instrument. For shared
     //     instruments (e.g. CBTC, admin = `cbtc-network`) the factory isn't on
     //     the dec party's ACS, so we also substitute the resolved factory cid.
-    //     Canton Coin is excluded — its `AmuletRules` factory and context come
-    //     from the DSO scan API. See `needs_registry_context`.
+    //   * `Transfer` of Canton Coin: scan serves its registry, so the holdings,
+    //     the factory and the context come from scan instead. See
+    //     `resolve_canton_coin_transfer`.
     // Bounded validity window for any Transfer proposal, captured ONCE so the
     // registry choice-context fetch and the on-chain create args agree
     // byte-for-byte. A bounded `executeBefore` lets an unaccepted two-step offer
@@ -908,11 +1033,47 @@ pub async fn propose_action(
         _ => TransferValidity::from_now(now_micros),
     };
 
+    // Canton Coin's instrument id is `Amulet` and its admin is the DSO party.
+    // The DSO API names the DSO party.
+    let canton_coin_dso = match &body.proposal {
+        ProposalType::Transfer(t) if t.instrument_id.id == AMULET_INSTRUMENT_ID => {
+            match fetch_amulet_rules(&data.http_client, &data.config).await {
+                Ok(rules) if rules.dso.to_string() == t.instrument_id.admin => Some(rules.dso),
+                Ok(_) => None,
+                Err(e) => {
+                    tracing::error!("Failed to read the DSO party from the DSO API: {e:#}");
+                    return HttpResponse::BadGateway().json(ErrorResponse {
+                        error: format!("Failed to read the DSO party from the DSO API: {e}"),
+                    });
+                }
+            }
+        }
+        _ => None,
+    };
+
     let mut resolved_proposal = body.proposal.clone();
-    let transfer_choice_context = match &mut resolved_proposal {
-        ProposalType::AcceptTransfer(AcceptTransfer {
-            transfer_instruction_cid,
-        }) => match fetch_accept_transfer_context(
+    let transfer_choice_context = match (&mut resolved_proposal, canton_coin_dso.as_ref()) {
+        (ProposalType::Transfer(transfer), Some(dso)) => {
+            match resolve_canton_coin_transfer(
+                &data,
+                party_id,
+                &token,
+                transfer,
+                dso,
+                transfer_validity,
+            )
+            .await
+            {
+                Ok(ctx) => Some(ctx),
+                Err(response) => return response,
+            }
+        }
+        (
+            ProposalType::AcceptTransfer(AcceptTransfer {
+                transfer_instruction_cid,
+            }),
+            _,
+        ) => match fetch_accept_transfer_context(
             &data.config,
             Some(token.clone()),
             data.config.canton.network,
@@ -931,14 +1092,17 @@ pub async fn propose_action(
                 });
             }
         },
-        ProposalType::Transfer(Transfer {
-            transfer_factory_cid,
-            receiver,
-            amount,
-            instrument_id,
-            input_holding_cids,
-            ..
-        }) if needs_registry_context(
+        (
+            ProposalType::Transfer(Transfer {
+                transfer_factory_cid,
+                receiver,
+                amount,
+                instrument_id,
+                input_holding_cids,
+                ..
+            }),
+            _,
+        ) if needs_registry_context(
             transfer_factory_cid,
             &instrument_id.admin,
             &party_id.to_string(),
@@ -964,10 +1128,11 @@ pub async fn propose_action(
                     Some(token.clone()),
                     &admin,
                     &instrument_id.id,
+                    None,
                 )
                 .await
                 {
-                    Ok(cids) if cids.is_empty() => {
+                    Ok(picked) if picked.contract_ids.is_empty() => {
                         return HttpResponse::BadRequest().json(ErrorResponse {
                             error: format!(
                                 "No holdings of instrument {} owned by {} to fund the transfer",
@@ -975,7 +1140,7 @@ pub async fn propose_action(
                             ),
                         });
                     }
-                    Ok(cids) => *input_holding_cids = cids,
+                    Ok(picked) => *input_holding_cids = picked.contract_ids,
                     Err(e) => {
                         tracing::warn!("Failed to select input holdings for transfer: {e:#}");
                         return HttpResponse::InternalServerError().json(ErrorResponse {
@@ -1390,7 +1555,7 @@ pub async fn confirm_action(
         (status = 401, description = "Unauthorized", body = ErrorResponse),
         (status = 403, description = "Forbidden: admin role required", body = ErrorResponse),
         (status = 404, description = "No credentials configured for party", body = ErrorResponse),
-        (status = 422, description = "A paid credential accept needs DECPM_SCAN_URL, which is not set", body = ErrorResponse),
+        (status = 422, description = "A paid credential accept or a Canton Coin transfer needs DECPM_SCAN_URL, which is not set or does not end in /api/scan", body = ErrorResponse),
         (status = 500, description = "Internal server error", body = ErrorResponse)
     )
 )]
@@ -1487,13 +1652,15 @@ pub async fn execute_action(
     }
 }
 
-/// The execute handler's answer to a failed execute. A node without
-/// `DECPM_SCAN_URL` cannot disclose what a paid credential accept reads. That
-/// is a setting the caller can fix, so it is a 422, not a server fault. The
-/// message carries the whole error chain, so a scan 403 reads differently from
-/// a malformed reply or a dropped connection.
+/// The execute handler's answer to a failed execute. A node without a usable
+/// `DECPM_SCAN_URL` cannot disclose what a paid credential accept or a Canton
+/// Coin transfer reads. That is a setting the caller can fix, so it is a 422,
+/// not a server fault. The message carries the whole error chain, so a scan
+/// 403 reads differently from a malformed reply or a dropped connection.
 fn execute_failure_response(e: &anyhow::Error) -> HttpResponse {
-    let mut response = if e.downcast_ref::<ScanNotConfigured>().is_some() {
+    let mut response = if e.downcast_ref::<ScanNotConfigured>().is_some()
+        || e.downcast_ref::<ScanUrlNotScanApi>().is_some()
+    {
         HttpResponse::UnprocessableEntity()
     } else {
         HttpResponse::InternalServerError()
@@ -2112,32 +2279,36 @@ async fn execute_confirmed_action(
     if let (Some(proposal_cid), Some(created)) =
         (request.proposal_cid.as_deref(), proposal_event.as_ref())
     {
-        match maybe_fetch_for_proposal_event(
-            config,
-            Some(token.to_string()),
-            &request.party_id,
-            created,
-        )
-        .await
-        {
-            Ok(Some(ctx)) => match to_proto_disclosed_contracts(&ctx.disclosed_contracts) {
-                Ok(dcs) => registry_disclosed = dcs,
+        if let Some(disclosed) = canton_coin_disclosures(http_client, config, created).await? {
+            registry_disclosed = disclosed;
+        } else {
+            match maybe_fetch_for_proposal_event(
+                config,
+                Some(token.to_string()),
+                &request.party_id,
+                created,
+            )
+            .await
+            {
+                Ok(Some(ctx)) => match to_proto_disclosed_contracts(&ctx.disclosed_contracts) {
+                    Ok(dcs) => registry_disclosed = dcs,
+                    Err(e) => {
+                        // A malformed blob from the registry shouldn't 500 the
+                        // execute call — mirror the non-fatal handling below.
+                        tracing::warn!(
+                            "Failed to decode registry disclosed contracts for proposal {proposal_cid}: {e:#}"
+                        );
+                    }
+                },
+                Ok(None) => {}
                 Err(e) => {
-                    // A malformed blob from the registry shouldn't 500 the
-                    // execute call — mirror the non-fatal handling below.
+                    // Don't hard-fail on registry hiccups for non-transfer
+                    // proposals; for transfer proposals the Daml choice will
+                    // surface a clear `Missing context entry` error.
                     tracing::warn!(
-                        "Failed to decode registry disclosed contracts for proposal {proposal_cid}: {e:#}"
+                        "Failed to fetch transfer choice context for proposal {proposal_cid}: {e:#}"
                     );
                 }
-            },
-            Ok(None) => {}
-            Err(e) => {
-                // Don't hard-fail on registry hiccups for non-transfer
-                // proposals; for transfer proposals the Daml choice will
-                // surface a clear `Missing context entry` error.
-                tracing::warn!(
-                    "Failed to fetch transfer choice context for proposal {proposal_cid}: {e:#}"
-                );
             }
         }
 
@@ -2295,6 +2466,34 @@ fn amulet_rules_disclosure(
         &current.created_event_blob,
         "the DSO's AmuletRules",
     )
+}
+
+/// The disclosures a Canton Coin `TransferProposal` execute needs, or `None`
+/// for any other proposal. Unlike the registry lookup for other tokens, a
+/// failure here fails the execute: without these contracts the ledger
+/// answers only `CONTRACT_NOT_FOUND`, which does not say what to do.
+///
+/// # Errors
+/// Returns [`ScanNotConfigured`] when `DECPM_SCAN_URL` is not set. Returns an
+/// error when the DSO API or scan cannot be read, and when the proposal names
+/// a contract that is no longer active.
+async fn canton_coin_disclosures(
+    http_client: &reqwest::Client,
+    config: &NodeConfig,
+    created: &CreatedEvent,
+) -> Result<Option<Vec<DisclosedContract>>> {
+    let Some(admin) = amulet_transfer_admin(created) else {
+        return Ok(None);
+    };
+    let rules = fetch_amulet_rules(http_client, config)
+        .await
+        .context("Failed to read the DSO party from the DSO API")?;
+    if rules.dso.to_string() != admin {
+        return Ok(None);
+    }
+    let scan_url = config.scan_url().ok_or(ScanNotConfigured)?;
+    let disclosed = cc_transfer_disclosures(http_client, scan_url, created).await?;
+    Ok(Some(to_proto_disclosed_contracts(&disclosed)?))
 }
 
 /// A disclosed contract from a base64 created-event blob. `what` names the
@@ -3668,5 +3867,332 @@ mod paid_accept_disclosure_tests {
              scan answered 403 Forbidden: access denied"
         );
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod canton_coin_propose_tests {
+    use std::sync::Arc;
+
+    use actix_web::{body::to_bytes, http::StatusCode};
+    use canton_common::transfer_factory::ContextValue;
+    use wiremock::{
+        Mock, MockServer, ResponseTemplate,
+        matchers::{body_partial_json, method, path},
+    };
+
+    use super::*;
+
+    const NS: &str = "1220c4010d6883f367c7f45d55b2449501620130f9b21e96379f17dea455ac7a5892";
+    const FACTORY_PATH: &str = "/registry/transfer-instruction/v1/transfer-factory";
+    /// The `transfer_factory_cid` a caller sends. Propose replaces it with
+    /// scan's factory whatever it is. The tests send the `AmuletRules` cid,
+    /// which older forms sent and which scan's context names as
+    /// `amulet-rules`.
+    const SYNTHETIC_FACTORY: &str = "00amuletrules";
+    const SCAN_FACTORY: &str = "00externalpartyamuletrules";
+    const OPEN_ROUND: &str = "00openround";
+
+    fn id(name: &str) -> CantonId {
+        format!("{name}::{NS}").parse().expect("valid party")
+    }
+
+    /// A one-hour window from 2023-11-14T22:13:20Z.
+    fn validity() -> TransferValidity {
+        TransferValidity::from_now_with_window(1_700_000_000_000_000, 3_600_000_000)
+    }
+
+    fn cc_transfer(expected_admin: CantonId, holdings: &[&str]) -> Transfer {
+        Transfer {
+            transfer_factory_cid: SYNTHETIC_FACTORY.to_string(),
+            expected_admin,
+            receiver: id("receiver"),
+            amount: DamlDecimal::parse("25.5").expect("valid decimal"),
+            instrument_id: common::api::InstrumentId {
+                admin: id("DSO").to_string(),
+                id: AMULET_INSTRUMENT_ID.to_string(),
+            },
+            input_holding_cids: holdings.iter().map(|h| h.to_string()).collect(),
+            validity_window_hours: None,
+        }
+    }
+
+    /// A test state whose scan is `scan_url` and whose Ledger API is on port
+    /// 1, where nothing listens.
+    async fn state(scan_url: Option<String>) -> Result<Arc<AppState>> {
+        let mut state = AppState::for_test(None).await?.into_inner();
+        let config = &mut Arc::get_mut(&mut state)
+            .context("a fresh test state has one owner")?
+            .config;
+        config.canton.scan_url = scan_url;
+        config.canton.ledger_api_port = 1;
+        Ok(state)
+    }
+
+    fn factory_answer() -> serde_json::Value {
+        let disclosed = |cid: &str| {
+            serde_json::json!({
+                "templateId": "pkg:Module:Entity",
+                "contractId": cid,
+                "createdEventBlob": "YmxvYg==",
+                "synchronizerId": "global-domain::1220aa",
+            })
+        };
+        serde_json::json!({
+            "factoryId": SCAN_FACTORY,
+            "transferKind": "offer",
+            "choiceContext": {
+                "choiceContextData": { "values": {
+                    "amulet-rules": { "tag": "AV_ContractId", "value": SYNTHETIC_FACTORY },
+                    "open-round": { "tag": "AV_ContractId", "value": OPEN_ROUND },
+                }},
+                "disclosedContracts": [
+                    disclosed(SCAN_FACTORY),
+                    disclosed(SYNTHETIC_FACTORY),
+                    disclosed(OPEN_ROUND),
+                ],
+            },
+        })
+    }
+
+    // The handler's own refusal type, as `resolve_canton_coin_transfer` returns it.
+    #[allow(clippy::result_large_err)]
+    async fn resolve(
+        state: &AppState,
+        transfer: &mut Transfer,
+    ) -> std::result::Result<AcceptTransferContext, HttpResponse> {
+        resolve_canton_coin_transfer(state, &id("gov"), "token", transfer, &id("DSO"), validity())
+            .await
+    }
+
+    async fn refusal(
+        result: std::result::Result<AcceptTransferContext, HttpResponse>,
+    ) -> Result<(StatusCode, String)> {
+        let response = match result {
+            Ok(ctx) => anyhow::bail!("expected a refusal, got {ctx:?}"),
+            Err(response) => response,
+        };
+        let status = response.status();
+        let body = to_bytes(response.into_body())
+            .await
+            .map_err(|e| anyhow::anyhow!("{e}"))?;
+        let body: serde_json::Value = serde_json::from_slice(&body)?;
+        let error = body["error"]
+            .as_str()
+            .context("no error field")?
+            .to_string();
+        Ok((status, error))
+    }
+
+    #[tokio::test]
+    async fn the_proposal_takes_scan_factory_and_context_for_pinned_holdings() -> Result {
+        let scan = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path(FACTORY_PATH))
+            .and(body_partial_json(serde_json::json!({
+                "choiceArguments": {
+                    "expectedAdmin": id("DSO").to_string(),
+                    "transfer": {
+                        "sender": id("gov").to_string(),
+                        "receiver": id("receiver").to_string(),
+                        "amount": "25.5",
+                        "instrumentId": { "admin": id("DSO").to_string(), "id": "Amulet" },
+                        "requestedAt": "2023-11-14T22:13:20+00:00",
+                        "executeBefore": "2023-11-14T23:13:20+00:00",
+                        "inputHoldingCids": ["00pinned1", "00pinned2"],
+                    },
+                },
+            })))
+            .respond_with(ResponseTemplate::new(200).set_body_json(factory_answer()))
+            .expect(1)
+            .mount(&scan)
+            .await;
+        let state = state(Some(format!("{}/api/scan", scan.uri()))).await?;
+        let mut transfer = cc_transfer(id("DSO"), &["00pinned1", "00pinned2"]);
+
+        let resolved = match resolve(&state, &mut transfer).await {
+            Ok(ctx) => ctx,
+            Err(response) => anyhow::bail!("refused: {:?}", refusal(Err(response)).await?),
+        };
+
+        assert_eq!(transfer.transfer_factory_cid, SCAN_FACTORY);
+        assert_eq!(transfer.input_holding_cids, ["00pinned1", "00pinned2"]);
+        assert_eq!(
+            resolved.context.values.get("open-round"),
+            Some(&ContextValue::ContractId(OPEN_ROUND.to_string()))
+        );
+        assert_eq!(
+            resolved.context.values.get("amulet-rules"),
+            Some(&ContextValue::ContractId(SYNTHETIC_FACTORY.to_string()))
+        );
+        let disclosed: Vec<&str> = resolved
+            .disclosed_contracts
+            .iter()
+            .map(|dc| dc.contract_id.as_str())
+            .collect();
+        assert_eq!(disclosed, [SCAN_FACTORY, SYNTHETIC_FACTORY, OPEN_ROUND]);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn without_a_scan_url_the_propose_is_refused_as_not_configured() -> Result {
+        let state = state(None).await?;
+        let mut transfer = cc_transfer(id("DSO"), &["00pinned1"]);
+
+        let (status, error) = refusal(resolve(&state, &mut transfer).await).await?;
+
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+        assert_eq!(error, ScanNotConfigured.to_string());
+        assert_eq!(transfer.transfer_factory_cid, SYNTHETIC_FACTORY);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn an_expected_admin_other_than_the_dso_is_refused_before_scan() -> Result {
+        let scan = MockServer::start().await;
+        Mock::given(method("POST"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(factory_answer()))
+            .expect(0)
+            .mount(&scan)
+            .await;
+        let state = state(Some(format!("{}/api/scan", scan.uri()))).await?;
+        let mut transfer = cc_transfer(id("cbtc-network"), &["00pinned1"]);
+
+        let (status, error) = refusal(resolve(&state, &mut transfer).await).await?;
+
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+        assert!(error.contains(&id("DSO").to_string()), "{error}");
+        assert!(error.contains(&id("cbtc-network").to_string()), "{error}");
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_scan_error_fails_the_propose_and_names_scan_answer() -> Result {
+        let scan = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path(FACTORY_PATH))
+            .respond_with(ResponseTemplate::new(404).set_body_string("no such instrument"))
+            .expect(1)
+            .mount(&scan)
+            .await;
+        let state = state(Some(format!("{}/api/scan", scan.uri()))).await?;
+        let mut transfer = cc_transfer(id("DSO"), &["00pinned1"]);
+
+        let (status, error) = refusal(resolve(&state, &mut transfer).await).await?;
+
+        assert_eq!(status, StatusCode::BAD_GATEWAY);
+        assert!(error.contains("404"), "{error}");
+        assert!(error.contains("no such instrument"), "{error}");
+        assert_eq!(transfer.transfer_factory_cid, SYNTHETIC_FACTORY);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn without_pinned_holdings_a_ledger_failure_stops_the_propose_before_scan() -> Result {
+        let scan = MockServer::start().await;
+        Mock::given(method("POST"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(factory_answer()))
+            .expect(0)
+            .mount(&scan)
+            .await;
+        let state = state(Some(format!("{}/api/scan", scan.uri()))).await?;
+        let mut transfer = cc_transfer(id("DSO"), &[]);
+
+        let (status, error) = refusal(resolve(&state, &mut transfer).await).await?;
+
+        assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
+        assert!(error.contains("Failed to select input holdings"), "{error}");
+        assert!(transfer.input_holding_cids.is_empty());
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_scan_url_without_the_api_path_is_refused_as_a_setting() -> Result {
+        let scan = MockServer::start().await;
+        Mock::given(method("POST"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(factory_answer()))
+            .expect(0)
+            .mount(&scan)
+            .await;
+        let state = state(Some(format!("{}/registry", scan.uri()))).await?;
+        let mut transfer = cc_transfer(id("DSO"), &["00pinned1"]);
+
+        let (status, error) = refusal(resolve(&state, &mut transfer).await).await?;
+
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+        assert_eq!(error, ScanUrlNotScanApi.to_string());
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn more_pinned_holdings_than_one_transfer_spends_are_refused_before_scan() -> Result {
+        let scan = MockServer::start().await;
+        Mock::given(method("POST"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(factory_answer()))
+            .expect(0)
+            .mount(&scan)
+            .await;
+        let state = state(Some(format!("{}/api/scan", scan.uri()))).await?;
+        let pinned: Vec<String> = (0..=MAX_CC_INPUT_HOLDINGS)
+            .map(|i| format!("00h{i}"))
+            .collect();
+        let pinned: Vec<&str> = pinned.iter().map(String::as_str).collect();
+        let mut transfer = cc_transfer(id("DSO"), &pinned);
+
+        let (status, error) = refusal(resolve(&state, &mut transfer).await).await?;
+
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+        assert!(error.contains("at most 100 holdings"), "{error}");
+        assert!(error.contains("names 101"), "{error}");
+        Ok(())
+    }
+
+    fn picked(cids: &[&str], total: &str) -> InputHoldings {
+        InputHoldings {
+            contract_ids: cids.iter().map(|c| c.to_string()).collect(),
+            total: DamlDecimal::parse(total).expect("valid decimal"),
+        }
+    }
+
+    #[test]
+    fn holdings_that_cover_the_amount_fund_the_transfer() {
+        let amount = DamlDecimal::parse("25.5").expect("valid decimal");
+
+        assert_eq!(
+            canton_coin_funding(picked(&["00a", "00b"], "25.5"), &id("gov"), &amount),
+            Ok(vec!["00a".to_string(), "00b".to_string()])
+        );
+    }
+
+    #[test]
+    fn holdings_below_the_amount_are_refused_with_both_numbers() {
+        let amount = DamlDecimal::parse("25.5").expect("valid decimal");
+
+        let error = canton_coin_funding(picked(&["00a"], "25.4999999999"), &id("gov"), &amount)
+            .expect_err("the holdings fall short");
+
+        assert!(error.contains("25.4999999999"), "{error}");
+        assert!(error.contains("less than the amount 25.5"), "{error}");
+    }
+
+    #[test]
+    fn no_holdings_are_refused_with_the_party() {
+        let amount = DamlDecimal::parse("25.5").expect("valid decimal");
+
+        let error = canton_coin_funding(picked(&[], "0"), &id("gov"), &amount)
+            .expect_err("nothing funds the transfer");
+
+        assert!(error.contains("owns no unlocked Canton Coin"), "{error}");
+        assert!(error.contains(&id("gov").to_string()), "{error}");
+    }
+
+    #[test]
+    fn a_scan_url_without_the_api_path_fails_the_execute_as_a_setting() {
+        let err = anyhow::Error::new(ScanUrlNotScanApi).context("Failed to build disclosures");
+
+        assert_eq!(
+            execute_failure_response(&err).status(),
+            StatusCode::UNPROCESSABLE_ENTITY
+        );
     }
 }

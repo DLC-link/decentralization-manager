@@ -3033,6 +3033,14 @@ export const GovernanceSection = ({
                         </Box>
                       ) : null;
                     })()}
+                  {proposalInstrumentIdId === "Amulet" && (
+                    <Alert severity="info">
+                      A Canton Coin transfer can execute only while its mining
+                      round is open. A round stays open for minutes, not hours.
+                      Collect the confirmations and execute right away. If the
+                      round closes first, cancel the proposal and propose again.
+                    </Alert>
+                  )}
                   <TextField
                     size="small"
                     label="Receiver Party"
