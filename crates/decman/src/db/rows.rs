@@ -172,6 +172,18 @@ pub enum OwnerKeyRefusal {
     KeepsKey(String),
 }
 
+/// What became of a new member's owner key that a completed add-party
+/// recorded.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum AddedMemberRecord {
+    /// The host row and the owner claim now name the key.
+    Recorded,
+    /// This node has not cached the party, so there is no row to write.
+    PartyNotCached,
+    /// The key was kept off the record.
+    Refused(OwnerKeyRefusal),
+}
+
 #[derive(Debug, sqlx::FromRow)]
 pub struct DecPartyParticipantRow {
     pub dec_party_id: String,

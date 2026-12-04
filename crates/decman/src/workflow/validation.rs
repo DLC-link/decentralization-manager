@@ -1489,7 +1489,8 @@ async fn check_keys_against_head(
                 &current_p2p,
                 &current_def.owners,
                 departing.records.unwrap_or(&OwnerRecords::default()),
-            )?;
+            )
+            .map_err(|e| anyhow::Error::new(OwnerRecordRefusal(format!("{e:#}"))))?;
         }
     }
 
@@ -1897,6 +1898,18 @@ fn hosts_not_in<'a>(from: &'a PartyToParticipant, other: &PartyToParticipant) ->
         .collect()
 }
 
+/// A kick refusal that rests on this node's owner-key records. The records
+/// can be stale, so a refresh of them can change the outcome.
+#[derive(Debug, thiserror::Error)]
+#[error("{0}")]
+pub struct OwnerRecordRefusal(pub(crate) String);
+
+/// Whether `error` is an [`OwnerRecordRefusal`].
+#[must_use]
+pub fn is_owner_record_refusal(error: &anyhow::Error) -> bool {
+    error.downcast_ref::<OwnerRecordRefusal>().is_some()
+}
+
 /// The owner key a kick removes must belong to the member the invitation
 /// names, and to no host that stays.
 ///
@@ -1937,7 +1950,8 @@ fn check_kicked_owner_key(
             match recorded {
                 Some(found) if found != owner => anyhow::bail!(
                     "Kick invitation removes owner key {owner} with host {uid}, but this node has \
-                     {found} on record for {uid}"
+                     {found} on record for {uid}. Refresh /decentralized-parties on this node and \
+                     retry"
                 ),
                 Some(_) => {}
                 None => {
@@ -1947,7 +1961,8 @@ fn check_kicked_owner_key(
                         anyhow::bail!(
                             "Kick invitation removes owner key {owner} with host {uid}, but this \
                              node has no owner key on record for {uid} and has {owner} on record \
-                             as claimed by {claimant}"
+                             as claimed by {claimant}. Refresh /decentralized-parties on this \
+                             node and retry"
                         );
                     }
                 }
@@ -1974,7 +1989,8 @@ fn check_kicked_owner_key(
     {
         anyhow::bail!(
             "Kick invitation removes owner key {owner} with {participant}, but this node has the \
-             key on record as claimed by {claimant}"
+             key on record as claimed by {claimant}. Refresh /decentralized-parties on this node \
+             and retry"
         );
     }
     Ok(())
@@ -4417,6 +4433,225 @@ mod tests {
             "unexpected error: {error}"
         );
         Ok(())
+    }
+
+    /// A refusal that rests on this node's owner records is typed, so the
+    /// peer can refresh the records and check again. It tells the operator
+    /// what to do.
+    #[tokio::test]
+    async fn a_departing_host_refusal_is_a_record_refusal_with_a_hint() -> Result {
+        let outcome = host_kick(&["a", "b", "c"], (3, &["a", "b"]), "c", &owner_records()?).await;
+        let Err(error) = outcome else {
+            anyhow::bail!("a key recorded for another host must be refused");
+        };
+        assert!(is_owner_record_refusal(&error), "untyped refusal: {error}");
+        let text = error.to_string();
+        assert!(
+            text.contains("this node has b on record for p2::"),
+            "{text}"
+        );
+        assert!(
+            text.contains("Refresh /decentralized-parties on this node and retry"),
+            "{text}"
+        );
+
+        let mut records = owner_records()?;
+        records.host_keys.remove(&canton_id("p2", 2)?.to_string());
+        let outcome = host_kick(&["a", "b", "c"], (3, &["a", "b"]), "c", &records).await;
+        let Err(error) = outcome else {
+            anyhow::bail!("a key claimed by another participant must be refused");
+        };
+        assert!(is_owner_record_refusal(&error), "untyped refusal: {error}");
+        assert!(
+            error.to_string().contains("as claimed by p3::1220"),
+            "{error}"
+        );
+        assert!(
+            error
+                .to_string()
+                .contains("Refresh /decentralized-parties on this node and retry"),
+            "{error}"
+        );
+        Ok(())
+    }
+
+    /// A refusal that no record decides is not a record refusal, so it does
+    /// not trigger a refresh.
+    #[tokio::test]
+    async fn a_refusal_on_the_chain_alone_is_not_a_record_refusal() -> Result {
+        let outcome = host_kick(
+            &["a", "b", "c"],
+            (2, &["a", "b", "c"]),
+            "b",
+            &owner_records()?,
+        )
+        .await;
+        let Err(error) = outcome else {
+            anyhow::bail!("a kick that keeps the namespace in force must be refused");
+        };
+        assert!(
+            error.to_string().contains("keeps the namespace in force"),
+            "{error}"
+        );
+        assert!(!is_owner_record_refusal(&error));
+        Ok(())
+    }
+
+    /// Each of the three refusals about the departing member ends with the
+    /// step that fixes stale records, once, and each is typed so that the
+    /// peer refreshes before it gives up.
+    #[tokio::test]
+    async fn each_departing_member_refusal_ends_with_the_refresh_hint() -> Result {
+        const HINT: &str = "Refresh /decentralized-parties on this node and retry";
+        let p2 = canton_id("p2", 2)?.to_string();
+        let p3 = canton_id("p3", 3)?.to_string();
+        let p4 = canton_id("p4", 4)?.to_string();
+
+        // p2 departs, but this node has another key on record for p2.
+        let other_key = host_kick(&["a", "b", "c"], (3, &["a", "b"]), "c", &owner_records()?).await;
+        // p2 departs with no record, and p3 claimed the named key.
+        let mut unrecorded = owner_records()?;
+        unrecorded.host_keys.remove(&p2);
+        let claimed = host_kick(&["a", "b", "c"], (3, &["a", "b"]), "c", &unrecorded).await;
+        // p4 hosts nothing and departs, and p3 claimed the named key.
+        let not_hosting =
+            owner_only_kick_as(&["a", "b"], 2, Some("c"), Some(&p4), &owner_records()?).await;
+
+        for (outcome, refusal) in [
+            (other_key, format!("this node has b on record for {p2}")),
+            (
+                claimed,
+                format!("no owner key on record for {p2} and has c on record as claimed by {p3}"),
+            ),
+            (
+                not_hosting,
+                format!("with {p4}, but this node has the key on record as claimed by {p3}"),
+            ),
+        ] {
+            let Err(error) = outcome else {
+                anyhow::bail!("accepted a kick that should refuse with {refusal:?}");
+            };
+            let text = error.to_string();
+            assert!(text.contains(&refusal), "{text}");
+            assert!(text.ends_with(&format!(". {HINT}")), "{text}");
+            assert_eq!(text.matches(HINT).count(), 1, "{text}");
+            assert!(is_owner_record_refusal(&error), "untyped refusal: {text}");
+        }
+        Ok(())
+    }
+
+    /// The case that request 1 of #624 is for. p3 joined by an add-party and
+    /// stays; the kick removes p2. A peer with no key on record for p3 cannot
+    /// tell whether p2's named key is p3's, so it refuses with a typed
+    /// refusal. Once the add-party records p3's key, the same kick passes.
+    #[sqlx::test(migrator = "crate::db::MIGRATOR")]
+    async fn a_kick_passes_once_the_staying_new_members_key_is_recorded(
+        pool: SqlitePool,
+    ) -> Result {
+        use crate::db::{
+            rows::{AddedMemberRecord, DecPartyParticipantRow, DecPartyRow},
+            schema::{Commitable, SchemaWrite},
+        };
+
+        let (p1, p2, p3) = (
+            canton_id("p1", 1)?,
+            canton_id("p2", 2)?,
+            canton_id("p3", 3)?,
+        );
+        let party = canton_id("party", 9)?;
+        // The cache as a refresh before the add-party left it: p1 and p2
+        // with their keys, and no row for p3.
+        let host = |uid: &CantonId, key: &str| DecPartyParticipantRow {
+            dec_party_id: party.to_string(),
+            participant_uid: uid.to_string(),
+            permission: "confirmation".to_string(),
+            owner_key: Some(key.to_string()),
+            signing_key: None,
+        };
+        let mut tx = pool.begin_transaction().await?;
+        tx.upsert_dec_party(&DecPartyRow {
+            party_id: party.to_string(),
+            prefix: "party".to_string(),
+            threshold: 2,
+            updated_at: 0,
+            my_owner_key: None,
+            confirmation_threshold: None,
+        })
+        .await?;
+        tx.replace_dec_party_owners(&party, &owners(&["a", "b"]))
+            .await?;
+        tx.replace_dec_party_participants(&party, &[host(&p1, "a"), host(&p2, "b")])
+            .await?;
+        Commitable::commit(tx).await?;
+
+        let kick = PeerExpectations {
+            kind: WorkflowKind::Kick,
+            dec_party_id: Some(party.clone()),
+            ..expectations(vec![p1.clone(), p3.clone()], p1.clone())
+        };
+        let head = StubHead {
+            dns: Some((2, namespace(&["a", "b", "c"]))),
+            p2p: Some((
+                5,
+                PartyToParticipant {
+                    party_signing_keys: Some(signing_keys(3, 2)),
+                    ..p2p("party", &[p1.clone(), p2.clone(), p3.clone()], 2)
+                },
+            )),
+            legacy_keys: None,
+        };
+        let mut kept_keys = signing_keys(3, 1);
+        kept_keys.keys.remove(1);
+        let proposal = PartyToParticipant {
+            party_signing_keys: Some(kept_keys),
+            ..p2p("party", &[p1.clone(), p3.clone()], 1)
+        };
+        let kicked = p2.to_string();
+        let check = |records: OwnerRecords| {
+            let (head, proposal, kicked, party) = (&head, &proposal, &kicked, &party);
+            async move {
+                check_against_head(
+                    head,
+                    WorkflowKind::Kick,
+                    party,
+                    (3, &namespace(&["a", "c"])),
+                    (6, proposal),
+                    None,
+                    Departing {
+                        participant: Some(kicked),
+                        owner_key: Some("b"),
+                        records: Some(&records),
+                    },
+                )
+                .await
+            }
+        };
+
+        let before = kick.owner_records(&pool, &party, None).await?;
+        let Err(error) = check(before).await else {
+            anyhow::bail!("a staying host without a recorded key must be refused");
+        };
+        assert!(is_owner_record_refusal(&error), "untyped refusal: {error}");
+        assert!(
+            error
+                .to_string()
+                .contains(&format!("no current owner key on record for {p3}")),
+            "{error}"
+        );
+
+        let mut tx = pool.begin_transaction().await?;
+        let recorded = tx
+            .record_added_member(&party, &p3.to_string(), "confirmation", "c")
+            .await?;
+        Commitable::commit(tx).await?;
+        assert_eq!(recorded, AddedMemberRecord::Recorded);
+
+        let after = kick.owner_records(&pool, &party, None).await?;
+        assert_eq!(
+            after.host_keys.get(&p3.to_string()).map(String::as_str),
+            Some("c")
+        );
+        check(after).await
     }
 
     #[tokio::test]

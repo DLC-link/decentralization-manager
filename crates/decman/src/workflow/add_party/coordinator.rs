@@ -24,7 +24,10 @@ use crate::{
 
 use super::{
     AddPartyConfig, AddPartyStep, resolve_ledger_token,
-    steps::{create_proposals, export_state, submit_clear_proposal, submit_proposals},
+    steps::{
+        coordinator_owner_key, create_proposals, export_state, record_new_member_owner_key,
+        submit_clear_proposal, submit_proposals,
+    },
 };
 
 pub async fn start_coordinator(
@@ -314,6 +317,13 @@ async fn run_workflow(
             }
             AddPartyStep::Complete => {
                 tracing::info!("Add-party workflow complete!");
+                // The run is in force even if this cache write fails.
+                if let Err(e) =
+                    record_added_member_key(&node_config, &db, &instance_name, &add_party_config)
+                        .await
+                {
+                    tracing::warn!("Could not record the new member's owner key: {e:#}");
+                }
                 tracing::debug!("Waiting for peers to receive Disconnect command...");
                 tokio::time::sleep(tokio::time::Duration::from_secs(2)).await;
                 break;
@@ -322,6 +332,33 @@ async fn run_workflow(
     }
 
     Ok(())
+}
+
+/// Record the new member's owner key on the coordinator, when this run added
+/// that key as an owner.
+async fn record_added_member_key(
+    node_config: &NodeConfig,
+    db: &SqlitePool,
+    instance_name: &str,
+    add_party_config: &AddPartyConfig,
+) -> Result {
+    let new_member = &add_party_config.new_participant_id;
+    let Some(owner_key) = coordinator_owner_key(db, instance_name, new_member).await? else {
+        tracing::info!(
+            "{new_member} is hosted under an owner key that this run did not add, so its \
+             key is left to the next refresh"
+        );
+        return Ok(());
+    };
+    record_new_member_owner_key(
+        node_config,
+        db,
+        &add_party_config.decentralized_party_id,
+        new_member,
+        &owner_key,
+    )
+    .await
+    .map(|_| ())
 }
 
 /// Older members report an already-cleared flag as a status without an upload.
