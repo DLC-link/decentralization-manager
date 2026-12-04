@@ -103,6 +103,8 @@ pub enum MessageType {
     /// Command: every party member records the coordinator's new Daml key.
     /// Payload is the new `SigningPublicKey`, length-prefixed.
     RecordRotatedKey = 0x0029,
+    /// Query the authenticated peer's durable AddParty completion receipt.
+    AddPartyReceipt = 0x002A,
 
     // Invites (0x0010 - 0x001F)
     InviteOnboarding = 0x0010,
@@ -256,6 +258,7 @@ impl TryFrom<u16> for MessageType {
             0x000D => Ok(Self::ListPeers),
             0x000E => Ok(Self::RequestMemberParty),
             0x000F => Ok(Self::Health),
+            0x002A => Ok(Self::AddPartyReceipt),
             0x0010 => Ok(Self::InviteOnboarding),
             0x0011 => Ok(Self::InviteKick),
             0x0012 => Ok(Self::InviteContracts),
