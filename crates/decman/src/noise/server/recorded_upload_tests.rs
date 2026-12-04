@@ -988,7 +988,14 @@ async fn rejects_invalid_protobuf<S: WorkflowStep + 'static>(
             .handle_command(peer(1), Message::new(msg_type, payload.to_vec()))
             .await?;
         assert_eq!(response.msg_type, MessageType::Error);
-        assert_eq!(response.payload, b"Invalid upload");
+        if *payload == [3, 10, 1, 1, 3, 10, 1, 2, 0] {
+            assert_eq!(
+                response.payload,
+                b"Invalid upload: Trailing 1 bytes after parsing combined signatures"
+            );
+        } else {
+            assert_eq!(response.payload, b"Invalid upload");
+        }
         assert!(!server.workflow_state.has_peer_completed(&peer(1)).await);
         assert_eq!(server.workflow_state.current_step().await, step);
         assert!(db.list_artifacts(RUN, kind).await?.is_empty());
@@ -1029,6 +1036,7 @@ async fn invalid_pair_protobuf_members_allow_corrected_replay(db: SqlitePool) ->
             &[0, 3, 10, 1, 2],
             &[3, 10, 1, 1, 0],
             &[2, 32, 1, 3, 10, 1, 2],
+            &[3, 10, 1, 1, 3, 10, 1, 2, 0],
         ],
         PAIR,
     )
@@ -1061,6 +1069,7 @@ async fn invalid_add_party_pair_allows_corrected_replay_after_restart(db: Sqlite
             &[0, 3, 10, 1, 2],
             &[3, 10, 1, 1, 0],
             &[2, 32, 1, 3, 10, 1, 2],
+            &[3, 10, 1, 1, 3, 10, 1, 2, 0],
         ],
         PAIR,
     )
@@ -1080,6 +1089,7 @@ async fn invalid_threshold_pair_allows_corrected_replay_after_restart(db: Sqlite
             &[0, 3, 10, 1, 2],
             &[3, 10, 1, 1, 0],
             &[2, 32, 1, 3, 10, 1, 2],
+            &[3, 10, 1, 1, 3, 10, 1, 2, 0],
         ],
         PAIR,
     )
