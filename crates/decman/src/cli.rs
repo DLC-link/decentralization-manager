@@ -178,8 +178,9 @@ pub enum Commands {
         canton_network: Option<Network>,
 
         /// Base URL of a Splice scan API, up to and including `/api/scan`.
-        /// A paid credential accept reads its open mining round from it.
-        /// Unset turns that accept off.
+        /// A paid credential accept reads its open mining round from it. A
+        /// Canton Coin transfer proposal reads its factory and its choice
+        /// context from it. Unset turns both off.
         #[arg(long, env = "DECPM_SCAN_URL")]
         scan_url: Option<String>,
 
