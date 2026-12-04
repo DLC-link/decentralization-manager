@@ -176,15 +176,24 @@ pub async fn coordinator_owner_key(
 #[cfg(test)]
 mod tests {
     use canton_proto_rs::com::digitalasset::canton::{
-        crypto::v30::SigningPublicKey, protocol::v30::party_to_participant::HostingParticipant,
+        crypto::v30::SigningPublicKey,
+        protocol::v30::{
+            DecentralizedNamespaceDefinition, party_to_participant::HostingParticipant,
+        },
     };
     use prost::Message;
 
     use super::*;
-    use crate::db::{
-        MIGRATOR,
-        rows::{DecPartyParticipantRow, DecPartyRow, OwnerKeyRefusal},
-        schema::SchemaRead,
+    use crate::{
+        db::{
+            MIGRATOR,
+            rows::{DecPartyParticipantRow, DecPartyRow, OwnerKeyRefusal},
+            schema::SchemaRead,
+        },
+        signing::{
+            custody::SoftwareKeys,
+            fake_admin_api::{FakeAdminApi, TestNode},
+        },
     };
 
     const TEST_NS: &str = "1220aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
@@ -538,6 +547,126 @@ mod tests {
             coordinator_owner_key(&pool, "add-1", &new_member).await?,
             None
         );
+        Ok(())
+    }
+
+    /// A re-host never reads the new member's upload. A re-host whose
+    /// upload is missing is still a plain "no key", not a failure that the
+    /// coordinator would log as a failed record.
+    #[sqlx::test(migrator = "MIGRATOR")]
+    async fn a_rehost_without_an_upload_gives_no_key_and_no_error(pool: SqlitePool) -> Result {
+        insert_run(&pool, "add-1").await?;
+        pool.write_artifact("add-1", artifact_kinds::ADD_PARTY_REHOST, None, b"1")
+            .await?;
+
+        let key = coordinator_owner_key(&pool, "add-1", &CantonId::parse(NEW)?).await?;
+
+        assert_eq!(key, None);
+        Ok(())
+    }
+
+    /// The party mapping of the seeded party, hosted by `hosts` at
+    /// `permission`.
+    fn mapping_of(
+        party_id: &CantonId,
+        hosts: &[&str],
+        permission: ParticipantPermission,
+    ) -> PartyToParticipant {
+        PartyToParticipant {
+            party: party_id.to_string(),
+            threshold: 2,
+            participants: hosts
+                .iter()
+                .map(|uid| HostingParticipant {
+                    participant_uid: (*uid).to_string(),
+                    permission: permission as i32,
+                    ..Default::default()
+                })
+                .collect(),
+            ..Default::default()
+        }
+    }
+
+    /// A fake participant whose head state holds the seeded party with the
+    /// owners k1, k2 and k3, hosted by `mapping`.
+    async fn participant_with(
+        party_id: &CantonId,
+        mapping: PartyToParticipant,
+    ) -> Result<(FakeAdminApi, TestNode)> {
+        let fake = FakeAdminApi::start(vec![]).await?;
+        fake.publish_namespace(
+            2,
+            DecentralizedNamespaceDefinition {
+                decentralized_namespace: party_id.namespace.to_hex(),
+                threshold: 2,
+                owners: owners(&["k1", "k2", "k3"]),
+            },
+        );
+        fake.publish_p2p(5, mapping);
+        let node = fake.node(SoftwareKeys::Allowed, false).await?;
+        Ok((fake, node))
+    }
+
+    /// The whole step, with the chain read from a participant. The new host
+    /// row takes the permission that the chain head gives the new member.
+    #[sqlx::test(migrator = "MIGRATOR")]
+    async fn the_step_records_what_the_participants_head_confirms(pool: SqlitePool) -> Result {
+        let party_id = seed(&pool).await?;
+        let new_member = CantonId::parse(NEW)?;
+
+        let (_fake, node) = participant_with(
+            &party_id,
+            mapping_of(
+                &party_id,
+                &[NODE1, NODE2, NEW],
+                ParticipantPermission::Observation,
+            ),
+        )
+        .await?;
+        let recorded =
+            record_new_member_owner_key(&node.config, &pool, &party_id, &new_member, "k3").await?;
+
+        assert_eq!(recorded, AddedMemberRecord::Recorded);
+        let row = new_member_row(&pool, &party_id)
+            .await?
+            .ok_or_else(|| anyhow::anyhow!("no row for the new member"))?;
+        assert_eq!(row.owner_key.as_deref(), Some("k3"));
+        assert_eq!(row.permission, "observation");
+        Ok(())
+    }
+
+    /// The same step against a participant whose head does not host the new
+    /// member yet. The step fails, so the coordinator logs a warning, and
+    /// nothing is written.
+    #[sqlx::test(migrator = "MIGRATOR")]
+    async fn the_step_records_nothing_the_participants_head_does_not_confirm(
+        pool: SqlitePool,
+    ) -> Result {
+        let party_id = seed(&pool).await?;
+        let new_member = CantonId::parse(NEW)?;
+
+        let (_fake, node) = participant_with(
+            &party_id,
+            mapping_of(
+                &party_id,
+                &[NODE1, NODE2],
+                ParticipantPermission::Confirmation,
+            ),
+        )
+        .await?;
+        let error = record_new_member_owner_key(&node.config, &pool, &party_id, &new_member, "k3")
+            .await
+            .err()
+            .ok_or_else(|| anyhow::anyhow!("a member the head does not host was recorded"))?;
+
+        assert!(format!("{error:#}").contains("does not host"), "{error:#}");
+        assert!(new_member_row(&pool, &party_id).await?.is_none());
+        let claim = pool
+            .get_dec_party_owners(&party_id)
+            .await?
+            .into_iter()
+            .find(|owner| owner.owner_key == "k3");
+        assert!(claim.is_none(), "an owner row was written: {claim:?}");
         Ok(())
     }
 

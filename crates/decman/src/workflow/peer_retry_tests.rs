@@ -30,11 +30,17 @@ async fn run_commands(kind: WorkflowKind, commands: Vec<Message>) -> Result<Peer
     run_commands_on(node, PeerRow::in_progress(kind), commands).await
 }
 
+/// The participant id of the scripted coordinator.
+const COORDINATOR: &str =
+    "coordinator::1220bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
+
 /// The peer's own `workflow_runs` row, as its operator left it.
 struct PeerRow {
     kind: WorkflowKind,
     status: &'static str,
     dec_party_id: Option<String>,
+    /// The accepted invitation, as `insert_peer_run` stores it.
+    config_json: String,
 }
 
 impl PeerRow {
@@ -43,6 +49,7 @@ impl PeerRow {
             kind,
             status: "inprogress",
             dec_party_id: None,
+            config_json: "{}".to_string(),
         }
     }
 }
@@ -66,15 +73,16 @@ async fn run_commands_with_route(
     let kind = row.kind;
     let db = crate::db::connect(&node.db_path()).await?;
     crate::db::MIGRATOR.run(&db).await?;
-    let keys = NoiseKeypair::generate();
     tokio::fs::create_dir_all(node.data_dir()).await?;
-    keys.save_to_file(node.key_file_path()).await?;
+    // A test that stands up the node's own peers saves the node's key first,
+    // so that those peers can derive its pre-shared key.
+    let keys = crate::noise::load_or_generate_keypair(node.key_file_path()).await?;
 
     let coordinator_keys = NoiseKeypair::generate();
     let psk = *coordinator_keys.derive_psk(&keys.public_key);
     let listener = TcpListener::bind("127.0.0.1:0").await?;
     let coordinator = Peer {
-        participant_id: CantonId::parse(&format!("coordinator::1220{}", "b".repeat(64)))?,
+        participant_id: CantonId::parse(COORDINATOR)?,
         name: "Scripted coordinator".into(),
         address: "127.0.0.1".into(),
         port: listener.local_addr()?.port(),
@@ -87,11 +95,12 @@ async fn run_commands_with_route(
          (instance_name, kind, role, status, current_step, step_index, step_total,
           config_json, expected_peers_json, completed_peers_json, created_at, updated_at,
           dec_party_id)
-         VALUES (?, ?, 'Peer', ?, 'Active', 0, 1, '{}', '[]', '[]', 0, 0, ?)",
+         VALUES (?, ?, 'Peer', ?, 'Active', 0, 1, ?, '[]', '[]', 0, 0, ?)",
     )
     .bind(&instance)
     .bind(kind.as_str())
     .bind(row.status)
+    .bind(row.config_json)
     .bind(row.dec_party_id)
     .execute(&db)
     .await?;
@@ -466,6 +475,7 @@ async fn awaiting_retirement(
         kind: WorkflowKind::Kick,
         status,
         dec_party_id: Some(party.to_string()),
+        config_json: "{}".to_string(),
     };
     Ok((fake, node, row))
 }
@@ -790,5 +800,526 @@ async fn lost_add_party_ack_recovers_from_reopened_receipt_database() -> Result 
         restarted.completions, 0,
         "restart must use the persisted receipt"
     );
+    Ok(())
+}
+
+/// The members, keys and chain state of a party on a fake Canton node, for
+/// peer runs that check owner keys.
+mod owner_keys {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    use canton_proto_rs::com::digitalasset::canton::{
+        crypto::v30::{SigningKeyUsage, SigningKeysWithThreshold, SigningPublicKey},
+        protocol::v30::{
+            DecentralizedNamespaceDefinition, PartyToParticipant, SignedTopologyTransaction,
+            TopologyMapping, TopologyTransaction, enums, party_to_participant::HostingParticipant,
+            topology_mapping,
+        },
+        version::v1::{UntypedVersionedMessage, untyped_versioned_message},
+    };
+    use prost::Message as _;
+
+    use super::*;
+    use crate::{
+        db::{
+            rows::{DecPartyParticipantRow, DecPartyRow},
+            schema::{Commitable, SchemaRead, SchemaWrite},
+        },
+        signing::{
+            custody::SoftwareKeys,
+            fake_admin_api::{FakeAdminApi, TestNode, VaultKey},
+        },
+        workflow::{
+            onboarding::steps::generate_keys::encode_keys_payload, storage::identity_kinds,
+        },
+    };
+
+    pub(super) fn member(name: &str, digit: char) -> Result<CantonId> {
+        CantonId::parse(&format!("{name}::1220{}", digit.to_string().repeat(64)))
+    }
+
+    /// A namespace key, as the vault reports one.
+    fn namespace_key(seed: u8) -> SigningPublicKey {
+        SigningPublicKey {
+            usage: vec![SigningKeyUsage::Namespace as i32],
+            ..VaultKey::software("namespace", seed).public_key
+        }
+    }
+
+    fn daml_key(seed: u8) -> SigningPublicKey {
+        VaultKey::software("daml", seed).public_key
+    }
+
+    /// The owner fingerprint of member `seed`.
+    pub(super) fn owner(seed: u8) -> String {
+        utils::compute_fingerprint(&namespace_key(seed)).to_string()
+    }
+
+    pub(super) fn party() -> Result<CantonId> {
+        CantonId::parse(&format!("party::1220{}", "7".repeat(64)))
+    }
+
+    pub(super) fn dns(
+        serial: u32,
+        threshold: u32,
+        owners: &[u8],
+    ) -> Result<(u32, DecentralizedNamespaceDefinition)> {
+        Ok((
+            serial,
+            DecentralizedNamespaceDefinition {
+                decentralized_namespace: party()?.namespace.to_hex(),
+                threshold: i32::try_from(threshold)?,
+                owners: owners.iter().map(|seed| owner(*seed)).collect(),
+            },
+        ))
+    }
+
+    /// The party hosted by `hosts`, with member `seed + 10`'s Daml key for
+    /// each `(host, seed)`.
+    pub(super) fn p2p(threshold: u32, hosts: &[(&CantonId, u8)]) -> Result<PartyToParticipant> {
+        Ok(PartyToParticipant {
+            party: party()?.to_string(),
+            threshold,
+            participants: hosts
+                .iter()
+                .map(|(uid, _)| HostingParticipant {
+                    participant_uid: uid.to_string(),
+                    permission: enums::ParticipantPermission::Confirmation as i32,
+                    onboarding: None,
+                })
+                .collect(),
+            party_signing_keys: Some(SigningKeysWithThreshold {
+                keys: hosts.iter().map(|(_, seed)| daml_key(seed + 10)).collect(),
+                threshold,
+            }),
+        })
+    }
+
+    /// A proposal at `serial`, as the coordinator ships it.
+    pub(super) fn proposal(serial: u32, mapping: topology_mapping::Mapping) -> Vec<u8> {
+        let transaction = TopologyTransaction {
+            operation: enums::TopologyChangeOp::AddReplace as i32,
+            serial,
+            mapping: Some(TopologyMapping {
+                mapping: Some(mapping),
+            }),
+        };
+        utils::encode_length_prefixed_message(&SignedTopologyTransaction {
+            transaction: UntypedVersionedMessage {
+                version: 30,
+                wrapper: Some(untyped_versioned_message::Wrapper::Data(
+                    transaction.encode_to_vec(),
+                )),
+            }
+            .encode_to_vec(),
+            ..Default::default()
+        })
+    }
+
+    /// A node on `fake`, its database migrated and its Noise key saved.
+    pub(super) async fn node(fake: &FakeAdminApi) -> Result<(TestNode, SqlitePool, NoiseKeypair)> {
+        let node = fake.node(SoftwareKeys::Allowed, false).await?;
+        let db = crate::db::connect(&node.config.db_path()).await?;
+        crate::db::MIGRATOR.run(&db).await?;
+        tokio::fs::create_dir_all(node.config.data_dir()).await?;
+        let keys = NoiseKeypair::generate();
+        keys.save_to_file(node.config.key_file_path()).await?;
+        Ok((node, db, keys))
+    }
+
+    /// Cache the party with `hosts` as `(participant, owner key on record)`
+    /// and `owners` as its owner set, and record this node's own keys as
+    /// member `own_seed`.
+    pub(super) async fn cache_party(
+        db: &SqlitePool,
+        self_id: &CantonId,
+        own_seed: u8,
+        owners: &[u8],
+        hosts: &[(&CantonId, Option<u8>)],
+    ) -> Result {
+        let party = party()?;
+        let mut tx = db.begin_transaction().await?;
+        tx.upsert_dec_party(&DecPartyRow {
+            party_id: party.to_string(),
+            prefix: party.prefix.clone(),
+            threshold: 2,
+            updated_at: 0,
+            my_owner_key: None,
+            confirmation_threshold: None,
+        })
+        .await?;
+        let owners: Vec<String> = owners.iter().map(|seed| owner(*seed)).collect();
+        tx.replace_dec_party_owners(&party, &owners).await?;
+        let rows: Vec<DecPartyParticipantRow> = hosts
+            .iter()
+            .map(|(uid, seed)| DecPartyParticipantRow {
+                dec_party_id: party.to_string(),
+                participant_uid: uid.to_string(),
+                permission: "confirmation".to_string(),
+                owner_key: seed.map(owner),
+                signing_key: None,
+            })
+            .collect();
+        tx.replace_dec_party_participants(&party, &rows).await?;
+        Commitable::commit(tx).await?;
+        record_keys(db, self_id, own_seed).await
+    }
+
+    /// Record member `seed`'s key bundle as `member`'s identity row.
+    pub(super) async fn record_keys(db: &SqlitePool, member: &CantonId, seed: u8) -> Result {
+        db.write_identity(
+            &party()?,
+            identity_kinds::PEER_PUBLIC_KEYS,
+            &member.to_string(),
+            &encode_keys_payload(&namespace_key(seed), &daml_key(seed + 10)),
+        )
+        .await
+    }
+
+    /// A peer of this node that answers each owner-key request with
+    /// `owner_keys`, listed in the node's peer table as `participant`.
+    pub(super) async fn answering_peer(
+        db: &SqlitePool,
+        node_keys: &NoiseKeypair,
+        participant: &CantonId,
+        owner_keys: serde_json::Value,
+    ) -> Result<(Arc<AtomicUsize>, tokio::task::JoinHandle<()>)> {
+        let peer_keys = NoiseKeypair::generate();
+        let psk = *peer_keys.derive_psk(&node_keys.public_key);
+        let answer =
+            Message::new(MessageType::OwnerKeys, serde_json::to_vec(&owner_keys)?).to_bytes();
+        let listener = TcpListener::bind("127.0.0.1:0").await?;
+        let port = listener.local_addr()?.port();
+        let asked = Arc::new(AtomicUsize::new(0));
+        let counter = asked.clone();
+        let server = tokio::spawn(async move {
+            while let Ok((socket, _)) = listener.accept().await {
+                let counter = counter.clone();
+                let answer = answer.clone();
+                tokio::spawn(async move {
+                    let respond = move |_: &[u8], _: hyper::Request<Body>| {
+                        counter.fetch_add(1, Ordering::SeqCst);
+                        let response = Response::new(Body::from(answer.clone()));
+                        async move { Ok::<_, hyper::Error>(response) }
+                    };
+                    let responder = Responder::new(move |_: &[u8]| Some(psk));
+                    let _ = hyper_noise::server::serve_http(socket, responder, respond, None).await;
+                });
+            }
+        });
+        let mut tx = db.begin_transaction().await?;
+        tx.insert_peer(&Peer {
+            participant_id: participant.clone(),
+            name: "answering peer".into(),
+            address: "127.0.0.1".into(),
+            port,
+            public_key: peer_keys.public_key_hex(),
+            party: None,
+        })
+        .await?;
+        Commitable::commit(tx).await?;
+        Ok((asked, server))
+    }
+
+    pub(super) fn asked(counter: &AtomicUsize) -> usize {
+        counter.load(Ordering::SeqCst)
+    }
+
+    /// The owner key on record for `participant`, read from the node's
+    /// database after its run closed it.
+    pub(super) async fn recorded_key(
+        node: &TestNode,
+        participant: &CantonId,
+    ) -> Result<Option<String>> {
+        let db = crate::db::connect(&node.config.db_path()).await?;
+        let key = db
+            .get_dec_party_participants(&party()?)
+            .await?
+            .into_iter()
+            .find(|row| row.participant_uid == participant.to_string())
+            .and_then(|row| row.owner_key);
+        db.close().await;
+        Ok(key)
+    }
+
+    /// The participant that claims `owner_key` on the node's record.
+    pub(super) async fn claimant(node: &TestNode, owner_key: &str) -> Result<Option<String>> {
+        let db = crate::db::connect(&node.config.db_path()).await?;
+        let claim = db
+            .get_dec_party_owners(&party()?)
+            .await?
+            .into_iter()
+            .find(|row| row.owner_key == owner_key)
+            .and_then(|row| row.participant_uid);
+        db.close().await;
+        Ok(claim)
+    }
+}
+
+/// A kick of node2 (member 3) from a party of this node (member 1), the
+/// coordinator (member 2), node2 and node3 (member 4). This node has no
+/// owner key on record for node3, so its check refuses until a refresh
+/// fills one in. node3 answers owner-key requests with `node3_answers`.
+struct KickFixture {
+    _fake: crate::signing::fake_admin_api::FakeAdminApi,
+    node: crate::signing::fake_admin_api::TestNode,
+    node3: CantonId,
+    asked: Arc<std::sync::atomic::AtomicUsize>,
+    _peer: tokio::task::JoinHandle<()>,
+    row: PeerRow,
+    sign_kick: Message,
+}
+
+async fn kick_fixture(node3_answers: serde_json::Value) -> Result<KickFixture> {
+    use canton_proto_rs::com::digitalasset::canton::protocol::v30::topology_mapping::Mapping;
+    use owner_keys::*;
+
+    let fake = crate::signing::fake_admin_api::FakeAdminApi::start(vec![]).await?;
+    let (node, db, keys) = node(&fake).await?;
+    let me = node.config.participant_id().clone();
+    let coordinator = CantonId::parse(COORDINATOR)?;
+    let (node2, node3) = (member("node2", '2')?, member("node3", '3')?);
+    let party = party()?;
+
+    let (serial, head_dns) = dns(2, 3, &[1, 2, 3, 4])?;
+    fake.publish_namespace(i32::try_from(serial)?, head_dns);
+    fake.publish_p2p(
+        5,
+        p2p(3, &[(&me, 1), (&coordinator, 2), (&node2, 3), (&node3, 4)])?,
+    );
+    cache_party(
+        &db,
+        &me,
+        1,
+        &[1, 2, 3, 4],
+        &[
+            (&me, Some(1)),
+            (&coordinator, Some(2)),
+            (&node2, None),
+            (&node3, None),
+        ],
+    )
+    .await?;
+    let (asked, peer) = answering_peer(&db, &keys, &node3, node3_answers).await?;
+    db.close().await;
+
+    let row = PeerRow {
+        kind: WorkflowKind::Kick,
+        status: "inprogress",
+        dec_party_id: Some(party.to_string()),
+        config_json: serde_json::json!({
+            "participants": [me.to_string(), node3.to_string()],
+            "participant_id": node2.to_string(),
+            "namespace_fingerprint": owner(3),
+            "new_threshold": 2,
+        })
+        .to_string(),
+    };
+    let config = serde_json::to_vec(&kick::KickConfig::new(
+        party,
+        Some(node2),
+        owner(3),
+        2,
+        None,
+        3,
+        "coordinator-run".to_string(),
+    ))?;
+    let (serial, kick_dns) = dns(3, 2, &[1, 2, 4])?;
+    let dns_proposal = proposal(serial, Mapping::DecentralizedNamespaceDefinition(kick_dns));
+    let p2p_proposal = proposal(
+        6,
+        Mapping::PartyToParticipant(p2p(2, &[(&me, 1), (&coordinator, 2), (&node3, 4)])?),
+    );
+    let sign_kick = Message::new(
+        MessageType::SignKick,
+        utils::encode_length_prefixed(&[&config, &dns_proposal, &p2p_proposal]),
+    );
+    Ok(KickFixture {
+        _fake: fake,
+        node,
+        node3,
+        asked,
+        _peer: peer,
+        row,
+        sign_kick,
+    })
+}
+
+/// The kick check of the real peer loop, on stale owner records. A refresh
+/// that cannot fill the missing record leaves the refusal in place. The
+/// peer asks its peers once in the whole run, however often the
+/// coordinator retries. Its refusal names this node first and ends with
+/// what the operator should do.
+#[tokio::test]
+async fn a_kick_refused_on_owner_records_refreshes_once_per_run() -> Result {
+    let fixture = kick_fixture(serde_json::json!([])).await?;
+    let me = fixture.node.config.participant_id().clone();
+
+    let run = run_commands_on(
+        fixture.node.config.clone(),
+        fixture.row,
+        vec![fixture.sign_kick; MAX_CONSECUTIVE_STEP_FAILURES],
+    )
+    .await?;
+
+    let error = run
+        .result
+        .as_ref()
+        .err()
+        .map(|e| format!("{e:#}"))
+        .ok_or_else(|| anyhow::anyhow!("the peer signed a kick it cannot check"))?;
+    let owner = owner_keys::owner(3);
+    let node3 = &fixture.node3;
+    assert!(
+        error.contains(&format!(
+            "(SignKick): {me} refuses the coordinator's kick proposals: Cannot tell whether \
+             owner key {owner} belongs to host {node3}"
+        )),
+        "{error}"
+    );
+    assert!(
+        error.ends_with(". Refresh /decentralized-parties on this node and retry"),
+        "{error}"
+    );
+    assert_eq!(
+        owner_keys::asked(&fixture.asked),
+        1,
+        "the peer must ask its peers for owner keys exactly once per run"
+    );
+    assert_eq!(run.polls.len(), MAX_CONSECUTIVE_STEP_FAILURES);
+    assert_reported(&run, WorkflowKind::Kick);
+    Ok(())
+}
+
+/// The refresh fills the missing record from node3's answer. The check that
+/// follows passes, and the peer signs the kick in the same attempt.
+#[tokio::test]
+async fn a_refresh_that_fills_the_record_lets_the_kick_check_pass() -> Result {
+    let party = owner_keys::party()?.to_string();
+    let node3_key = owner_keys::owner(4);
+    let fixture =
+        kick_fixture(serde_json::json!([{ "party_id": party, "owner_key": node3_key }])).await?;
+
+    let run = run_commands_on(
+        fixture.node.config.clone(),
+        fixture.row,
+        vec![fixture.sign_kick],
+    )
+    .await?;
+
+    run.result?;
+    assert_eq!(
+        run.completions, 1,
+        "the peer did not send its kick signatures"
+    );
+    assert_eq!(owner_keys::asked(&fixture.asked), 1);
+    assert_eq!(
+        owner_keys::recorded_key(&fixture.node, &fixture.node3).await?,
+        Some(node3_key)
+    );
+    Ok(())
+}
+
+/// A refusal that does not rest on the owner records asks no peer.
+#[tokio::test]
+async fn a_kick_refused_on_its_shape_asks_no_peer() -> Result {
+    use canton_proto_rs::com::digitalasset::canton::protocol::v30::topology_mapping::Mapping;
+
+    let mut fixture = kick_fixture(serde_json::json!([])).await?;
+    let me = fixture.node.config.participant_id().clone();
+    let (serial, mut repeated) = owner_keys::dns(3, 2, &[1, 2, 4])?;
+    repeated.owners[2] = repeated.owners[0].clone();
+    let items = utils::decode_length_prefixed(&fixture.sign_kick.payload, 3)?;
+    fixture.sign_kick.payload = utils::encode_length_prefixed(&[
+        &items[0],
+        &owner_keys::proposal(serial, Mapping::DecentralizedNamespaceDefinition(repeated)),
+        &items[2],
+    ]);
+
+    let run = run_commands_on(
+        fixture.node.config.clone(),
+        fixture.row,
+        vec![fixture.sign_kick; MAX_CONSECUTIVE_STEP_FAILURES],
+    )
+    .await?;
+
+    let error = run
+        .result
+        .as_ref()
+        .err()
+        .map(|e| format!("{e:#}"))
+        .ok_or_else(|| anyhow::anyhow!("the peer signed a DNS that repeats an owner"))?;
+    assert!(
+        error.contains(&format!(
+            "{me} refuses the coordinator's kick proposals: DNS proposal repeats an owner \
+             namespace"
+        )),
+        "{error}"
+    );
+    assert_eq!(owner_keys::asked(&fixture.asked), 0);
+    Ok(())
+}
+
+/// A peer records nothing for the new member when an add-party completes.
+/// #716 tracks a secure peer record. The rule holds even when the chain
+/// head hosts the new member and lists its key as an owner, and the peer
+/// holds the new member's key bundle. The coordinator's step, run on the
+/// same node and chain, would record the key. So the peer's silence is the
+/// rule, not a failed read.
+#[tokio::test]
+async fn an_add_party_peer_records_no_owner_key_for_the_new_member() -> Result {
+    use owner_keys::*;
+
+    let fake = crate::signing::fake_admin_api::FakeAdminApi::start(vec![]).await?;
+    let (node, db, _keys) = node(&fake).await?;
+    let me = node.config.participant_id().clone();
+    let coordinator = CantonId::parse(COORDINATOR)?;
+    let new_member = member("node5", '5')?;
+    let party = party()?;
+
+    let (serial, head_dns) = dns(3, 2, &[1, 2, 5])?;
+    fake.publish_namespace(i32::try_from(serial)?, head_dns);
+    fake.publish_p2p(6, p2p(2, &[(&me, 1), (&coordinator, 2), (&new_member, 5)])?);
+    cache_party(
+        &db,
+        &me,
+        1,
+        &[1, 2],
+        &[(&me, Some(1)), (&coordinator, Some(2))],
+    )
+    .await?;
+    record_keys(&db, &new_member, 5).await?;
+    db.close().await;
+
+    let row = PeerRow {
+        kind: WorkflowKind::AddParty,
+        status: "inprogress",
+        dec_party_id: Some(party.to_string()),
+        config_json: serde_json::json!({
+            "participants": [me.to_string(), new_member.to_string()],
+            "new_participant_id": new_member.to_string(),
+            "new_threshold": 2,
+        })
+        .to_string(),
+    };
+    // No command: the coordinator disconnects the peer, as at Complete.
+    let run = run_commands_on(node.config.clone(), row, Vec::new()).await?;
+
+    run.result?;
+    assert_eq!(recorded_key(&node, &new_member).await?, None);
+    assert_eq!(claimant(&node, &owner(5)).await?, None);
+
+    let db = crate::db::connect(&node.config.db_path()).await?;
+    let control = crate::workflow::add_party::steps::record_new_member_owner_key(
+        &node.config,
+        &db,
+        &party,
+        &new_member,
+        &owner(5),
+    )
+    .await?;
+    db.close().await;
+    assert_eq!(control, crate::db::rows::AddedMemberRecord::Recorded);
+    assert_eq!(recorded_key(&node, &new_member).await?, Some(owner(5)));
     Ok(())
 }

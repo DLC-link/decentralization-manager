@@ -4497,6 +4497,49 @@ mod tests {
         Ok(())
     }
 
+    /// Each of the three refusals about the departing member ends with the
+    /// step that fixes stale records, once, and each is typed so that the
+    /// peer refreshes before it gives up.
+    #[tokio::test]
+    async fn each_departing_member_refusal_ends_with_the_refresh_hint() -> Result {
+        const HINT: &str = "Refresh /decentralized-parties on this node and retry";
+        let p2 = canton_id("p2", 2)?.to_string();
+        let p3 = canton_id("p3", 3)?.to_string();
+        let p4 = canton_id("p4", 4)?.to_string();
+
+        // p2 departs, but this node has another key on record for p2.
+        let other_key = host_kick(&["a", "b", "c"], (3, &["a", "b"]), "c", &owner_records()?).await;
+        // p2 departs with no record, and p3 claimed the named key.
+        let mut unrecorded = owner_records()?;
+        unrecorded.host_keys.remove(&p2);
+        let claimed = host_kick(&["a", "b", "c"], (3, &["a", "b"]), "c", &unrecorded).await;
+        // p4 hosts nothing and departs, and p3 claimed the named key.
+        let not_hosting =
+            owner_only_kick_as(&["a", "b"], 2, Some("c"), Some(&p4), &owner_records()?).await;
+
+        for (outcome, refusal) in [
+            (other_key, format!("this node has b on record for {p2}")),
+            (
+                claimed,
+                format!("no owner key on record for {p2} and has c on record as claimed by {p3}"),
+            ),
+            (
+                not_hosting,
+                format!("with {p4}, but this node has the key on record as claimed by {p3}"),
+            ),
+        ] {
+            let Err(error) = outcome else {
+                anyhow::bail!("accepted a kick that should refuse with {refusal:?}");
+            };
+            let text = error.to_string();
+            assert!(text.contains(&refusal), "{text}");
+            assert!(text.ends_with(&format!(". {HINT}")), "{text}");
+            assert_eq!(text.matches(HINT).count(), 1, "{text}");
+            assert!(is_owner_record_refusal(&error), "untyped refusal: {text}");
+        }
+        Ok(())
+    }
+
     /// The case that request 1 of #624 is for. p3 joined by an add-party and
     /// stays; the kick removes p2. A peer with no key on record for p3 cannot
     /// tell whether p2's named key is p3's, so it refuses with a typed

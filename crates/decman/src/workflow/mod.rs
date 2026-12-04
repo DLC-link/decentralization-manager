@@ -2748,19 +2748,102 @@ mod tests {
     /// A later attempt of the same run does not refresh again.
     #[tokio::test]
     async fn a_run_refreshes_its_owner_records_only_once() {
+        let checks = std::cell::Cell::new(0);
         let refreshes = std::cell::Cell::new(0);
         let mut refreshed = false;
-        for _ in 0..2 {
+        for expected_checks in [2, 3, 4] {
             let outcome = check_with_one_owner_refresh(
                 &mut refreshed,
-                || async { Err(record_refusal()) },
+                || {
+                    checks.set(checks.get() + 1);
+                    async { Err(record_refusal()) }
+                },
                 || async { refreshes.set(refreshes.get() + 1) },
             )
             .await;
             let refusal = outcome.expect_err("a record that stays missing still refuses");
             assert!(validation::is_owner_record_refusal(&refusal));
+            // The first attempt checks twice around its refresh. Each later
+            // attempt checks once, with no refresh.
+            assert_eq!(checks.get(), expected_checks);
         }
         assert_eq!(refreshes.get(), 1);
+    }
+
+    /// A check that passes costs no refresh and keeps the run's one refresh
+    /// for later.
+    #[tokio::test]
+    async fn a_passing_check_neither_refreshes_nor_checks_twice() -> Result {
+        let checks = std::cell::Cell::new(0);
+        let refreshes = std::cell::Cell::new(0);
+        let mut refreshed = false;
+        check_with_one_owner_refresh(
+            &mut refreshed,
+            || {
+                checks.set(checks.get() + 1);
+                async { Ok(()) }
+            },
+            || async { refreshes.set(refreshes.get() + 1) },
+        )
+        .await?;
+        assert_eq!((checks.get(), refreshes.get()), (1, 0));
+        assert!(!refreshed);
+        Ok(())
+    }
+
+    /// After the refresh, the second check decides. A record refusal that
+    /// turns into another refusal reports the other refusal, not the stale
+    /// first one.
+    #[tokio::test]
+    async fn the_check_after_the_refresh_decides_the_outcome() {
+        let checks = std::cell::Cell::new(0);
+        let mut refreshed = false;
+        let outcome = check_with_one_owner_refresh(
+            &mut refreshed,
+            || {
+                checks.set(checks.get() + 1);
+                let first = checks.get() == 1;
+                async move {
+                    if first {
+                        Err(record_refusal())
+                    } else {
+                        Err(anyhow::anyhow!("DNS proposal repeats an owner namespace"))
+                    }
+                }
+            },
+            || async {},
+        )
+        .await;
+        let error = outcome.expect_err("the second check refused");
+        assert_eq!(error.to_string(), "DNS proposal repeats an owner namespace");
+        assert!(!validation::is_owner_record_refusal(&error));
+        assert_eq!(checks.get(), 2);
+    }
+
+    /// A refusal that is not about the records does not use up the run's
+    /// one refresh. A record refusal later in the same run still refreshes.
+    #[tokio::test]
+    async fn another_refusal_keeps_the_runs_refresh_for_a_record_refusal() {
+        let refreshes = std::cell::Cell::new(0);
+        let mut refreshed = false;
+        let outcome = check_with_one_owner_refresh(
+            &mut refreshed,
+            || async { Err(anyhow::anyhow!("DNS proposal repeats an owner namespace")) },
+            || async { refreshes.set(refreshes.get() + 1) },
+        )
+        .await;
+        assert!(outcome.is_err());
+        assert_eq!(refreshes.get(), 0);
+
+        let outcome = check_with_one_owner_refresh(
+            &mut refreshed,
+            || async { Err(record_refusal()) },
+            || async { refreshes.set(refreshes.get() + 1) },
+        )
+        .await;
+        assert!(outcome.is_err());
+        assert_eq!(refreshes.get(), 1);
+        assert!(refreshed);
     }
 
     /// A refusal that the records do not decide gains nothing from a refresh.
