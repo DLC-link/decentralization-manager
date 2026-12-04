@@ -132,6 +132,13 @@ peer accepts. DecMan refuses to send a DAR to a peer while another run in
 progress already sends that DAR to that peer. The same check applies when you
 retry a run. Cancel the other run first, or wait until it ends.
 
+A Canton Coin transfer proposal can execute only while its mining round is
+open. The proposal names the round that was open when it was created. With the
+default 10-minute tick, that leaves about 10 to 20 minutes. Collect the
+confirmations and execute right away. If the round closes first, execute fails
+and tells you to cancel the proposal and propose again. One Canton Coin
+transfer spends at most 100 holdings.
+
 ## Next Steps
 
 - **Walk through onboarding, deploying contracts, and kicking a participant** —

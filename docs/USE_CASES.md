@@ -844,9 +844,9 @@ curl -X POST http://custodian-a:8080/governance/propose \
 
 > **UTXO timing risk**: The holdings referenced by `input_holding_cids` are captured at proposal creation time. If those holdings are spent before the proposal is executed, the transfer will fail. Mitigations: use dedicated holdings, keep confirmation timeouts short, and re-propose if holdings change.
 
-**Canton Coin.** Set `instrument_id` to `{ "admin": "<DSO party>", "id": "Amulet" }` and `expected_admin` to the DSO party. The node needs `DECPM_SCAN_URL`. DecMan asks scan for the factory and the choice context, and it replaces `transfer_factory_cid` with scan's factory. When `input_holding_cids` is empty, DecMan spends the 100 largest unlocked Canton Coin holdings of the governance party.
+**Canton Coin.** Set `instrument_id` to `{ "admin": "<DSO party>", "id": "Amulet" }` and `expected_admin` to the DSO party. Every member node that proposes or executes the transfer needs `DECPM_SCAN_URL`. DecMan asks scan for the factory and the choice context, and it replaces `transfer_factory_cid` with scan's factory. When `input_holding_cids` is empty, DecMan spends the 100 largest unlocked Canton Coin holdings of the governance party.
 
-> **Open mining round**: A Canton Coin proposal names the open mining round that was current when it was created. The proposal can execute only until that round closes. A round stays open for two ticks, so collect the confirmations and execute quickly. Execute refuses a proposal whose round has closed. Cancel that proposal and propose again.
+> **Open mining round**: A Canton Coin proposal names the open mining round that was current when it was created. The proposal can execute only until that round closes. A new round opens every tick, which is 10 minutes by default. A round stays open for two ticks, so a new proposal has about 10 to 20 minutes. Collect the confirmations and execute right away. Execute refuses a proposal whose round has closed. Cancel that proposal and propose again.
 
 ### Accept Incoming Transfer
 
