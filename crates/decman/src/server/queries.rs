@@ -2990,12 +2990,7 @@ pub async fn select_input_holdings(
     max_inputs: Option<usize>,
 ) -> Result<InputHoldings> {
     let raw = fetch_holding_views(config, party_id, token).await?;
-    Ok(pick_input_holdings(
-        raw,
-        instrument_admin,
-        instrument_id,
-        max_inputs,
-    ))
+    pick_input_holdings(raw, instrument_admin, instrument_id, max_inputs)
 }
 
 /// The holdings picked to fund a transfer.
@@ -3011,7 +3006,7 @@ fn pick_input_holdings(
     instrument_admin: &CantonId,
     instrument_id: &str,
     max_inputs: Option<usize>,
-) -> InputHoldings {
+) -> Result<InputHoldings> {
     let mut picked: Vec<HoldingView> = views
         .into_iter()
         .filter(|h| {
@@ -3024,10 +3019,16 @@ fn pick_input_holdings(
         picked.sort_by_key(|h| std::cmp::Reverse(h.amount));
         picked.truncate(max);
     }
-    InputHoldings {
-        total: picked.iter().map(|h| h.amount).sum(),
+    // Any package can claim to be a holding of any amount, so the sum
+    // saturates instead of overflowing.
+    let total = picked.iter().fold(DamlDecimal::ZERO.value(), |sum, h| {
+        sum.saturating_add(h.amount.value())
+    });
+    Ok(InputHoldings {
+        total: DamlDecimal::new(total)
+            .map_err(|e| anyhow::anyhow!("the holdings add up to no Daml decimal: {e}"))?,
         contract_ids: picked.into_iter().map(|h| h.contract_id).collect(),
-    }
+    })
 }
 
 /// Result of the per-party preapproval lookup. `utility` is the set of
@@ -3193,7 +3194,7 @@ mod tests {
             holding("00b", &dso, "Amulet", "3.0", false),
         ];
 
-        let picked = pick_input_holdings(views, &dso, "Amulet", None);
+        let picked = pick_input_holdings(views, &dso, "Amulet", None).expect("picks");
 
         assert_eq!(picked.contract_ids, ["00a", "00b"]);
         assert_eq!(
@@ -3212,12 +3213,32 @@ mod tests {
             holding("00mid", &dso, "Amulet", "7.25", false),
         ];
 
-        let picked = pick_input_holdings(views, &dso, "Amulet", Some(2));
+        let picked = pick_input_holdings(views, &dso, "Amulet", Some(2)).expect("picks");
 
         assert_eq!(picked.contract_ids, ["00big", "00mid"]);
         assert_eq!(
             picked.total,
             DamlDecimal::parse("47.25").expect("valid decimal")
+        );
+    }
+
+    /// A spoofed holding can claim the largest Daml amount. Several of them
+    /// must not overflow the sum and panic the propose request.
+    #[test]
+    fn pick_input_holdings_sums_huge_amounts_without_overflow() {
+        let dso = named_party("DSO");
+        let huge = "9999999999999999999999999999";
+        let views = (0..8)
+            .map(|i| holding(&format!("00spoof{i}"), &dso, "Amulet", huge, false))
+            .collect();
+
+        let picked = pick_input_holdings(views, &dso, "Amulet", Some(100)).expect("picks");
+
+        assert_eq!(picked.contract_ids.len(), 8);
+        assert!(
+            picked.total > DamlDecimal::parse(huge).expect("valid decimal"),
+            "{}",
+            picked.total
         );
     }
 
@@ -3237,11 +3258,15 @@ mod tests {
         };
 
         assert_eq!(
-            pick_input_holdings(views(), &dso, "Amulet", None).contract_ids,
+            pick_input_holdings(views(), &dso, "Amulet", None)
+                .expect("picks")
+                .contract_ids,
             ["00cc"]
         );
         assert_eq!(
-            pick_input_holdings(views(), &dso, "Amulet", Some(100)).contract_ids,
+            pick_input_holdings(views(), &dso, "Amulet", Some(100))
+                .expect("picks")
+                .contract_ids,
             ["00cc"]
         );
     }
