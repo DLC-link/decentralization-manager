@@ -424,6 +424,29 @@ mod tests {
         assert!(!message.contains("secret"), "{message}");
     }
 
+    /// An operator may put a login in `DECPM_SCAN_URL`. reqwest moves it into
+    /// the `Authorization` header before it sends, so the URL in its errors
+    /// carries no password. Nothing listens on port 1, so the connect fails.
+    #[tokio::test]
+    async fn a_failed_scan_call_does_not_repeat_a_login_in_the_url() {
+        let scan_url = "http://user:secret@127.0.0.1:1/api/scan";
+        let client = reqwest::Client::new();
+
+        let factory_err = fetch_transfer_factory(&client, scan_url, &factory_request())
+            .await
+            .expect_err("nothing listens");
+        let rounds_err = fetch_open_mining_rounds(&client, scan_url)
+            .await
+            .expect_err("nothing listens");
+
+        for err in [factory_err, rounds_err] {
+            let message = format!("{err:#}");
+            assert!(message.contains("Failed to reach the scan"), "{message}");
+            assert!(message.contains("127.0.0.1:1"), "{message}");
+            assert!(!message.contains("secret"), "{message}");
+        }
+    }
+
     #[tokio::test]
     async fn fetches_the_external_party_amulet_rules() {
         let scan = MockServer::start().await;
