@@ -154,7 +154,9 @@ open. The proposal names the round that was open when it was created. With the
 default 10-minute tick, that leaves about 10 to 20 minutes. Collect the
 confirmations and execute right away. If the round closes first, execute fails
 and tells you to cancel the proposal and propose again. One Canton Coin
-transfer spends at most 100 holdings.
+transfer spends at most 100 holdings. When DecMan picks the holdings, propose
+refuses a transfer that they cannot cover. DecMan does not check holdings that
+you pin yourself.
 
 ## Next Steps
 

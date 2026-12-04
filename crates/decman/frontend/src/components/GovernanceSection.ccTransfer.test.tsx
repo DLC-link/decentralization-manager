@@ -40,7 +40,7 @@ beforeEach(() => {
     if (url.includes("/transfer-factories")) {
       return ok({
         transfer_factories: [
-          { contract_id: "00amuletrules", expected_admin: dso },
+          { contract_id: "00externalpartyamuletrules", expected_admin: dso },
           { contract_id: "", expected_admin: cbtcAdmin },
         ],
       });
@@ -105,7 +105,7 @@ describe("canton coin transfer form", { timeout: 20_000 }, () => {
 
     expect(await postedProposal()).toEqual({
       type: "transfer",
-      transfer_factory_cid: "00amuletrules",
+      transfer_factory_cid: "00externalpartyamuletrules",
       expected_admin: dso,
       receiver,
       amount: "10.5",

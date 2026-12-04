@@ -7269,9 +7269,10 @@ mod canton_coin_propose_tests {
 
     const NS: &str = "1220c4010d6883f367c7f45d55b2449501620130f9b21e96379f17dea455ac7a5892";
     const FACTORY_PATH: &str = "/registry/transfer-instruction/v1/transfer-factory";
-    /// The synthetic factory `/transfer-factories` offers for Canton Coin, which
-    /// the form sends as `transfer_factory_cid`. It is the `AmuletRules`
-    /// contract, so scan's context names it as `amulet-rules`.
+    /// The `transfer_factory_cid` a caller sends. Propose replaces it with
+    /// scan's factory whatever it is. The tests send the `AmuletRules` cid,
+    /// which older forms sent and which scan's context names as
+    /// `amulet-rules`.
     const SYNTHETIC_FACTORY: &str = "00amuletrules";
     const SCAN_FACTORY: &str = "00externalpartyamuletrules";
     const OPEN_ROUND: &str = "00openround";
