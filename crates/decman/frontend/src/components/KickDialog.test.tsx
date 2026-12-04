@@ -155,7 +155,13 @@ describe("KickDialog owner key display", () => {
   it("does not display a cached key that is no longer an owner", () => {
     mockedFetch.mockResolvedValue(new Response(JSON.stringify({ parties: [] }), { status: 200 }));
     renderDialog({ participantUid: claimant, hosting: true, ownerKeys: ["current-key"] });
-    expect((screen.getByLabelText("Namespace Fingerprint (Owner Key)") as HTMLInputElement).value).toBe("");
+    const field = screen.getByLabelText("Namespace Fingerprint (Owner Key)") as HTMLInputElement;
+    expect(field.value).toBe("");
+    expect(field.disabled).toBe(true);
+    expect(screen.getByText("Owner key is stale — waiting for cache resolution")).toBeTruthy();
+    expect((screen.getByRole("button", { name: "Kick Participant" }) as HTMLButtonElement).disabled).toBe(true);
+    fireEvent.click(screen.getByRole("button", { name: "Kick Participant" }));
+    expect(mockedFetch.mock.calls.some(([url]) => String(url).endsWith("/kick"))).toBe(false);
   });
 
   it("ignores a stale owner key returned by polling", async () => {
@@ -166,7 +172,11 @@ describe("KickDialog owner key display", () => {
     await act(async () => {
       resolvePoll(new Response(JSON.stringify({ parties: [{ party_id: partyId, owners: ["different-key"], participants: [{ participant_uid: claimant, owner_key: ownerKey }] }] }), { status: 200 }));
     });
-    expect((screen.getByLabelText("Namespace Fingerprint (Owner Key)") as HTMLInputElement).value).toBe("manual-key");
+    const field = screen.getByLabelText("Namespace Fingerprint (Owner Key)") as HTMLInputElement;
+    expect(field.value).toBe("");
+    expect(field.disabled).toBe(true);
+    expect((screen.getByRole("button", { name: "Kick Participant" }) as HTMLButtonElement).disabled).toBe(true);
+    expect(screen.getByText("Owner key is stale — waiting for cache resolution")).toBeTruthy();
   });
 
   it("does not offer manual entry for an owner-only target without a key", () => {
@@ -174,5 +184,28 @@ describe("KickDialog owner key display", () => {
     renderDialog({ participantUid: claimant, hosting: false, unresolved: true });
     expect((screen.getByLabelText("Namespace Fingerprint (Owner Key)") as HTMLInputElement).disabled).toBe(true);
     expect(screen.queryByText(/Leave blank to resolve/)).toBeNull();
+  });
+});
+
+
+describe("KickDialog without an owner cache", () => {
+  it("displays and uses the cached host key when owners are empty", async () => {
+    mockedFetch.mockResolvedValue(new Response("{}", { status: 202 }));
+    renderDialog({ participantUid: claimant, hosting: true, ownerKeys: [] });
+    expect((screen.getByLabelText("Namespace Fingerprint (Owner Key)") as HTMLInputElement).value).toBe(ownerKey);
+    expect(screen.getByText("The DNS owner key that will be removed")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Kick Participant" }));
+    expect((await postedKick()).participant_id).toBe(claimant);
+  });
+
+  it("accepts a polled host key when owners are empty", async () => {
+    mockedFetch.mockImplementation(async (url) => new Response(
+      String(url).endsWith("/kick") ? "{}" : JSON.stringify({ parties: [{ party_id: partyId, owners: [], participants: [{ participant_uid: claimant, owner_key: ownerKey }] }] }),
+      { status: 200 },
+    ));
+    renderDialog({ participantUid: claimant, hosting: true, unresolved: true, ownerKeys: [] });
+    await waitFor(() => expect((screen.getByLabelText("Namespace Fingerprint (Owner Key)") as HTMLInputElement).value).toBe(ownerKey));
+    fireEvent.click(screen.getByRole("button", { name: "Kick Participant" }));
+    expect((await postedKick()).participant_id).toBe(claimant);
   });
 });
