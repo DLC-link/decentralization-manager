@@ -53,7 +53,7 @@ async fn run_commands_on(
     row: PeerRow,
     commands: Vec<Message>,
 ) -> Result<PeerRun> {
-    run_commands_with_route(node, row, commands, None).await
+    run_commands_with_route(node, row, commands, None, None).await
 }
 
 async fn run_commands_with_route(
@@ -61,6 +61,7 @@ async fn run_commands_with_route(
     row: PeerRow,
     commands: Vec<Message>,
     route: Option<Arc<NoiseServer<AddPartyStep>>>,
+    receipt_path: Option<std::path::PathBuf>,
 ) -> Result<PeerRun> {
     let kind = row.kind;
     let db = crate::db::connect(&node.db_path()).await?;
@@ -102,10 +103,12 @@ async fn run_commands_with_route(
     let server_polls = polls.clone();
     let server_completions = completions.clone();
     let server_reports = reports.clone();
+    let route = Arc::new(tokio::sync::Mutex::new(route));
     let server = tokio::spawn(async move {
         loop {
             let (socket, _) = listener.accept().await?;
             let route = route.clone();
+            let receipt_path = receipt_path.clone();
             let commands = commands.clone();
             let polls = server_polls.clone();
             let completions = server_completions.clone();
@@ -115,6 +118,7 @@ async fn run_commands_with_route(
                 Responder::new(move |_: &[u8]| Some(psk)),
                 move |_: &[u8], request: hyper::Request<Body>| {
                     let route = route.clone();
+                    let receipt_path = receipt_path.clone();
                     let commands = commands.clone();
                     let polls = polls.clone();
                     let completions = completions.clone();
@@ -122,16 +126,40 @@ async fn run_commands_with_route(
                     async move {
                         let bytes = hyper::body::to_bytes(request.into_body()).await?;
                         let message = Message::from_bytes(&bytes)?;
-                        if let Some(route) = route {
+                        if message.msg_type == MessageType::Health {
+                            let reply = Message::new(MessageType::HealthResponse, serde_json::to_vec(&serde_json::json!({"participant_id":"test", "in_workflow":false, "workflow":null, "version":"1.17.1", "features":[crate::consts::ADD_PARTY_DISCONNECT_ACK]}))?);
+                            return Ok::<_, anyhow::Error>(Response::new(Body::from(reply.to_bytes())));
+                        }
+                        if message.msg_type == MessageType::AddPartyReceipt {
+                            let reply = if let Some(path) = receipt_path.as_ref() {
+                                let db = crate::db::connect(path).await?;
+                                let peer = format!("peer::1220{}", "a".repeat(64));
+                                let valid = crate::server::validate_add_party_receipt(&db, Some(&peer), &message).await.is_ok();
+                                db.close().await;
+                                Message::new_empty(if valid { MessageType::Ack } else { MessageType::Error })
+                            } else {
+                                Message::new_empty(MessageType::Error)
+                            };
+                            return Ok::<_, anyhow::Error>(Response::new(Body::from(reply.to_bytes())));
+                        }
+                        let mut active_route = route.lock().await;
+                        if let Some(route) = active_route.as_ref() {
                             if message.msg_type == MessageType::GetNextCommand {
                                 tokio::time::sleep(Duration::from_secs(3)).await;
                             }
+                            let terminal = message.msg_type == MessageType::StatusUpdate
+                                && message.payload == add_party::COMPLETION_STATUS;
                             let reply = route
                                 .handle_command(
                                     CantonId::parse(&format!("peer::1220{}", "a".repeat(64)))?,
                                     message,
                                 )
                                 .await?;
+                            let reply = if terminal && receipt_path.is_some() {
+                                assert_eq!(reply.msg_type, MessageType::Ack);
+                                active_route.take();
+                                Message::new_empty(MessageType::Error)
+                            } else { reply };
                             return Ok::<_, anyhow::Error>(Response::new(Body::from(
                                 reply.to_bytes(),
                             )));
@@ -153,11 +181,18 @@ async fn run_commands_with_route(
                                 .pop_front()
                                 .unwrap_or_else(|| Message::new_empty(MessageType::Disconnect))
                         } else {
-                            completions.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                            let attempt =
+                                completions.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                             // A status update waits for an ack; other reports
                             // take any reply.
                             if message.msg_type == MessageType::StatusUpdate {
-                                Message::new_empty(MessageType::Ack)
+                                if receipt_path.is_some()
+                                    || (message.payload == add_party::COMPLETION_STATUS && attempt == 0)
+                                {
+                                    Message::new_empty(MessageType::Error)
+                                } else {
+                                    Message::new_empty(MessageType::Ack)
+                                }
                             } else {
                                 Message::new_empty(MessageType::Wait)
                             }
@@ -573,7 +608,7 @@ async fn a_peer_cancelled_during_a_retry_backoff_signs_nothing_more() -> Result 
 }
 
 #[tokio::test]
-async fn add_party_peer_acknowledges_disconnect_before_exiting() -> Result {
+async fn add_party_peer_retries_failed_completion_ack_before_exiting() -> Result {
     let run = run_commands(
         WorkflowKind::AddParty,
         vec![Message::new_empty(MessageType::Disconnect)],
@@ -581,8 +616,8 @@ async fn add_party_peer_acknowledges_disconnect_before_exiting() -> Result {
     .await?;
     run.result?;
     assert_eq!(
-        run.completions, 1,
-        "Disconnect must receive an acknowledgement"
+        run.completions, 2,
+        "Disconnect must retry the rejected acknowledgement"
     );
     assert!(run.reports.is_empty());
     Ok(())
@@ -632,6 +667,7 @@ async fn delayed_add_party_peer_and_coordinator_both_complete(db: sqlx::SqlitePo
         PeerRow::in_progress(WorkflowKind::AddParty),
         vec![],
         Some(server),
+        None,
     ));
     tokio::time::sleep(Duration::from_millis(2500)).await;
     assert!(
@@ -646,5 +682,93 @@ async fn delayed_add_party_peer_and_coordinator_both_complete(db: sqlx::SqlitePo
     run.result?;
     assert!(run.reports.is_empty());
     tokio::time::timeout(Duration::from_secs(2), coordinator).await???;
+    Ok(())
+}
+
+#[tokio::test]
+async fn lost_add_party_ack_recovers_from_reopened_receipt_database() -> Result {
+    let database_root = tempfile::tempdir()?;
+    let database_path = database_root.path().join("coordinator.sqlite");
+    let db = crate::db::connect(&database_path).await?;
+    crate::db::MIGRATOR.run(&db).await?;
+    let root = tempfile::tempdir()?;
+    let mut node = NodeConfig::default().with_root_dir(root.path());
+    let peer = CantonId::parse(&format!("peer::1220{}", "a".repeat(64)))?;
+    node.node.participant_id = Some(peer.clone());
+    let coordinator_root = tempfile::tempdir()?;
+    let coordinator_node = NodeConfig::default().with_root_dir(coordinator_root.path());
+    tokio::fs::create_dir_all(coordinator_node.data_dir()).await?;
+    NoiseKeypair::generate()
+        .save_to_file(coordinator_node.key_file_path())
+        .await?;
+    sqlx::query(
+        "INSERT INTO workflow_runs (instance_name, kind, role, status,
+        current_step, step_index, step_total, config_json, expected_peers_json,
+        completed_peers_json, created_at, updated_at)
+        VALUES ('coordinator-run', 'AddParty', 'Coordinator', 'inprogress', 'Complete',
+        13, 14, '{}', ?, '[]', 0, 0)",
+    )
+    .bind(serde_json::to_string(&vec![peer])?)
+    .execute(&db)
+    .await?;
+    let query = Message::new_empty(MessageType::AddPartyReceipt).with_instance("coordinator-run");
+    let peer_id = node.node.participant_id.as_ref().unwrap().to_string();
+    assert!(
+        crate::server::validate_add_party_receipt(&db, Some(&peer_id), &query)
+            .await
+            .is_err()
+    );
+    let server = Arc::new(
+        NoiseServer::new(
+            coordinator_node.clone(),
+            NetworkConfig::default(),
+            db.clone(),
+            "coordinator-run".into(),
+            AddPartyStep::WaitingForPeers,
+            None,
+            Arc::new(tokio::sync::RwLock::new(std::collections::HashMap::new())),
+        )
+        .await?,
+    );
+    let state = server.get_workflow_state();
+    let coordinator_db = db.clone();
+    let coordinator = tokio::spawn(async move {
+        add_party::coordinator::wait_for_completion_acknowledgements(&state, &coordinator_db).await
+    });
+    let peer = tokio::spawn(run_commands_with_route(
+        node,
+        PeerRow::in_progress(WorkflowKind::AddParty),
+        vec![],
+        Some(server),
+        Some(database_path.clone()),
+    ));
+    tokio::time::sleep(Duration::from_millis(2500)).await;
+    assert!(
+        !coordinator.is_finished(),
+        "the coordinator exits before the delayed peer"
+    );
+    assert!(
+        !peer.is_finished(),
+        "the peer must remain delayed beyond two seconds"
+    );
+    let run = tokio::time::timeout(Duration::from_secs(10), peer).await???;
+    run.result?;
+    assert!(run.reports.is_empty());
+    tokio::time::timeout(Duration::from_secs(2), coordinator).await???;
+    db.close().await;
+    let reopened = crate::db::connect(&database_path).await?;
+    let reconstructed = NoiseServer::new(
+        coordinator_node,
+        NetworkConfig::default(),
+        reopened.clone(),
+        "coordinator-run".into(),
+        AddPartyStep::WaitingForPeers,
+        None,
+        Arc::new(tokio::sync::RwLock::new(std::collections::HashMap::new())),
+    )
+    .await?;
+    crate::server::validate_add_party_receipt(&reopened, Some(&peer_id), &query).await?;
+    drop(reconstructed);
+    reopened.close().await;
     Ok(())
 }

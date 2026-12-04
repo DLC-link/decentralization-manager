@@ -130,7 +130,9 @@ pub const ROTATE_KEY: &str = "rotate-key";
 /// Health reply lists them, so a coordinator can refuse a run that a peer
 /// would refuse, before it invites anyone. Every build reports the same
 /// version until a release bumps it, so the version cannot tell them apart.
-pub const FEATURES: &[&str] = &[OWNER_ONLY_KICK, ROTATE_KEY];
+pub const ADD_PARTY_DISCONNECT_ACK: &str = "add-party-disconnect-ack";
+
+pub const FEATURES: &[&str] = &[OWNER_ONLY_KICK, ROTATE_KEY, ADD_PARTY_DISCONNECT_ACK];
 
 /// Retry budget for the peer's decline notification to the coordinator.
 ///
