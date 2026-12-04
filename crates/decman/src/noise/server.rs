@@ -944,7 +944,10 @@ impl<S: WorkflowStep + 'static> NoiseServer<S> {
                     validate_uploaded_signature(&dns).context(InvalidSignatureProtobuf)?;
                 let _: SignedTopologyTransaction =
                     validate_uploaded_signature(&p2p).context(InvalidSignatureProtobuf)?;
-            } else if command == MessageType::SignClearOnboarding {
+            } else if matches!(
+                command,
+                MessageType::SignClearOnboarding | MessageType::SignRotateKey
+            ) {
                 let _: SignedTopologyTransaction =
                     validate_uploaded_signature(payload).context(InvalidSignatureProtobuf)?;
             }
@@ -1547,7 +1550,7 @@ mod tests {
                 &before,
                 &peer(1),
                 MessageType::RotateKeySignatures,
-                b"signed by p1",
+                &[3, 10, 1, 1],
             )
             .await?;
             assert_eq!(reply, MessageType::Ack);
@@ -1565,7 +1568,7 @@ mod tests {
                 &after,
                 &peer(2),
                 MessageType::RotateKeySignatures,
-                b"signed by p2",
+                &[3, 10, 1, 2],
             )
             .await?;
             assert_eq!(state.current_step().await, RotateKeyStep::Submit);
@@ -1575,8 +1578,8 @@ mod tests {
                 .await?;
             stored.sort();
             let mut expected = vec![
-                (peer(1).to_string(), b"signed by p1".to_vec()),
-                (peer(2).to_string(), b"signed by p2".to_vec()),
+                (peer(1).to_string(), vec![3, 10, 1, 1]),
+                (peer(2).to_string(), vec![3, 10, 1, 2]),
             ];
             expected.sort();
             assert_eq!(stored, expected);

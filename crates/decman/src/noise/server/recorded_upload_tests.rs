@@ -1164,3 +1164,16 @@ async fn rejected_signature_preserves_existing_artifacts(db: SqlitePool) -> Resu
     }
     Ok(())
 }
+
+#[sqlx::test(migrator = "MIGRATOR")]
+async fn invalid_rotation_signatures_allow_corrected_replay(db: SqlitePool) -> Result {
+    rejects_invalid_protobuf(
+        db,
+        RotateKeyStep::SignProposal,
+        MessageType::RotateKeySignatures,
+        artifact_kinds::SIGNED_ROTATE_KEY_P2P,
+        &[&[0], &[2, 32, 1], &[3, 10, 1, 1, 0]],
+        &PAIR[..4],
+    )
+    .await
+}
