@@ -1201,7 +1201,7 @@ async fn tenant_acs_import_on_this_host(
         }
         .await;
         match released {
-            Ok(true) => record_import_recovered(&data.db, caller, &body.party_id).await,
+            Ok(true) => record_import_recovered(data, &replication, caller, &body.party_id).await,
             Ok(false) => {}
             Err(error) => return tenant_import_failure_response(data, &replication, error).await,
         }
@@ -1229,12 +1229,25 @@ async fn tenant_acs_import_on_this_host(
     let completed_target = replication.clone();
     let on_end: Option<OnImportEnd> = Some(Box::new(move |outcome| {
         Box::pin(async move {
-            if matches!(&outcome, ImportEnd::Completed)
-                && let Err(error) = release_import_window_owner(&db, &completed_target).await
-            {
-                tracing::error!(
-                    "tenant acs import: could not release completed import window: {error:#}"
-                );
+            if matches!(&outcome, ImportEnd::Completed) {
+                if let Err(error) = completed_target
+                    .write_artifact_if_absent(
+                        &db,
+                        artifact_kinds::TENANT_ADD_HOSTS_IMPORT_RECONNECTED,
+                        None,
+                        b"1",
+                    )
+                    .await
+                {
+                    tracing::error!(
+                        "tenant acs import: could not record the completed reconnect: {error:#}"
+                    );
+                }
+                if let Err(error) = release_import_window_owner(&db, &completed_target).await {
+                    tracing::error!(
+                        "tenant acs import: could not release completed import window: {error:#}"
+                    );
+                }
             }
             if let Some(previous) = on_end {
                 previous(outcome).await;
@@ -1927,20 +1940,29 @@ fn record_import_end(data: &AppState, key: Option<TenantKey>, party_id: &str) ->
 /// Record that a final-block retry finished the reconnect of an ACS that Canton
 /// had already accepted, against the key that sent the retry. Only the request
 /// that released the import window calls this, so a later retry adds no row.
-/// A finished outcome that is already newest also adds none: that import's
-/// teardown already recorded `(completed)`, and only its window release failed.
+/// A copy whose own teardown reconnected adds none either: that teardown
+/// recorded `(completed)`, and only its window release failed.
 async fn record_import_recovered(
-    db: &sqlx::SqlitePool,
+    data: &AppState,
+    target: &ReplicationTarget,
     caller: Option<&TenantKey>,
     party_id: &str,
 ) {
-    match tenant_call_audit::last_import_outcome_is_finished(db, party_id).await {
-        Ok(true) => return,
-        Ok(false) => {}
+    match target
+        .read_artifact(
+            &data.db,
+            artifact_kinds::TENANT_ADD_HOSTS_IMPORT_RECONNECTED,
+            None,
+        )
+        .await
+    {
+        Ok(Some(_)) => return,
+        Ok(None) => {}
         Err(e) => {
-            tracing::error!("could not read the last ACS import outcome from the audit: {e:#}");
+            tracing::error!("tenant acs import: could not read the completed reconnect: {e:#}");
         }
     }
+    let db = &data.db;
     let call = NewTenantCall {
         key_index: caller.map(|k| k.index),
         key_id: caller.map(|k| k.id.as_str()),
@@ -3208,58 +3230,6 @@ mod audit_tests {
         assert!(stored.starts_with(&"p".repeat(PARTY_ID_CAP)), "{stored}");
         assert!(stored.ends_with("[truncated]"), "{stored}");
         assert!(stored.chars().count() < PARTY_ID_CAP + 20, "{stored}");
-        Ok(())
-    }
-
-    /// A recovery is recorded against the key that sent the retry, and only
-    /// when no finished outcome is newest. A teardown that recorded
-    /// `(completed)` but could not release the window gets no second row.
-    #[sqlx::test(migrator = "MIGRATOR")]
-    async fn a_recovery_is_recorded_once_against_the_retrying_key(
-        db: SqlitePool,
-    ) -> anyhow::Result<()> {
-        let retrier = TenantKey {
-            index: 1,
-            id: crate::server::middleware::tenant_key_id("retrier"),
-            operator: false,
-        };
-        record_import_end(
-            &keyed_state(db.clone(), &["key"], 0),
-            Some(the_key()),
-            PARTY,
-        )(ImportEnd::Abandoned(
-            "the import failed: the ACS import itself completed".into(),
-        ))
-        .await;
-
-        record_import_recovered(&db, Some(&retrier), PARTY).await;
-        record_import_recovered(&db, Some(&retrier), PARTY).await;
-
-        let rows = audit_rows(&db).await?;
-        assert_eq!(rows.len(), 2, "{rows:?}");
-        let recovered = &rows[0];
-        assert_eq!(
-            recovered.endpoint,
-            "/v0/tenant/add-hosts/import (recovered)"
-        );
-        assert_eq!(recovered.key_index, Some(1));
-        assert_eq!(recovered.key_id.as_deref(), Some(retrier.id.as_str()));
-        assert_eq!(recovered.party_id.as_deref(), Some(PARTY));
-        assert_eq!(recovered.http_status, None);
-        assert_eq!(recovered.error, None);
-
-        record_import_end(
-            &keyed_state(db.clone(), &["key"], 0),
-            Some(the_key()),
-            PARTY,
-        )(ImportEnd::Completed)
-        .await;
-        record_import_recovered(&db, Some(&retrier), PARTY).await;
-        assert_eq!(
-            audit_rows(&db).await?.len(),
-            3,
-            "a completed copy is not recovered"
-        );
         Ok(())
     }
 

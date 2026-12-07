@@ -153,26 +153,6 @@ pub async fn insert_call(db: &SqlitePool, call: &NewTenantCall<'_>) -> Result<i6
     Ok(id)
 }
 
-/// Whether the newest import outcome row for `party_id` already records a
-/// finished import, as `(completed)` or `(recovered)`. An `(abandoned)` row,
-/// or no outcome row at all, gives `false`.
-///
-/// # Errors
-/// Returns an error if the read fails.
-pub async fn last_import_outcome_is_finished(db: &SqlitePool, party_id: &str) -> Result<bool> {
-    let newest: Option<String> = sqlx::query_scalar(
-        "SELECT endpoint FROM tenant_call_audit WHERE party_id = ? AND endpoint IN (?, ?, ?) \
-         ORDER BY id DESC LIMIT 1",
-    )
-    .bind(capped(party_id, PARTY_ID_CAP))
-    .bind(TenantEndpoint::AcsImportCompleted.as_str())
-    .bind(TenantEndpoint::AcsImportAbandoned.as_str())
-    .bind(TenantEndpoint::AcsImportRecovered.as_str())
-    .fetch_optional(db)
-    .await?;
-    Ok(newest.is_some_and(|endpoint| endpoint != TenantEndpoint::AcsImportAbandoned.as_str()))
-}
-
 /// The newest `limit` calls, for one party or for all, newest first. The party
 /// filter is capped like the stored party id, so it finds a capped row.
 ///
@@ -361,38 +341,6 @@ mod tests {
         assert_eq!(ids(list(&db, None, 10).await?), vec![last, other, first]);
         assert_eq!(ids(list(&db, Some(PARTY), 10).await?), vec![last, first]);
         assert!(list(&db, Some("carol::1220ee"), 10).await?.is_empty());
-        Ok(())
-    }
-
-    /// Only the newest outcome row of the party counts. Other rows, and other
-    /// parties, do not.
-    #[sqlx::test(migrator = "MIGRATOR")]
-    async fn the_last_import_outcome_decides_whether_it_finished(db: SqlitePool) -> Result {
-        let finished = || last_import_outcome_is_finished(&db, PARTY);
-        assert!(!finished().await?, "no outcome yet");
-
-        insert_call(&db, &call(TenantEndpoint::AcsImportCompleted)).await?;
-        assert!(finished().await?);
-        insert_call(&db, &call(TenantEndpoint::AcsImportAbandoned)).await?;
-        assert!(!finished().await?, "a newer copy was abandoned");
-        for later in [
-            TenantEndpoint::AcsImportStart,
-            TenantEndpoint::AcsImportEnd,
-            TenantEndpoint::Execute,
-        ] {
-            insert_call(&db, &call(later)).await?;
-        }
-        insert_call(
-            &db,
-            &NewTenantCall {
-                party_id: Some("bob::1220dd"),
-                ..call(TenantEndpoint::AcsImportRecovered)
-            },
-        )
-        .await?;
-        assert!(!finished().await?, "calls and other parties do not count");
-        insert_call(&db, &call(TenantEndpoint::AcsImportRecovered)).await?;
-        assert!(finished().await?);
         Ok(())
     }
 
