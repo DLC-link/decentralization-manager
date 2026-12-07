@@ -454,6 +454,12 @@ async fn run_peer(
                 // a dead coordinator forever. The counter resets on any real
                 // reply above, so a slow resume rides through.
                 if matches!(&e, NoiseError::BadStatusCode(code, _) if code.as_u16() == 503) {
+                    if peer_kind == WorkflowKind::AddParty
+                        && client.verify_add_party_receipt().await.is_ok()
+                    {
+                        tracing::info!("Recovered AddParty completion from its durable receipt");
+                        break;
+                    }
                     consecutive_errors = 0;
                     consecutive_no_workflow += 1;
                     if consecutive_no_workflow >= MAX_CONSECUTIVE_NO_WORKFLOW_POLLS {

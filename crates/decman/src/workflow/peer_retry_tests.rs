@@ -164,6 +164,11 @@ async fn run_commands_with_route(
                                 reply.to_bytes(),
                             )));
                         }
+                        if receipt_path.is_some() && message.msg_type == MessageType::GetNextCommand {
+                            return Ok::<_, anyhow::Error>(Response::builder()
+                                .status(503)
+                                .body(Body::empty())?);
+                        }
                         let reply = if message.msg_type == MessageType::DeclineInvitation {
                             reports
                                 .lock()
@@ -736,7 +741,7 @@ async fn lost_add_party_ack_recovers_from_reopened_receipt_database() -> Result 
         add_party::coordinator::wait_for_completion_acknowledgements(&state, &coordinator_db).await
     });
     let peer = tokio::spawn(run_commands_with_route(
-        node,
+        node.clone(),
         PeerRow::in_progress(WorkflowKind::AddParty),
         vec![],
         Some(server),
@@ -770,5 +775,20 @@ async fn lost_add_party_ack_recovers_from_reopened_receipt_database() -> Result 
     crate::server::validate_add_party_receipt(&reopened, Some(&peer_id), &query).await?;
     drop(reconstructed);
     reopened.close().await;
+    // A restarted peer has no in-memory Disconnect and must recover from its first 503 poll.
+    let restarted = run_commands_with_route(
+        node,
+        PeerRow::in_progress(WorkflowKind::AddParty),
+        vec![],
+        None,
+        Some(database_path),
+    )
+    .await?;
+    restarted.result?;
+    assert!(restarted.reports.is_empty());
+    assert_eq!(
+        restarted.completions, 0,
+        "restart must use the persisted receipt"
+    );
     Ok(())
 }
