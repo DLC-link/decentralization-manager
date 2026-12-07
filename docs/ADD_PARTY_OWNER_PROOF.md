@@ -8,7 +8,7 @@ A re-host can prove its existing owner key. Missing or unsupported proofs preser
 
 ## Implementation specification
 
-The statement uses a versioned domain and length-prefixed fields. Existing Ed25519 and P256 dependencies verify signatures. The verifier checks the namespace fingerprint against the claimed owner before recording.
+The statement uses a versioned domain and length-prefixed fields. It binds SHA-256 digests of both transactions to keep the signing input below the KMS limit. Existing Ed25519 and P256 dependencies verify signatures. The verifier checks the namespace fingerprint against the claimed owner before recording.
 
 Optional configuration fields negotiate proof version 1 without changing the Noise wire version. The coordinator persists the upload for recovery and forwards the proof to peers. Peers compare it against their locally accepted transactions. Recording reads the confirmed chain head and atomically claims both topology serials before updating the snapshot and owner claim. Neither serial may decrease. The update preserves this node’s own cached owner key.
 
