@@ -3887,6 +3887,99 @@ mod tests {
         })
     }
 
+    #[sqlx::test(migrator = "crate::db::MIGRATOR")]
+    async fn a_rehost_record_allows_kicking_another_host_without_owner_requests(
+        db: SqlitePool,
+    ) -> Result {
+        use crate::db::{
+            rows::{DecPartyParticipantRow, DecPartyRow, DecPartyTopologyVersion},
+            schema::{Commitable, SchemaWrite},
+        };
+        let party = canton_id("party", 9)?;
+        let returning = canton_id("p1", 1)?.to_string();
+        let departing = canton_id("p2", 2)?.to_string();
+        let owners = vec!["a".to_string(), "b".to_string(), "c".to_string()];
+        let row = DecPartyRow {
+            party_id: party.to_string(),
+            prefix: "party".into(),
+            threshold: 2,
+            confirmation_threshold: Some(2),
+            updated_at: 1,
+            my_owner_key: None,
+        };
+        let mut participants = vec![
+            DecPartyParticipantRow {
+                dec_party_id: party.to_string(),
+                participant_uid: returning.clone(),
+                permission: "submission".into(),
+                owner_key: None,
+                signing_key: None,
+            },
+            DecPartyParticipantRow {
+                dec_party_id: party.to_string(),
+                participant_uid: departing.clone(),
+                permission: "submission".into(),
+                owner_key: Some("b".into()),
+                signing_key: None,
+            },
+        ];
+        let mut tx = db.begin_transaction().await?;
+        tx.upsert_dec_party(&row).await?;
+        tx.replace_dec_party_owners(&party, &owners).await?;
+        tx.replace_dec_party_participants(&party, &participants)
+            .await?;
+        tx.advance_dec_party_topology_version(
+            &party,
+            DecPartyTopologyVersion {
+                namespace_serial: 2,
+                p2p_serial: 4,
+            },
+        )
+        .await?;
+        Commitable::commit(tx).await?;
+        participants[1].owner_key = None;
+        let mut tx = db.begin_transaction().await?;
+        assert!(
+            tx.record_dec_party_owner_after_add(
+                &row,
+                DecPartyTopologyVersion {
+                    namespace_serial: 2,
+                    p2p_serial: 5
+                },
+                &owners,
+                &participants,
+                &returning,
+                "a"
+            )
+            .await?
+        );
+        Commitable::commit(tx).await?;
+        let records = OwnerRecords {
+            host_keys: db
+                .get_dec_party_participants(&party)
+                .await?
+                .into_iter()
+                .filter_map(|row| row.owner_key.map(|key| (row.participant_uid, key)))
+                .collect(),
+            claims: db
+                .get_dec_party_owners(&party)
+                .await?
+                .into_iter()
+                .filter_map(|row| row.participant_uid.map(|uid| (row.owner_key, uid)))
+                .collect(),
+        };
+        assert_eq!(
+            records.host_keys.get(&departing).map(String::as_str),
+            Some("b")
+        );
+        assert_eq!(
+            records.host_keys.get(&returning).map(String::as_str),
+            Some("a")
+        );
+        // The real kick validation consumes the cache, without a remote OwnerKeys boundary.
+        host_kick(&["a", "b", "c"], (3, &["a", "c"]), "b", &records).await
+    }
+
     async fn owner_only_kick(
         proposed_owners: &[&str],
         proposed_keys: u8,

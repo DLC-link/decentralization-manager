@@ -355,6 +355,18 @@ pub trait Commitable {
         confirmation_threshold: Option<i64>,
     ) -> Result<bool>;
 
+    /// Cache a confirmed snapshot and a verified new member's owner claim.
+    /// A newer cached DNS or P2P serial leaves every row unchanged.
+    async fn record_dec_party_owner_after_add(
+        &mut self,
+        party: &DecPartyRow,
+        version: DecPartyTopologyVersion,
+        owners: &[String],
+        participants: &[DecPartyParticipantRow],
+        participant_uid: &str,
+        owner_key: &str,
+    ) -> Result<bool>;
+
     /// Replace all owners for a decentralized party. An owner that stays
     /// keeps the participant that claimed it.
     async fn replace_dec_party_owners(&mut self, party_id: &CantonId, owners: &[String]) -> Result;

@@ -942,7 +942,12 @@ impl<S: WorkflowStep + 'static> NoiseServer<S> {
                     | MessageType::SignAddParty
                     | MessageType::SignChangeThreshold
             ) {
-                let (dns, p2p) = split_signed_pair(payload)?;
+                let pair = if command == MessageType::SignAddParty {
+                    crate::workflow::add_party::owner_proof::signature_pair(payload)?
+                } else {
+                    payload.to_vec()
+                };
+                let (dns, p2p) = split_signed_pair(&pair)?;
                 let _: SignedTopologyTransaction =
                     validate_uploaded_signature(&dns).context(InvalidSignatureProtobuf)?;
                 let _: SignedTopologyTransaction =

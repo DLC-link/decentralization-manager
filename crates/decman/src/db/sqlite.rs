@@ -1201,6 +1201,62 @@ impl Commitable for sqlx::Transaction<'static, sqlx::Sqlite> {
         Ok(true)
     }
 
+    async fn record_dec_party_owner_after_add(
+        &mut self,
+        party: &DecPartyRow,
+        version: DecPartyTopologyVersion,
+        owners: &[String],
+        participants: &[DecPartyParticipantRow],
+        participant_uid: &str,
+        owner_key: &str,
+    ) -> Result<bool> {
+        let party_id = CantonId::parse(&party.party_id)?;
+        anyhow::ensure!(
+            owners.iter().any(|key| key == owner_key),
+            "Proven key is not an owner"
+        );
+        anyhow::ensure!(
+            participants
+                .iter()
+                .any(|member| member.participant_uid == participant_uid),
+            "Proven participant does not host the party"
+        );
+        if !self
+            .advance_dec_party_topology_version(&party_id, version)
+            .await?
+        {
+            return Ok(false);
+        }
+        let cached_owner: Option<String> =
+            sqlx::query_scalar("SELECT my_owner_key FROM dec_party WHERE party_id = ?")
+                .bind(&party.party_id)
+                .fetch_optional(&mut **self)
+                .await?
+                .flatten();
+        let snapshot = DecPartyRow {
+            party_id: party.party_id.clone(),
+            prefix: party.prefix.clone(),
+            threshold: party.threshold,
+            updated_at: party.updated_at,
+            my_owner_key: party.my_owner_key.clone().or(cached_owner),
+            confirmation_threshold: party.confirmation_threshold,
+        };
+        self.upsert_dec_party(&snapshot).await?;
+        self.replace_dec_party_owners(&party_id, owners).await?;
+        self.replace_dec_party_participants(&party_id, participants)
+            .await?;
+        if let Some(refusal) =
+            owner_key_refusal(self, &party.party_id, owner_key, participant_uid).await?
+        {
+            anyhow::bail!("Proven owner claim conflicts with cached claim: {refusal:?}");
+        }
+        self.update_owner_claim(&party_id, owner_key, participant_uid)
+            .await?;
+        self.update_participant_owner_key(&party_id, participant_uid, owner_key)
+            .await?;
+        Ok(true)
+    }
+
     async fn replace_dec_party_owners(&mut self, party_id: &CantonId, owners: &[String]) -> Result {
         let party_id_str = party_id.to_string();
         // An owner that stays keeps its claim. The live Canton fetch carries
@@ -2671,6 +2727,241 @@ mod tests {
                 .is_empty()
         );
 
+        Ok(())
+    }
+
+    #[sqlx::test(migrator = "MIGRATOR")]
+    async fn add_record_rejects_a_snapshot_older_in_either_component(pool: SqlitePool) -> Result {
+        let party = test_dec_party("net-a");
+        let party_id = CantonId::parse(&party.party_id)?;
+        let mut tx = pool.begin_transaction().await?;
+        tx.upsert_dec_party(&party).await?;
+        assert!(
+            tx.advance_dec_party_topology_version(
+                &party_id,
+                super::DecPartyTopologyVersion {
+                    namespace_serial: 4,
+                    p2p_serial: 4
+                }
+            )
+            .await?
+        );
+        Commitable::commit(tx).await?;
+        let participants = vec![DecPartyParticipantRow {
+            dec_party_id: party.party_id.clone(),
+            participant_uid: "member".into(),
+            permission: "submission".into(),
+            owner_key: None,
+            signing_key: None,
+        }];
+        for (namespace_serial, p2p_serial) in [(3, 5), (5, 3)] {
+            let mut tx = pool.begin_transaction().await?;
+            assert!(
+                !tx.record_dec_party_owner_after_add(
+                    &party,
+                    super::DecPartyTopologyVersion {
+                        namespace_serial,
+                        p2p_serial
+                    },
+                    &["owner".into()],
+                    &participants,
+                    "member",
+                    "owner"
+                )
+                .await?
+            );
+            Commitable::commit(tx).await?;
+            assert!(pool.get_dec_party_participants(&party_id).await?.is_empty());
+            assert!(pool.get_dec_party_owners(&party_id).await?.is_empty());
+        }
+        Ok(())
+    }
+
+    #[sqlx::test(migrator = "MIGRATOR")]
+    async fn older_discovery_cannot_delete_proven_add_record(pool: SqlitePool) -> Result {
+        let party = test_dec_party("net-a");
+        let party_id = CantonId::parse(&party.party_id)?;
+        let participants = vec![DecPartyParticipantRow {
+            dec_party_id: party.party_id.clone(),
+            participant_uid: "new-member".to_string(),
+            permission: "submission".to_string(),
+            owner_key: None,
+            signing_key: None,
+        }];
+        let owners = vec!["new-owner".to_string()];
+        let mut tx = pool.begin_transaction().await?;
+        assert!(
+            tx.record_dec_party_owner_after_add(
+                &party,
+                super::DecPartyTopologyVersion {
+                    namespace_serial: 2,
+                    p2p_serial: 3
+                },
+                &owners,
+                &participants,
+                "new-member",
+                "new-owner",
+            )
+            .await?
+        );
+        Commitable::commit(tx).await?;
+        let mut discovery = pool.begin_transaction().await?;
+        assert!(
+            !discovery
+                .advance_dec_party_topology_version(
+                    &party_id,
+                    super::DecPartyTopologyVersion {
+                        namespace_serial: 1,
+                        p2p_serial: 2
+                    },
+                )
+                .await?
+        );
+        Commitable::commit(discovery).await?;
+        let mut incomparable = pool.begin_transaction().await?;
+        assert!(
+            !incomparable
+                .advance_dec_party_topology_version(
+                    &party_id,
+                    super::DecPartyTopologyVersion {
+                        namespace_serial: 1,
+                        p2p_serial: 4
+                    },
+                )
+                .await?
+        );
+        assert!(
+            !incomparable
+                .advance_dec_party_topology_version(
+                    &party_id,
+                    super::DecPartyTopologyVersion {
+                        namespace_serial: 3,
+                        p2p_serial: 2
+                    },
+                )
+                .await?
+        );
+        Commitable::commit(incomparable).await?;
+        assert_eq!(
+            pool.get_dec_party_participant_owner_key(&party_id, "new-member")
+                .await?,
+            Some("new-owner".to_string())
+        );
+        assert_eq!(
+            pool.get_dec_party_owners(&party_id).await?[0]
+                .participant_uid
+                .as_deref(),
+            Some("new-member")
+        );
+        Ok(())
+    }
+
+    #[sqlx::test(migrator = "MIGRATOR")]
+    async fn rehost_records_an_existing_owner_without_an_owner_add(pool: SqlitePool) -> Result {
+        let party = test_dec_party("net-a");
+        let party_id = CantonId::parse(&party.party_id)?;
+        let owners = vec!["existing-owner".to_string()];
+        let mut tx = pool.begin_transaction().await?;
+        let mut cached = test_dec_party("net-a");
+        cached.my_owner_key = Some("local-owner".to_string());
+        tx.upsert_dec_party(&cached).await?;
+        tx.replace_dec_party_owners(&party_id, &owners).await?;
+        assert!(
+            tx.advance_dec_party_topology_version(
+                &party_id,
+                super::DecPartyTopologyVersion {
+                    namespace_serial: 2,
+                    p2p_serial: 2
+                }
+            )
+            .await?
+        );
+        Commitable::commit(tx).await?;
+        let participants = vec![DecPartyParticipantRow {
+            dec_party_id: party.party_id.clone(),
+            participant_uid: "returning-member".to_string(),
+            permission: "submission".to_string(),
+            owner_key: None,
+            signing_key: None,
+        }];
+        let mut tx = pool.begin_transaction().await?;
+        assert!(
+            tx.record_dec_party_owner_after_add(
+                &party,
+                super::DecPartyTopologyVersion {
+                    namespace_serial: 2,
+                    p2p_serial: 3
+                },
+                &owners,
+                &participants,
+                "returning-member",
+                "existing-owner"
+            )
+            .await?
+        );
+        Commitable::commit(tx).await?;
+        let local_owner: Option<String> =
+            sqlx::query_scalar("SELECT my_owner_key FROM dec_party WHERE party_id = ?")
+                .bind(&party.party_id)
+                .fetch_one(&pool)
+                .await?;
+        assert_eq!(local_owner.as_deref(), Some("local-owner"));
+        assert_eq!(
+            pool.get_dec_party_participant_owner_key(&party_id, "returning-member")
+                .await?,
+            Some("existing-owner".to_string())
+        );
+        Ok(())
+    }
+
+    #[sqlx::test(migrator = "MIGRATOR")]
+    async fn late_add_record_cannot_restore_a_kicked_member(pool: SqlitePool) -> Result {
+        let party = test_dec_party("net-a");
+        let party_id = CantonId::parse(&party.party_id)?;
+        let participants = vec![DecPartyParticipantRow {
+            dec_party_id: party.party_id.clone(),
+            participant_uid: "new-member".to_string(),
+            permission: "submission".to_string(),
+            owner_key: None,
+            signing_key: None,
+        }];
+        let mut tx = pool.begin_transaction().await?;
+        tx.upsert_dec_party(&party).await?;
+        assert!(
+            tx.update_dec_party_thresholds_after_kick(
+                &party_id,
+                super::DecPartyTopologyVersion {
+                    namespace_serial: 3,
+                    p2p_serial: 4
+                },
+                1,
+                None,
+            )
+            .await?
+        );
+        tx.delete_dec_party_participant(&party_id, "new-member")
+            .await?;
+        tx.delete_dec_party_owner(&party_id, "new-owner").await?;
+        Commitable::commit(tx).await?;
+        let mut late_add = pool.begin_transaction().await?;
+        assert!(
+            !late_add
+                .record_dec_party_owner_after_add(
+                    &party,
+                    super::DecPartyTopologyVersion {
+                        namespace_serial: 2,
+                        p2p_serial: 3
+                    },
+                    &["new-owner".to_string()],
+                    &participants,
+                    "new-member",
+                    "new-owner",
+                )
+                .await?
+        );
+        Commitable::commit(late_add).await?;
+        assert!(pool.get_dec_party_participants(&party_id).await?.is_empty());
+        assert!(pool.get_dec_party_owners(&party_id).await?.is_empty());
         Ok(())
     }
 

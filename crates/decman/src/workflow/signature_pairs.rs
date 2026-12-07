@@ -21,6 +21,13 @@ pub(crate) async fn save_signature_pairs(
     p2p_kind: &str,
 ) -> Result {
     for (peer_id, combined) in storage.list_artifacts(instance_name, upload_kind).await? {
+        let combined = if upload_kind
+            == crate::workflow::storage::artifact_kinds::ADD_PARTY_SIGNATURE_UPLOAD
+        {
+            crate::workflow::add_party::owner_proof::signature_pair(&combined)?
+        } else {
+            combined
+        };
         let (dns_blob, p2p_blob) = split_signed_pair(&combined)
             .with_context(|| format!("Failed to split {upload_kind} from peer {peer_id}"))?;
         storage
