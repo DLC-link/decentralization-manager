@@ -178,6 +178,19 @@ pub async fn run(f: &mut Fixture) -> anyhow::Result<()> {
             })
         })
         .then(
+            "P3 uploads a versioned owner proof",
+            Duration::from_secs(60),
+            |f, ctx| {
+                Box::pin(async move {
+                    let run = ctx.run.as_deref()?;
+                    crate::common::db::assert_add_party_owner_upload(f, run)
+                        .await
+                        .ok()?;
+                    Some(Ok(()))
+                })
+            },
+        )
+        .then(
             "add-party workflow reaches completed",
             // Longer than kick's budget: this flow has two topology rounds
             // (add + flag clearing), the ACS export/import, and Canton's
@@ -191,14 +204,8 @@ pub async fn run(f: &mut Fixture) -> anyhow::Result<()> {
         )
         .when(
             "uploaded owner proof reaches coordinator and peer caches",
-            |f, ctx| {
-                Box::pin(async move {
-                    crate::common::db::assert_add_party_owner_wiring(
-                        f,
-                        ctx.run.as_deref().context("missing AddParty run")?,
-                    )
-                    .await
-                })
+            |f, _| {
+                Box::pin(async move { crate::common::db::assert_add_party_owner_wiring(f).await })
             },
         )
         .then(

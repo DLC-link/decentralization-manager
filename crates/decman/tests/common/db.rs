@@ -653,8 +653,8 @@ pub async fn list_undismissed_terminal_runs(
     Ok(rows)
 }
 
-/// Inspect the real upload and cache writes before any refresh request.
-pub async fn assert_add_party_owner_wiring(f: &Fixture, run: &str) -> anyhow::Result<()> {
+/// Observe the transient upload before completion removes its artifact.
+pub async fn assert_add_party_owner_upload(f: &Fixture, run: &str) -> anyhow::Result<()> {
     let coordinator = open(&f.db_path(1)).await?;
     let payload: Vec<u8> = sqlx::query_scalar(
         "SELECT payload FROM workflow_artifacts WHERE instance_name = ? AND artifact_kind = 'add_party_signature_upload' AND peer_id = ?",
@@ -672,6 +672,12 @@ pub async fn assert_add_party_owner_wiring(f: &Fixture, run: &str) -> anyhow::Re
         .as_str()
         .context("upload has no proven participant")?;
     anyhow::ensure!(participant == f.p3.participant_id, "proof must identify P3");
+    Ok(())
+}
+
+/// Inspect the real upload and cache writes before any refresh request.
+pub async fn assert_add_party_owner_wiring(f: &Fixture) -> anyhow::Result<()> {
+    let participant = &f.p3.participant_id;
     let mut keys = Vec::new();
     for node in [1, 2] {
         let pool = open(&f.db_path(node)).await?;
