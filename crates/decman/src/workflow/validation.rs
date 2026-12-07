@@ -4540,14 +4540,12 @@ mod tests {
         Ok(())
     }
 
-    /// The case that request 1 of #624 is for. p3 joined by an add-party and
-    /// stays; the kick removes p2. A peer with no key on record for p3 cannot
-    /// tell whether p2's named key is p3's, so it refuses with a typed
-    /// refusal. Once a refresh records p3's key, the same kick passes.
+    /// p3 joined by an add-party and stays; the kick removes p2. A peer with
+    /// no key on record for p3 cannot tell whether p2's named key is p3's, so
+    /// it refuses with a typed refusal. Once p3's key is on record, as a
+    /// refresh writes it, the same kick passes.
     #[sqlx::test(migrator = "crate::db::MIGRATOR")]
-    async fn a_kick_passes_once_a_refresh_records_the_staying_members_key(
-        pool: SqlitePool,
-    ) -> Result {
+    async fn a_kick_passes_once_the_staying_members_key_is_on_record(pool: SqlitePool) -> Result {
         use crate::db::{
             rows::{DecPartyParticipantRow, DecPartyRow},
             schema::{Commitable, SchemaWrite},
