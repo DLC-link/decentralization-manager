@@ -32,7 +32,8 @@ pub enum TenantEndpoint {
     /// Block 1, which opens an import on the staged participant, or
     /// block 0, which does not exist.
     AcsImportStart,
-    /// A request that carried a final block, with the status it answered.
+    /// A request that carried a final block after block 1, with the status it
+    /// answered.
     /// A `200` means the import is finished on this host. The marker clear
     /// can still be pending, which only the response's `marker_cleared` says.
     AcsImportEnd,
@@ -45,9 +46,9 @@ pub enum TenantEndpoint {
     /// ACS: then only the reconnect or its health check failed.
     AcsImportAbandoned,
     /// A final-block retry reconnected the participant after Canton had
-    /// accepted the ACS in an abandoned attempt. The retry does not import
-    /// again. The row names the key that sent the retry and has no HTTP
-    /// status.
+    /// accepted the ACS. The first attempt was abandoned, or the node
+    /// restarted before it finished. The retry does not import again. The row
+    /// names the key that sent the retry and has no HTTP status.
     AcsImportRecovered,
     ThresholdAuthorize,
     ThresholdExecute,

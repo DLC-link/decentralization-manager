@@ -1229,7 +1229,14 @@ async fn tenant_acs_import_on_this_host(
     let completed_target = replication.clone();
     let on_end: Option<OnImportEnd> = Some(Box::new(move |outcome| {
         Box::pin(async move {
-            if matches!(&outcome, ImportEnd::Completed) {
+            let completed = matches!(&outcome, ImportEnd::Completed);
+            // The outcome row comes before the marker that says it exists. A
+            // crash in between can then add a `(recovered)` row, but it cannot
+            // leave the copy without a finished row.
+            if let Some(previous) = on_end {
+                previous(outcome).await;
+            }
+            if completed {
                 if let Err(error) = completed_target
                     .write_artifact_if_absent(
                         &db,
@@ -1248,9 +1255,6 @@ async fn tenant_acs_import_on_this_host(
                         "tenant acs import: could not release completed import window: {error:#}"
                     );
                 }
-            }
-            if let Some(previous) = on_end {
-                previous(outcome).await;
             }
         })
     }));
