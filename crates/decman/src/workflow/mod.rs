@@ -417,9 +417,23 @@ async fn run_peer(
 ) -> Result {
     let peer_kind = expectations.kind;
     if peer_kind == WorkflowKind::AddParty {
-        let response = client
-            .send_message(&crate::noise::Message::new_empty(MessageType::Health))
-            .await?;
+        let mut attempts = 0;
+        let response = loop {
+            match client
+                .send_message(&crate::noise::Message::new_empty(MessageType::Health))
+                .await
+            {
+                Ok(response) => break response,
+                Err(error) => {
+                    attempts += 1;
+                    if attempts >= 3 {
+                        return Err(error.into());
+                    }
+                    tracing::warn!(%error, attempts, "Retrying coordinator capability probe");
+                    tokio::time::sleep(tokio::time::Duration::from_secs(5)).await;
+                }
+            }
+        };
         let health = crate::server::health::classify_health_reply(&response);
         anyhow::ensure!(
             health
@@ -2703,7 +2717,7 @@ mod old_add_party_coordinator_tests {
         row: PeerRow,
         commands: Vec<Message>,
     ) -> Result<PeerRun> {
-        run_commands_with_route(node, row, commands, None, None).await
+        run_commands_with_route(node, row, commands, None, None, false).await
     }
 
     async fn run_commands_with_route(
@@ -2712,6 +2726,7 @@ mod old_add_party_coordinator_tests {
         commands: Vec<Message>,
         route: Option<Arc<NoiseServer<AddPartyStep>>>,
         receipt_path: Option<std::path::PathBuf>,
+        retry_health: bool,
     ) -> Result<PeerRun> {
         let kind = row.kind;
         let db = crate::db::connect(&node.db_path()).await?;
@@ -2755,8 +2770,14 @@ mod old_add_party_coordinator_tests {
         let server_reports = reports.clone();
         let route = Arc::new(tokio::sync::Mutex::new(route));
         let server = tokio::spawn(async move {
+            let mut dropped_probe = false;
             loop {
                 let (socket, _) = listener.accept().await?;
+                if retry_health && !dropped_probe {
+                    dropped_probe = true;
+                    drop(socket);
+                    continue;
+                }
                 let route = route.clone();
                 let receipt_path = receipt_path.clone();
                 let commands = commands.clone();
@@ -2777,7 +2798,7 @@ mod old_add_party_coordinator_tests {
                         let bytes = hyper::body::to_bytes(request.into_body()).await?;
                         let message = Message::from_bytes(&bytes)?;
                         if message.msg_type == MessageType::Health {
-                            let reply = Message::new(MessageType::HealthResponse, serde_json::to_vec(&serde_json::json!({"participant_id":"test", "in_workflow":false, "workflow":null, "version":"1.17.1", "features":[]}))?);
+                            let reply = Message::new(MessageType::HealthResponse, serde_json::to_vec(&serde_json::json!({"participant_id":"test", "in_workflow":false, "workflow":null, "version":"1.17.1", "features": if retry_health { vec![crate::consts::ADD_PARTY_DISCONNECT_ACK] } else { vec![] }}))?);
                             return Ok::<_, anyhow::Error>(Response::new(Body::from(reply.to_bytes())));
                         }
                         if message.msg_type == MessageType::AddPartyReceipt {
@@ -2899,6 +2920,25 @@ mod old_add_party_coordinator_tests {
     }
 
     /// Check that a peer which gave up told the coordinator, once, and why.
+
+    #[tokio::test]
+    async fn capability_probe_recovers_after_transport_failure() -> Result {
+        let dir = tempfile::tempdir()?;
+        let mut node = NodeConfig::default().with_root_dir(dir.path());
+        node.node.participant_id = Some(CantonId::parse(&format!("peer::1220{}", "a".repeat(64)))?);
+        let run = run_commands_with_route(
+            node,
+            PeerRow::in_progress(WorkflowKind::AddParty),
+            vec![Message::new_empty(MessageType::Disconnect)],
+            None,
+            None,
+            true,
+        )
+        .await?;
+        run.result?;
+        assert_eq!(run.polls.len(), 1);
+        Ok(())
+    }
 
     #[tokio::test]
     async fn old_coordinator_is_refused_before_any_command_poll() -> Result {

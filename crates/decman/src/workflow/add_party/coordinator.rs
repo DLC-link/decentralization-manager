@@ -328,9 +328,10 @@ pub(crate) async fn wait_for_completion_acknowledgements(
     db: &SqlitePool,
 ) -> Result {
     tracing::info!("Waiting for every add-party peer to acknowledge Disconnect");
-    let mut read_error_logged = false;
+    let mut last_read_error = None;
     loop {
         let mut complete = true;
+        let mut read_failed = false;
         for peer in state.expected_peers() {
             match db
                 .read_artifact(
@@ -340,20 +341,26 @@ pub(crate) async fn wait_for_completion_acknowledgements(
                 )
                 .await
             {
-                Ok(Some(_)) => {}
-                Ok(None) => {
+                Ok(Some(bytes)) if bytes == super::COMPLETION_STATUS => {}
+                Ok(_) => {
                     complete = false;
                     break;
                 }
                 Err(error) => {
-                    if !read_error_logged {
+                    read_failed = true;
+                    if last_read_error
+                        .is_none_or(|last: std::time::Instant| last.elapsed().as_secs() >= 60)
+                    {
                         tracing::warn!(%error, "Retrying completion acknowledgement artifact read");
-                        read_error_logged = true;
+                        last_read_error = Some(std::time::Instant::now());
                     }
                     complete = false;
                     break;
                 }
             }
+        }
+        if !read_failed && last_read_error.take().is_some() {
+            tracing::info!("Completion acknowledgement artifact reads recovered");
         }
         if complete {
             return Ok(());
@@ -582,7 +589,14 @@ mod tests {
             "run-1",
             super::super::COMPLETION_ARTIFACT,
             Some(&peer(1).to_string()),
-            b"ack",
+            super::super::COMPLETION_STATUS,
+        )
+        .await?;
+        pool.write_artifact(
+            "run-1",
+            super::super::COMPLETION_ARTIFACT,
+            Some(&peer(2).to_string()),
+            b"malformed acknowledgement",
         )
         .await?;
         let waiter_state = state.clone();
@@ -590,7 +604,7 @@ mod tests {
         let waiter = tokio::spawn(async move {
             wait_for_completion_acknowledgements(&waiter_state, &waiter_pool).await
         });
-        tokio::time::sleep(tokio::time::Duration::from_secs(3)).await;
+        tokio::time::sleep(tokio::time::Duration::from_millis(1100)).await;
         assert!(
             !waiter.is_finished(),
             "a delayed peer must retain the coordinator"
@@ -609,11 +623,11 @@ mod tests {
             "run-1",
             super::super::COMPLETION_ARTIFACT,
             Some(&peer(2).to_string()),
-            b"ack",
+            super::super::COMPLETION_STATUS,
         )
         .await?;
         state.peer_completed(peer(2)).await;
-        tokio::time::timeout(tokio::time::Duration::from_secs(3), waiter).await???;
+        tokio::time::timeout(tokio::time::Duration::from_millis(1100), waiter).await???;
         tokio::time::timeout(
             tokio::time::Duration::from_secs(1),
             wait_for_completion_acknowledgements(&restored, &pool),
@@ -640,7 +654,7 @@ mod tests {
                 "run-1",
                 super::super::COMPLETION_ARTIFACT,
                 Some(&participant.to_string()),
-                b"ack",
+                super::super::COMPLETION_STATUS,
             )
             .await?;
         }
@@ -677,10 +691,10 @@ mod tests {
                     Some(&participant.to_string()),
                 )
                 .await?,
-                Some(b"ack".to_vec())
+                Some(super::super::COMPLETION_STATUS.to_vec())
             );
         }
-        tokio::time::timeout(tokio::time::Duration::from_secs(3), &mut waiter).await??;
+        tokio::time::timeout(tokio::time::Duration::from_millis(1100), &mut waiter).await??;
         Ok(())
     }
 
