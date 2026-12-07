@@ -18,7 +18,7 @@ use canton_proto_rs::com::digitalasset::canton::crypto::admin::v30::vault_servic
 use crate::{
     canton_id::{CantonId, Fingerprint, validate_party_id_prefix},
     config::{NetworkConfig, NodeConfig},
-    consts::{MIN_PEER_VERSION, OWNER_ONLY_KICK, ROTATE_KEY},
+    consts::{ADD_PARTY_DISCONNECT_ACK, MIN_PEER_VERSION, OWNER_ONLY_KICK, ROTATE_KEY},
     db::{
         rows::{DecPartyOwnerRow, DecPartyParticipantRow},
         schema::{Commitable, SchemaRead, SchemaWrite},
@@ -1824,10 +1824,17 @@ pub async fn start_add_party(
 
     // Refuse to invite any peer that can't speak the concurrent-workflows wire
     // format — NO invites are sent if even one invitee fails the version gate.
-    let incompatible = preflight_incompatible_peers(&data.config, &data.db, &invitees).await;
+    let health = probe_invitee_health(&data.config, &data.db, &invitees).await;
+    let incompatible = incompatible_versions(&health);
     if !incompatible.is_empty() {
         return HttpResponse::Conflict().json(ErrorResponse {
             error: format_incompatible_peers(&incompatible),
+        });
+    }
+    let lacking = lacking_feature(&health, ADD_PARTY_DISCONNECT_ACK);
+    if !lacking.is_empty() {
+        return HttpResponse::Conflict().json(ErrorResponse {
+            error: format!("Peers lack {ADD_PARTY_DISCONNECT_ACK}: {lacking:?}"),
         });
     }
 
@@ -6091,6 +6098,23 @@ mod tests {
         assert!(incompatible_versions(&replies[..2]).is_empty());
     }
 
+    #[test]
+    fn add_party_requires_disconnect_ack_feature() {
+        assert!(crate::consts::FEATURES.contains(&ADD_PARTY_DISCONNECT_ACK));
+        let replies: Vec<InviteeHealth> = vec![
+            (
+                "new".into(),
+                Ok(health_reply("1.17.1", crate::consts::FEATURES)),
+            ),
+            ("old".into(), Ok(health_reply("1.17.1", &[ROTATE_KEY]))),
+            ("offline".into(), Err("connection failed".into())),
+        ];
+        let lacking = lacking_feature(&replies, ADD_PARTY_DISCONNECT_ACK);
+        assert_eq!(lacking.len(), 2);
+        assert_eq!(lacking[0].0, "old");
+        assert_eq!(lacking[1].0, "offline");
+    }
+
     /// This build lists the rotation, so a peer on it passes the gate. A peer
     /// on an older build, or one that did not answer, blocks the start, and
     /// the message names it.
@@ -9308,6 +9332,85 @@ mod tests {
             .to_request();
         request.extensions_mut().insert(admin());
         Ok(status_and_body(actix_test::call_service(&app, request).await).await)
+    }
+
+    #[sqlx::test(migrator = "MIGRATOR")]
+    async fn add_party_capability_refusal_precedes_mutation_and_invites(
+        pool: SqlitePool,
+    ) -> Result {
+        use crate::noise::{Message, MessageType, NoiseKeypair};
+        use hyper::{Body, Response};
+        use tokio::net::TcpListener;
+        use tokio_noise::handshakes::nn_psk2::Responder;
+
+        let party = pid(60)?;
+        cache_party_to_grow(&pool, &party).await?;
+        let root = tempfile::tempdir()?;
+        let mut config = NodeConfig::default().with_root_dir(root.path());
+        config.node.participant_id = Some(pid(1)?);
+        let keys = NoiseKeypair::generate();
+        tokio::fs::create_dir_all(config.data_dir()).await?;
+        keys.save_to_file(config.key_file_path()).await?;
+        let remote = NoiseKeypair::generate();
+        let psk = *remote.derive_psk(&keys.public_key);
+        let listener = TcpListener::bind("127.0.0.1:0").await?;
+        let port = listener.local_addr()?.port();
+        let seen = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let recorded = seen.clone();
+        let server = tokio::spawn(async move {
+            loop {
+                let (socket, _) = listener.accept().await?;
+                let recorded = recorded.clone();
+                hyper_noise::server::serve_http(
+                    socket,
+                    Responder::new(move |_: &[u8]| Some(psk)),
+                    move |_: &[u8], request: hyper::Request<Body>| {
+                        let recorded = recorded.clone();
+                        async move {
+                            let message = Message::from_bytes(
+                                &hyper::body::to_bytes(request.into_body()).await?,
+                            )?;
+                            recorded.lock().unwrap().push(message.msg_type);
+                            let reply = Message::new(
+                                MessageType::HealthResponse,
+                                serde_json::to_vec(&serde_json::json!({
+                                    "participant_id":"test", "in_workflow":false, "workflow":null,
+                                    "version":"1.17.1", "features":[ROTATE_KEY]
+                                }))?,
+                            );
+                            Ok::<_, anyhow::Error>(Response::new(Body::from(reply.to_bytes())))
+                        }
+                    },
+                    Some(Duration::from_secs(5)),
+                )
+                .await?;
+            }
+            #[allow(unreachable_code)]
+            Ok::<(), anyhow::Error>(())
+        });
+        sqlx::query("UPDATE peers SET port = ?, public_key = ?")
+            .bind(i64::from(port))
+            .bind(remote.public_key_hex())
+            .execute(&pool)
+            .await?;
+        let data = state_with_node(pool.clone(), config).await?;
+        let (status, body) = post_add_party(data.clone(), &party, &pid(3)?).await?;
+        server.abort();
+        assert_eq!(status, StatusCode::CONFLICT, "{body}");
+        assert!(body.contains(ADD_PARTY_DISCONNECT_ACK), "{body}");
+        assert!(
+            pool.get_workflow_runs_by_kind(WorkflowKind::AddParty)
+                .await?
+                .is_empty()
+        );
+        assert!(data.workflows.snapshot().is_empty());
+        {
+            let messages = seen.lock().unwrap();
+            assert_eq!(messages.len(), 2);
+            assert!(messages.iter().all(|kind| *kind == MessageType::Health));
+        }
+        assert_eq!(pool.get_dec_party_participants(&party).await?.len(), 2);
+        Ok(())
     }
 
     /// The add passes every request check, but Canton cannot be read. The

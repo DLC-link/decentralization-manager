@@ -313,15 +313,60 @@ async fn run_workflow(
                 workflow_state.advance_step().await;
             }
             AddPartyStep::Complete => {
+                wait_for_completion_acknowledgements(&workflow_state, &db).await?;
                 tracing::info!("Add-party workflow complete!");
-                tracing::debug!("Waiting for peers to receive Disconnect command...");
-                tokio::time::sleep(tokio::time::Duration::from_secs(2)).await;
                 break;
             }
         }
     }
 
     Ok(())
+}
+
+pub(crate) async fn wait_for_completion_acknowledgements(
+    state: &WorkflowState<AddPartyStep>,
+    db: &SqlitePool,
+) -> Result {
+    tracing::info!("Waiting for every add-party peer to acknowledge Disconnect");
+    let mut last_read_error = None;
+    loop {
+        let mut complete = true;
+        let mut read_failed = false;
+        for peer in state.expected_peers() {
+            match db
+                .read_artifact(
+                    state.instance_name(),
+                    super::COMPLETION_ARTIFACT,
+                    Some(&peer.to_string()),
+                )
+                .await
+            {
+                Ok(Some(bytes)) if bytes == super::COMPLETION_STATUS => {}
+                Ok(_) => {
+                    complete = false;
+                    break;
+                }
+                Err(error) => {
+                    read_failed = true;
+                    if last_read_error
+                        .is_none_or(|last: std::time::Instant| last.elapsed().as_secs() >= 60)
+                    {
+                        tracing::warn!(%error, "Retrying completion acknowledgement artifact read");
+                        last_read_error = Some(std::time::Instant::now());
+                    }
+                    complete = false;
+                    break;
+                }
+            }
+        }
+        if !read_failed && last_read_error.take().is_some() {
+            tracing::info!("Completion acknowledgement artifact reads recovered");
+        }
+        if complete {
+            return Ok(());
+        }
+        tokio::time::sleep(tokio::time::Duration::from_secs(1)).await;
+    }
 }
 
 /// Older members report an already-cleared flag as a status without an upload.
@@ -509,10 +554,148 @@ mod tests {
     use crate::{
         canton_id::{CantonId, NAMESPACE_LENGTH, Namespace},
         db::MIGRATOR,
+        workflow::state::WorkflowStep,
     };
 
     fn peer(n: u8) -> CantonId {
         CantonId::new(format!("p{n}"), Namespace::new([n; NAMESPACE_LENGTH]))
+    }
+
+    #[sqlx::test(migrator = "MIGRATOR")]
+    async fn completion_wait_requires_durable_artifacts_after_restore(
+        pool: SqlitePool,
+    ) -> anyhow::Result<()> {
+        insert_run(&pool, "run-1").await?;
+        let state = WorkflowState::from_persisted(
+            pool.clone(),
+            "run-1".into(),
+            AddPartyStep::Complete,
+            vec![peer(1), peer(2)],
+            vec![],
+            None,
+        );
+        assert!(
+            !state
+                .peer_completed_if(peer(1), |step| step.accepts_status(b"late retirement"))
+                .await
+        );
+        assert!(
+            state
+                .peer_completed_if(peer(1), |step| step
+                    .accepts_status(super::super::COMPLETION_STATUS))
+                .await
+        );
+        pool.write_artifact(
+            "run-1",
+            super::super::COMPLETION_ARTIFACT,
+            Some(&peer(1).to_string()),
+            super::super::COMPLETION_STATUS,
+        )
+        .await?;
+        pool.write_artifact(
+            "run-1",
+            super::super::COMPLETION_ARTIFACT,
+            Some(&peer(2).to_string()),
+            b"malformed acknowledgement",
+        )
+        .await?;
+        let waiter_state = state.clone();
+        let waiter_pool = pool.clone();
+        let waiter = tokio::spawn(async move {
+            wait_for_completion_acknowledgements(&waiter_state, &waiter_pool).await
+        });
+        tokio::time::sleep(tokio::time::Duration::from_millis(1100)).await;
+        assert!(
+            !waiter.is_finished(),
+            "a delayed peer must retain the coordinator"
+        );
+        let restored = WorkflowState::from_persisted(
+            pool.clone(),
+            "run-1".into(),
+            AddPartyStep::Complete,
+            vec![peer(1), peer(2)],
+            vec![],
+            None,
+        );
+        assert!(!restored.has_peer_completed(&peer(1)).await);
+        assert!(!restored.has_peer_completed(&peer(2)).await);
+        pool.write_artifact(
+            "run-1",
+            super::super::COMPLETION_ARTIFACT,
+            Some(&peer(2).to_string()),
+            super::super::COMPLETION_STATUS,
+        )
+        .await?;
+        state.peer_completed(peer(2)).await;
+        tokio::time::timeout(tokio::time::Duration::from_millis(1100), waiter).await???;
+        tokio::time::timeout(
+            tokio::time::Duration::from_secs(1),
+            wait_for_completion_acknowledgements(&restored, &pool),
+        )
+        .await??;
+        Ok(())
+    }
+
+    #[sqlx::test(migrator = "MIGRATOR")]
+    async fn completion_wait_recovers_from_transient_artifact_read_error(
+        pool: SqlitePool,
+    ) -> anyhow::Result<()> {
+        insert_run(&pool, "run-1").await?;
+        let state = WorkflowState::from_persisted(
+            pool.clone(),
+            "run-1".into(),
+            AddPartyStep::Complete,
+            vec![peer(1), peer(2)],
+            vec![],
+            None,
+        );
+        for participant in [peer(1), peer(2)] {
+            pool.write_artifact(
+                "run-1",
+                super::super::COMPLETION_ARTIFACT,
+                Some(&participant.to_string()),
+                super::super::COMPLETION_STATUS,
+            )
+            .await?;
+        }
+        sqlx::query("ALTER TABLE workflow_artifacts RENAME TO unavailable_artifacts")
+            .execute(&pool)
+            .await?;
+        assert!(
+            pool.read_artifact(
+                "run-1",
+                super::super::COMPLETION_ARTIFACT,
+                Some(&peer(1).to_string()),
+            )
+            .await
+            .is_err()
+        );
+
+        let waiter = wait_for_completion_acknowledgements(&state, &pool);
+        tokio::pin!(waiter);
+        let pending =
+            tokio::time::timeout(tokio::time::Duration::from_millis(1200), &mut waiter).await;
+        // Restore the real table even when the pending assertion would fail.
+        sqlx::query("ALTER TABLE unavailable_artifacts RENAME TO workflow_artifacts")
+            .execute(&pool)
+            .await?;
+        assert!(
+            pending.is_err(),
+            "read errors must keep the terminal wait pending"
+        );
+        for participant in [peer(1), peer(2)] {
+            assert_eq!(
+                pool.read_artifact(
+                    "run-1",
+                    super::super::COMPLETION_ARTIFACT,
+                    Some(&participant.to_string()),
+                )
+                .await?,
+                Some(super::super::COMPLETION_STATUS.to_vec())
+            );
+        }
+        tokio::time::timeout(tokio::time::Duration::from_millis(1100), &mut waiter).await??;
+        Ok(())
     }
 
     /// `workflow_artifacts.instance_name` is a foreign key onto

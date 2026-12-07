@@ -38,6 +38,7 @@ mod serde_snapshots;
 pub(crate) mod health;
 pub(crate) mod peer_status;
 
+use crate::workflow::storage::WorkflowStorage;
 pub(crate) use package_inventory::fetch_vetted_package_ids;
 pub(crate) use queries::compare_versions;
 
@@ -1961,6 +1962,17 @@ async fn handle_incoming_connection(
                                 .body(Body::from(pong.to_bytes()))
                                 .unwrap());
                         }
+                        MessageType::AddPartyReceipt => {
+                            let receipt = validate_add_party_receipt(&triggers.db, peer_id_str.as_deref(), &msg).await;
+                            let response = match receipt {
+                                Ok(()) => Message::new_empty(MessageType::Ack),
+                                Err(error) => {
+                                    tracing::warn!(%error, "AddParty receipt query refused");
+                                    Message::new_empty(MessageType::Error)
+                                }
+                            };
+                            return Ok(Response::new(Body::from(response.to_bytes())));
+                        }
                         MessageType::Health => {
                             // Always answer health — even mid-workflow. Reports
                             // liveness plus this node's in-flight workflow (if
@@ -3420,5 +3432,173 @@ mod tests {
             assert!(refused.is_err(), "there is no DAR at index 7");
             Ok(())
         }
+    }
+}
+
+pub(crate) async fn validate_add_party_receipt(
+    db: &SqlitePool,
+    peer_id: Option<&str>,
+    msg: &Message,
+) -> anyhow::Result<()> {
+    anyhow::ensure!(
+        !msg.instance.is_empty() && msg.payload.is_empty(),
+        "Invalid receipt query"
+    );
+    let peer = CantonId::parse(peer_id.ok_or_else(|| anyhow::anyhow!("Missing identity"))?)?;
+    let run = db
+        .get_workflow_run(&msg.instance)
+        .await?
+        .ok_or_else(|| anyhow::anyhow!("Unknown run"))?;
+    anyhow::ensure!(
+        run.kind == WorkflowKind::AddParty && run.role == WorkflowRole::Coordinator,
+        "Wrong workflow"
+    );
+    anyhow::ensure!(run.status != WorkflowProgress::Cancelled, "Cancelled run");
+    anyhow::ensure!(run.expected_peers.contains(&peer), "Unexpected peer");
+    let receipt = db
+        .read_artifact(
+            &msg.instance,
+            workflow::add_party::COMPLETION_ARTIFACT,
+            Some(&peer.to_string()),
+        )
+        .await?;
+    anyhow::ensure!(
+        receipt.as_deref() == Some(workflow::add_party::COMPLETION_STATUS),
+        "No receipt"
+    );
+    Ok(())
+}
+
+#[cfg(test)]
+mod receipt_tests {
+    use super::*;
+
+    #[sqlx::test(migrator = "crate::db::MIGRATOR")]
+    async fn encrypted_receipt_query_binds_authenticated_session(
+        db: SqlitePool,
+    ) -> anyhow::Result<()> {
+        let server_keys = Arc::new(NoiseKeypair::generate());
+        let self_id = CantonId::parse(&format!("server::1220{}", "c".repeat(64)))?;
+        let peer = format!("peer::1220{}", "a".repeat(64));
+        let other = format!("other::1220{}", "b".repeat(64));
+        let state = AppState::for_test_on(None, db.clone());
+        let (sender, _jobs) = tokio::sync::mpsc::unbounded_channel();
+        let triggers = WorkflowTriggers {
+            pending_invitations: state.pending_invitations.clone(),
+            config: state.config.clone(),
+            peer_chunk_cache: Default::default(),
+            db: db.clone(),
+            party_credentials: state.party_credentials.clone(),
+            workflows: state.workflows.clone(),
+            peer_job_sender: sender,
+        };
+        sqlx::query("INSERT INTO workflow_runs (instance_name, kind, role, status, current_step, step_index, step_total, config_json, expected_peers_json, completed_peers_json, created_at, updated_at) VALUES ('receipt', 'AddParty', 'Coordinator', 'completed', 'Complete', 13, 14, '{}', ?, '[]', 0, 0)")
+            .bind(serde_json::to_string(&vec![&peer])?).execute(&db).await?;
+        db.write_artifact(
+            "receipt",
+            workflow::add_party::COMPLETION_ARTIFACT,
+            Some(&peer),
+            workflow::add_party::COMPLETION_STATUS,
+        )
+        .await?;
+        for (identity, expected) in [(&peer, MessageType::Ack), (&other, MessageType::Error)] {
+            let keys = NoiseKeypair::generate();
+            sqlx::query("INSERT INTO peers (participant_id, name, address, port, public_key) VALUES (?, 'test', '127.0.0.1', 1, ?)").bind(identity).bind(keys.public_key_hex()).execute(&db).await?;
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+            let socket = tokio::net::TcpStream::connect(listener.local_addr()?).await?;
+            let (incoming, addr) = listener.accept().await?;
+            let task = tokio::spawn(handle_incoming_connection(
+                incoming,
+                addr,
+                server_keys.clone(),
+                db.clone(),
+                self_id.clone(),
+                triggers.clone(),
+                Default::default(),
+            ));
+            let psk = keys.derive_psk(&server_keys.public_key);
+            let request = hyper::Request::new(Body::from(
+                Message::new_empty(MessageType::AddPartyReceipt)
+                    .with_instance("receipt")
+                    .to_bytes(),
+            ));
+            let response = hyper_noise::client::send_request(
+                socket,
+                tokio_noise::handshakes::nn_psk2::Initiator {
+                    psk: &psk[..],
+                    identity: identity.as_bytes(),
+                },
+                request,
+                Some(Duration::from_secs(5)),
+            )
+            .await?;
+            let bytes = hyper::body::to_bytes(response.into_body()).await?;
+            assert_eq!(Message::from_bytes(&bytes)?.msg_type, expected);
+            task.await?;
+        }
+        Ok(())
+    }
+
+    #[sqlx::test(migrator = "crate::db::MIGRATOR")]
+    async fn receipt_requires_persisted_authenticated_evidence(
+        db: SqlitePool,
+    ) -> anyhow::Result<()> {
+        let peer = format!("peer::1220{}", "a".repeat(64));
+        let other = format!("other::1220{}", "b".repeat(64));
+        sqlx::query("INSERT INTO workflow_runs (instance_name, kind, role, status, current_step, step_index, step_total, config_json, expected_peers_json, completed_peers_json, created_at, updated_at) VALUES ('receipt', 'AddParty', 'Coordinator', 'completed', 'Complete', 13, 14, '{}', ?, '[]', 0, 0)")
+            .bind(serde_json::to_string(&vec![&peer])?).execute(&db).await?;
+        let msg = Message::new_empty(MessageType::AddPartyReceipt).with_instance("receipt");
+        assert!(
+            validate_add_party_receipt(&db, Some(&peer), &msg)
+                .await
+                .is_err()
+        );
+        for payload in [b"bad".as_slice(), workflow::add_party::COMPLETION_STATUS] {
+            db.write_artifact(
+                "receipt",
+                workflow::add_party::COMPLETION_ARTIFACT,
+                Some(&peer),
+                payload,
+            )
+            .await?;
+            assert_eq!(
+                validate_add_party_receipt(&db, Some(&peer), &msg)
+                    .await
+                    .is_ok(),
+                payload == workflow::add_party::COMPLETION_STATUS
+            );
+        }
+        assert!(
+            validate_add_party_receipt(&db, Some(&other), &msg)
+                .await
+                .is_err()
+        );
+        assert!(validate_add_party_receipt(&db, None, &msg).await.is_err());
+        for instance in ["", "unknown"] {
+            assert!(
+                validate_add_party_receipt(&db, Some(&peer), &msg.clone().with_instance(instance))
+                    .await
+                    .is_err()
+            );
+        }
+        for (field, value) in [("kind", "Kick"), ("role", "Peer"), ("status", "cancelled")] {
+            sqlx::query(&format!("UPDATE workflow_runs SET {field} = ?"))
+                .bind(value)
+                .execute(&db)
+                .await?;
+            assert!(
+                validate_add_party_receipt(&db, Some(&peer), &msg)
+                    .await
+                    .is_err()
+            );
+            sqlx::query("UPDATE workflow_runs SET kind = 'AddParty', role = 'Coordinator', status = 'completed'").execute(&db).await?;
+        }
+        db.close().await;
+        assert!(
+            validate_add_party_receipt(&db, Some(&peer), &msg)
+                .await
+                .is_err()
+        );
+        Ok(())
     }
 }
