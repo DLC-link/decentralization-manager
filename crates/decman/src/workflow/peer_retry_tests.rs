@@ -1207,26 +1207,35 @@ async fn a_refresh_that_fills_the_record_lets_the_kick_check_pass() -> Result {
     Ok(())
 }
 
+/// `sign_kick` with a DNS proposal that lists one owner twice. The peer
+/// refuses it on its shape, before any owner record counts.
+fn with_a_repeated_owner(sign_kick: &Message) -> Result<Message> {
+    use canton_proto_rs::com::digitalasset::canton::protocol::v30::topology_mapping::Mapping;
+
+    let (serial, mut repeated) = owner_keys::dns(3, 2, &[1, 2, 4])?;
+    repeated.owners[2] = repeated.owners[0].clone();
+    let items = utils::decode_length_prefixed(&sign_kick.payload, 3)?;
+    Ok(Message::new(
+        MessageType::SignKick,
+        utils::encode_length_prefixed(&[
+            &items[0],
+            &owner_keys::proposal(serial, Mapping::DecentralizedNamespaceDefinition(repeated)),
+            &items[2],
+        ]),
+    ))
+}
+
 /// A refusal that does not rest on the owner records asks no peer.
 #[tokio::test]
 async fn a_kick_refused_on_its_shape_asks_no_peer() -> Result {
-    use canton_proto_rs::com::digitalasset::canton::protocol::v30::topology_mapping::Mapping;
-
-    let mut fixture = kick_fixture(serde_json::json!([])).await?;
+    let fixture = kick_fixture(serde_json::json!([])).await?;
     let me = fixture.node.config.participant_id().clone();
-    let (serial, mut repeated) = owner_keys::dns(3, 2, &[1, 2, 4])?;
-    repeated.owners[2] = repeated.owners[0].clone();
-    let items = utils::decode_length_prefixed(&fixture.sign_kick.payload, 3)?;
-    fixture.sign_kick.payload = utils::encode_length_prefixed(&[
-        &items[0],
-        &owner_keys::proposal(serial, Mapping::DecentralizedNamespaceDefinition(repeated)),
-        &items[2],
-    ]);
+    let malformed = with_a_repeated_owner(&fixture.sign_kick)?;
 
     let run = run_commands_on(
         fixture.node.config.clone(),
         fixture.row,
-        vec![fixture.sign_kick; MAX_CONSECUTIVE_STEP_FAILURES],
+        vec![malformed; MAX_CONSECUTIVE_STEP_FAILURES],
     )
     .await?;
 
@@ -1244,5 +1253,41 @@ async fn a_kick_refused_on_its_shape_asks_no_peer() -> Result {
         "{error}"
     );
     assert_eq!(owner_keys::asked(&fixture.asked), 0);
+    Ok(())
+}
+
+/// A shape refusal early in a run does not use up the run's one refresh.
+/// When the coordinator then sends a kick that refuses on the records, the
+/// peer still asks its peers, once, and gives up on the record refusal.
+#[tokio::test]
+async fn a_shape_refusal_keeps_the_runs_refresh_for_a_record_refusal() -> Result {
+    let fixture = kick_fixture(serde_json::json!([])).await?;
+    let me = fixture.node.config.participant_id().clone();
+    let mut commands = vec![with_a_repeated_owner(&fixture.sign_kick)?];
+    commands.extend(vec![
+        fixture.sign_kick.clone();
+        MAX_CONSECUTIVE_STEP_FAILURES - 1
+    ]);
+
+    let run = run_commands_on(fixture.node.config.clone(), fixture.row, commands).await?;
+
+    let error = run
+        .result
+        .as_ref()
+        .err()
+        .map(|e| format!("{e:#}"))
+        .ok_or_else(|| anyhow::anyhow!("the peer signed a kick it cannot check"))?;
+    assert!(
+        error.contains(&format!(
+            "{me} refuses the coordinator's kick proposals: Cannot tell whether owner key"
+        )),
+        "{error}"
+    );
+    assert_eq!(
+        owner_keys::asked(&fixture.asked),
+        1,
+        "the shape refusal used up the run's refresh, or the run refreshed twice"
+    );
+    assert_eq!(run.polls.len(), MAX_CONSECUTIVE_STEP_FAILURES);
     Ok(())
 }

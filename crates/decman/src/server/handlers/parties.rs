@@ -4196,7 +4196,9 @@ mod tests {
         .await?;
         Commitable::commit(tx).await?;
 
-        let uncached = CantonId::parse(&format!("other::1220{}", "ef".repeat(32)))?;
+        // Same prefix as the cached party, so only the party id tells them
+        // apart.
+        let uncached = CantonId::parse(&format!("cbtc::1220{}", "ef".repeat(32)))?;
         refresh_cached_owner_keys(&config, &pool, &uncached).await;
         assert_eq!(served.load(Ordering::SeqCst), 0);
 
