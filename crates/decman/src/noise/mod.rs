@@ -130,6 +130,11 @@ pub enum MessageType {
     /// Invite to sign the rotation of the coordinator's Daml key. Payload is
     /// a JSON `RotateKeyInvitePayload`.
     InviteRotateKey = 0x0019,
+    /// Coordinator -> receiver: what did you do with my invitation for this
+    /// run? Payload is a JSON `InvitationStatusQuery`; the answer is an
+    /// `InvitationStatus`. A receiver that predates the message answers
+    /// nothing useful, and the coordinator then records the status as unknown.
+    QueryInvitationStatus = 0x001A,
 
     // Responses (0x0100 - 0x01FF)
     Ack = 0x0101,
@@ -143,6 +148,9 @@ pub enum MessageType {
     MemberPartyResponse = 0x0109,
     HealthResponse = 0x010A,
     Busy = 0x010B,
+    /// Answer to `QueryInvitationStatus`. Payload is a JSON
+    /// `InvitationStatusReply`.
+    InvitationStatus = 0x010C,
 
     // Data Transfers (0x0200 - 0x02FF)
     KeysUpload = 0x0201,
@@ -295,6 +303,7 @@ impl TryFrom<u16> for MessageType {
             0x0029 => Ok(Self::RecordRotatedKey),
             0x0019 => Ok(Self::InviteRotateKey),
             0x0018 => Ok(Self::InviteChangeThreshold),
+            0x001A => Ok(Self::QueryInvitationStatus),
             0x0101 => Ok(Self::Ack),
             0x0102 => Ok(Self::Data),
             0x0103 => Ok(Self::Error),
@@ -306,6 +315,7 @@ impl TryFrom<u16> for MessageType {
             0x0109 => Ok(Self::MemberPartyResponse),
             0x010A => Ok(Self::HealthResponse),
             0x010B => Ok(Self::Busy),
+            0x010C => Ok(Self::InvitationStatus),
             0x0201 => Ok(Self::KeysUpload),
             0x0202 => Ok(Self::DnsSignature),
             0x0203 => Ok(Self::P2pSignatures),

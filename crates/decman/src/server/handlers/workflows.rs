@@ -32,7 +32,7 @@ use crate::{
         send_noise_message, send_noise_message_with_retry,
     },
     server::{
-        AppState, external_parties,
+        AppState, dar_invitations, external_parties,
         health::{HealthReply, classify_health_reply},
         middleware::require_admin,
         package_inventory::fetch_dar_for_package,
@@ -40,14 +40,14 @@ use crate::{
         types::{
             AcsTransferProgress, AddPartyInvitePayload, AddPartyRequest,
             ChangeThresholdInvitePayload, ChangeThresholdRequest, ContractsInvitePayload,
-            ContractsRequest, DarsInvitePayload, DarsRequest, DistributePackageRequest,
-            ErrorResponse, ExternalPartiesResponse, ExternalPartyHost, ExternalPartyInfo,
-            KickInvitePayload, KickRequest, KickResponse, KickStatus, MessageResponse,
-            MissingEdgeKind, MissingPeerEdge, OnboardingInvitePayload, OnboardingMeshErrorResponse,
-            OnboardingRequest, OnboardingResponse, OnboardingStatus, RotateKeyInvitePayload,
-            RotateKeyRequest, StartClaim, SuccessResponse, WorkflowGuard, WorkflowInstance,
-            WorkflowKind, WorkflowProgress, WorkflowResponse, WorkflowRole, WorkflowRun,
-            WorkflowRunsResponse, WorkflowStatusResponse, permission_from_proto,
+            ContractsRequest, DarsRequest, DistributePackageRequest, ErrorResponse,
+            ExternalPartiesResponse, ExternalPartyHost, ExternalPartyInfo, InvitationDelivery,
+            InvitationResendResponse, KickInvitePayload, KickRequest, KickResponse, KickStatus,
+            MessageResponse, MissingEdgeKind, MissingPeerEdge, OnboardingInvitePayload,
+            OnboardingMeshErrorResponse, OnboardingRequest, OnboardingResponse, OnboardingStatus,
+            RotateKeyInvitePayload, RotateKeyRequest, StartClaim, SuccessResponse, WorkflowGuard,
+            WorkflowInstance, WorkflowKind, WorkflowProgress, WorkflowResponse, WorkflowRole,
+            WorkflowRun, WorkflowRunsResponse, WorkflowStatusResponse, permission_from_proto,
         },
         workflow_exclusion::{PartyStartRefusal, claim_party_for_workflow},
     },
@@ -57,7 +57,7 @@ use crate::{
         self, AddPartyStep, ChangeThresholdStep, ContractsStep, DarsStep, KickStep, OnboardingStep,
         RotateKeyStep,
         contracts::DarFile,
-        dars::DarListing,
+        dars::{DarListing, recipients},
         signing_keys::{
             KeyClaimError, ensure_survivor_keys_preserved, kick_key_claims,
             known_signing_keys_by_member, members_requiring_key_adoption,
@@ -132,6 +132,7 @@ where
         completed_peers: Vec::new(),
         connected_peers: Vec::new(),
         acs_progress: None,
+        invitation_recipients: Vec::new(),
         dec_party_id,
         prefix: None,
         participants: Vec::new(),
@@ -4374,6 +4375,17 @@ async fn launch_dars(
     drop(launching);
     // The run reads its DARs back from the database once a peer joins.
     drop(bundle);
+    if let Err(e) = recipients::seed(
+        &data.db,
+        &instance_name,
+        &peer_ids,
+        InvitationDelivery::NotSent,
+        timestamp,
+    )
+    .await
+    {
+        tracing::warn!("Could not record the invitation recipients of {instance_name}: {e}");
+    }
 
     let config = data.config.clone();
     let db = data.db.clone();
@@ -4405,29 +4417,12 @@ async fn launch_dars(
     let join_handle = tokio::spawn(async move {
         let _workflow_guard = WorkflowGuard::new(workflows, instance_for_task.clone());
 
-        // Send invites to selected peers before starting coordinator workflow
-        let dar_filenames: Vec<String> = dars_config
-            .dar_files
-            .iter()
-            .map(|f| f.filename.clone())
-            .collect();
-        // Pin the content, not just the name: the invitation the operator sees
-        // carries the hash of the exact bytes the peers will be asked to upload
-        // and vet.
-        let dar_hashes: Vec<String> = dars_config
-            .dar_files
-            .iter()
-            .map(|f| f.hash.clone())
-            .collect();
-        let invite_result = send_dars_invites(
-            &config,
-            &db,
-            &peer_ids,
-            &dar_filenames,
-            &dar_hashes,
-            &dars_config.instance_name,
-        )
-        .await;
+        // Send invites to selected peers before starting coordinator workflow.
+        // A cancel waits for the sends, so its CancelInvite follows them.
+        let invite_result = {
+            let _sending = instance_for_coord.invitation_send.lock().await;
+            send_dars_invites(&config, &db, &peer_ids, &dars_config).await
+        };
         if let Err(e) = invite_result {
             tracing::error!("Failed to send DARs invites: {e}");
             let mut status = dars_state_clone.status.write().await;
@@ -4527,82 +4522,28 @@ pub async fn get_dars_status(data: web::Data<AppState>) -> impl Responder {
     HttpResponse::Ok().json(kind_status(&data, WorkflowKind::Dars).await)
 }
 
-/// Send DARs invites to selected peers using Noise protocol
+/// Send DARs invites to selected peers using Noise protocol, and record each
+/// outcome on the run. A failed delivery leaves the run waiting, and its card
+/// warns the operator. A busy peer aborts the run before it starts.
 async fn send_dars_invites(
     config: &NodeConfig,
     db: &SqlitePool,
     peer_ids: &[CantonId],
-    dar_filenames: &[String],
-    dar_hashes: &[String],
-    instance_name: &str,
+    dars_config: &workflow::DarsConfig,
 ) -> Result {
-    let network_config = NetworkConfig::from_peers(db.get_all_peers().await?);
-    let keypair = NoiseKeypair::from_file(&config.key_file_path()).await?;
-
-    let payload = DarsInvitePayload {
-        dar_filenames: dar_filenames.to_vec(),
-        dar_hashes: dar_hashes.to_vec(),
-        // Carry the member set so the peer card shows the same participant
-        // list the coordinator shows.
-        participants: peer_ids.to_vec(),
-        workflow_instance: Some(instance_name.to_string()),
-    };
-    let payload_bytes = serde_json::to_vec(&payload)?;
-    let invite_message = Message::new(MessageType::InviteDars, payload_bytes);
-
+    let instance_name = &dars_config.instance_name;
+    let sender = dar_invitations::Sender::load(config, db).await?;
+    let invite = dar_invitations::dars_invite_message(dars_config)?;
     for peer_id in peer_ids {
-        let peer = match network_config
-            .peers
-            .iter()
-            .find(|p| &p.participant_id == peer_id)
+        if sender.deliver(db, instance_name, peer_id, &invite).await
+            == dar_invitations::Delivery::Busy
         {
-            Some(p) => p,
-            None => {
-                tracing::warn!("Skipping invite to {peer_id} - peer not found in network config");
-                continue;
-            }
-        };
-
-        if peer.public_key.is_empty() {
-            tracing::warn!("Skipping invite to {peer_id} - no public key configured");
-            continue;
-        }
-
-        let peer_pub_key = match parse_public_key(&peer.public_key) {
-            Ok(pk) => pk,
-            Err(e) => {
-                tracing::warn!("Skipping invite to {peer_id} - invalid public key: {e}");
-                continue;
-            }
-        };
-
-        let psk = keypair.derive_psk(&peer_pub_key);
-        let identity = config.participant_id().to_string();
-
-        tracing::info!(
-            "Sending DARs invite to {peer_id} at {addr}:{port}",
-            addr = peer.address,
-            port = peer.port
-        );
-
-        match send_noise_message(
-            &peer.address,
-            peer.port,
-            &psk,
-            identity.as_bytes(),
-            &invite_message,
-        )
-        .await
-        {
-            Ok(response) => {
-                interpret_invite_reply(peer_id, "DARs", &response)?;
-            }
-            Err(e) => {
-                tracing::error!("Failed to send DARs invite to {peer_id}: {e}");
-            }
+            anyhow::bail!(
+                "Peer {peer_id} is already participating in another workflow; aborting DARs \
+                 before it starts"
+            );
         }
     }
-
     Ok(())
 }
 
@@ -4731,6 +4672,10 @@ async fn cancel_instance(
             ),
         });
     };
+
+    // An invitation send or reconciliation for this run finishes first, so
+    // the CancelInvite below follows every invitation and none is sent after.
+    let _invitation_send = instance.invitation_send.lock().await;
 
     // Take the abort handle FIRST. If it's None we're racing with a start path that
     // hasn't finished setting itself up yet; refuse the cancel rather than mark the
@@ -4915,6 +4860,51 @@ pub async fn cancel_workflow_instance(
     cancel_instance(&data, &instance, label).await
 }
 
+/// Resend the invitation of a DAR run that waits for its peers
+///
+/// The invitation goes again to every recipient that has not joined and has
+/// not answered for good. It keeps the run instance, so a receiver that holds
+/// it replaces it in place, and a receiver that already answered ignores it.
+/// Repeating the call is safe.
+#[utoipa::path(
+    tag = "Workflows",
+    params(
+        ("instance_name" = String, Path, description = "Workflow run identifier")
+    ),
+    responses(
+        (status = 200, description = "Invitations resent; the recipient records after the resend", body = InvitationResendResponse),
+        (status = 401, description = "Unauthorized", body = ErrorResponse),
+        (status = 403, description = "Forbidden: admin role required", body = ErrorResponse),
+        (status = 404, description = "Run not found", body = ErrorResponse),
+        (status = 409, description = "The run is not an active DAR run that waits for its peers", body = ErrorResponse),
+        (status = 500, description = "Internal server error", body = ErrorResponse)
+    )
+)]
+#[post("/workflows/{instance_name}/invitations/resend")]
+pub async fn resend_workflow_invitations(
+    http_req: HttpRequest,
+    data: web::Data<AppState>,
+    path: web::Path<String>,
+) -> impl Responder {
+    if let Err(resp) = require_admin(&http_req, data.admin_role.as_deref()) {
+        return resp;
+    }
+    let instance_name = path.into_inner();
+    match dar_invitations::resend(&data.db, &data.config, &data.workflows, &instance_name).await {
+        Ok(recipients) => HttpResponse::Ok().json(InvitationResendResponse { recipients }),
+        Err(dar_invitations::ResendRefusal::NotFound(error)) => {
+            HttpResponse::NotFound().json(ErrorResponse { error })
+        }
+        Err(dar_invitations::ResendRefusal::Conflict(error)) => {
+            HttpResponse::Conflict().json(ErrorResponse { error })
+        }
+        Err(dar_invitations::ResendRefusal::Internal(error)) => {
+            tracing::error!("Failed to resend the invitations of {instance_name}: {error}");
+            HttpResponse::InternalServerError().json(ErrorResponse { error })
+        }
+    }
+}
+
 // ============================================================================
 // Generic workflow_runs endpoints (used by the unified notifications feed)
 // ============================================================================
@@ -4964,6 +4954,25 @@ pub async fn list_workflows(data: web::Data<AppState>) -> impl Responder {
             // The source's progress is live in the open export session, so read
             // it straight from memory rather than from a sampled artefact.
             r.acs_progress = active.acs_export_progress().await;
+        }
+        if r.kind == WorkflowKind::Dars && r.role == WorkflowRole::Coordinator {
+            match recipients::list(&data.db, &r.instance_name).await {
+                Ok(mut records) => {
+                    // A peer that joined accepted, even before its record says so.
+                    for record in &mut records {
+                        if r.connected_peers.contains(&record.participant_id)
+                            && !record.acceptance.is_final()
+                        {
+                            record.acceptance = crate::server::InvitationAcceptance::Accepted;
+                        }
+                    }
+                    r.invitation_recipients = records;
+                }
+                Err(e) => tracing::warn!(
+                    "Could not read the invitation recipients of {}: {e}",
+                    r.instance_name
+                ),
+            }
         }
         if r.acs_progress.is_none() {
             // The target has no registry entry — its side of the transfer runs
@@ -5838,6 +5847,7 @@ mod tests {
             completed_peers: Vec::new(),
             connected_peers: Vec::new(),
             acs_progress: None,
+            invitation_recipients: Vec::new(),
             dec_party_id: Some(party.clone()),
             prefix: None,
             participants: Vec::new(),
@@ -7515,6 +7525,7 @@ mod tests {
             completed_peers: Vec::new(),
             connected_peers: Vec::new(),
             acs_progress: None,
+            invitation_recipients: Vec::new(),
             dec_party_id: None,
             prefix: None,
             participants: Vec::new(),

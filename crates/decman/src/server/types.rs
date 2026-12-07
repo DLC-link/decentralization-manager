@@ -29,7 +29,8 @@ pub use common::api::{
     ExternalPartyUnhostResponse, FormerPartiesResponse, FormerParty, GovernanceState,
     GovernanceStateResponse, GovernanceType, GrantRightsRequest, GrantRightsResponse,
     HandledInvitationsResponse, HideConfirmationsRequest, InstrumentInfo, InstrumentsResponse,
-    InvitationActionRequest, KeyStatusResponse, KickInvitePayload, KickRequest,
+    InvitationActionRequest, InvitationResendResponse, InvitationStatusQuery,
+    InvitationStatusReply, KeyStatusResponse, KickInvitePayload, KickRequest,
     KmsSignCheckResponse, KnownMember, KnownMembersResponse, LocalPartyAdoptExecuteRequest,
     LocalPartyAdoptRequest, MessageResponse, MissingEdgeKind, MissingPeerEdge, NetworkInfo,
     OnboardingInvitePayload, OnboardingMeshErrorResponse, OnboardingRequest, OpenMiningRoundInfo,
@@ -52,10 +53,11 @@ pub use common::api::{
 pub use common::types::{
     AcsTransferProgress, AuditLogEntry, AuthConfigResponse, ConnectionStatus, ContractInfo,
     DecentralizedParty, ExpectedPackageVersion, ExpectedVersionsResponse, HandledInvitation,
-    InvitationOutcome, InvitationType, NonHostingOwner, PackageInfo, ParticipantInfo,
-    ParticipantStatus, ParticipantsStatusResponse, PartyMetadata, PeerErrorKind,
-    PeerPackageComparison, PeerPackageResult, PendingInvitation, Permission, VettedPackageInfo,
-    WorkflowKind, WorkflowProgress, WorkflowRole, WorkflowRun,
+    InvitationAcceptance, InvitationDelivery, InvitationOutcome, InvitationRecipient,
+    InvitationType, NonHostingOwner, PackageInfo, ParticipantInfo, ParticipantStatus,
+    ParticipantsStatusResponse, PartyMetadata, PeerErrorKind, PeerPackageComparison,
+    PeerPackageResult, PendingInvitation, Permission, VettedPackageInfo, WorkflowKind,
+    WorkflowProgress, WorkflowRole, WorkflowRun,
 };
 pub use decman_lib::catalog::types::{
     AcceptTransferDetails, AppRewardBeneficiary, BillingParams, RewardBeneficiary,
@@ -149,6 +151,10 @@ pub struct WorkflowInstance {
     /// transactions leaves the party half-migrated. The cancel holds it too,
     /// so a write that starts after a cancel finds the run cancelled.
     pub topology_write: tokio::sync::Mutex<()>,
+    /// Held while the coordinator sends or reconciles this run's invitations.
+    /// A cancel takes it before it records the cancellation, so an invitation
+    /// either reaches a recipient before the `CancelInvite`, or is never sent.
+    pub invitation_send: tokio::sync::Mutex<()>,
 }
 
 impl WorkflowInstance {
@@ -161,6 +167,7 @@ impl WorkflowInstance {
             http: Arc::new(HttpWorkflowState::new()),
             active: StdRwLock::new(None),
             topology_write: tokio::sync::Mutex::new(()),
+            invitation_send: tokio::sync::Mutex::new(()),
         })
     }
 
@@ -1393,6 +1400,7 @@ mod tests {
             completed_peers: vec![peer_a],
             connected_peers: vec![peer_b],
             acs_progress: None,
+            invitation_recipients: Vec::new(),
             dec_party_id: Some(CantonId::parse(&dec_party_id_str).unwrap()),
             prefix: None,
             participants: Vec::new(),

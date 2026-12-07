@@ -1551,6 +1551,92 @@ impl Commitable for sqlx::Transaction<'static, sqlx::Sqlite> {
         write_invitation(self, inv, "pending", None).await
     }
 
+    async fn insert_pending_invitation_unless_handled(
+        &mut self,
+        inv: &PendingInvitation,
+    ) -> Result<bool> {
+        let row = PendingInvitationRow::from_domain(inv)?;
+        // One statement, so an accept or a cancel cannot slip between the
+        // check and the write.
+        let result = sqlx::query(
+            r"
+            INSERT INTO pending_invitations (
+                id,
+                invitation_type,
+                coordinator_pubkey,
+                received_at,
+                prefix,
+                participants,
+                dar_filenames,
+                dar_hashes,
+                kicked_participant,
+                kicked_owner_key,
+                rotated_key,
+                new_participant,
+                new_threshold,
+                previous_threshold,
+                confirmation_threshold,
+                dec_party_id,
+                package_names,
+                contract_intents,
+                workflow_instance,
+                status,
+                handled_at
+            )
+            SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', NULL
+            WHERE NOT EXISTS (
+                SELECT 1 FROM workflow_runs
+                WHERE role = ? AND coordinator_pubkey = ? AND coordinator_instance = ?
+            )
+            ON CONFLICT (id) DO UPDATE SET
+                invitation_type = excluded.invitation_type,
+                received_at = excluded.received_at,
+                prefix = excluded.prefix,
+                participants = excluded.participants,
+                dar_filenames = excluded.dar_filenames,
+                dar_hashes = excluded.dar_hashes,
+                kicked_participant = excluded.kicked_participant,
+                kicked_owner_key = excluded.kicked_owner_key,
+                rotated_key = excluded.rotated_key,
+                new_participant = excluded.new_participant,
+                new_threshold = excluded.new_threshold,
+                previous_threshold = excluded.previous_threshold,
+                confirmation_threshold = excluded.confirmation_threshold,
+                dec_party_id = excluded.dec_party_id,
+                package_names = excluded.package_names,
+                contract_intents = excluded.contract_intents,
+                workflow_instance = excluded.workflow_instance
+            WHERE pending_invitations.status = 'pending'
+            ",
+        )
+        .bind(&row.id)
+        .bind(&row.invitation_type)
+        .bind(&row.coordinator_pubkey)
+        .bind(row.received_at)
+        .bind(&row.prefix)
+        .bind(&row.participants)
+        .bind(&row.dar_filenames)
+        .bind(&row.dar_hashes)
+        .bind(&row.kicked_participant)
+        .bind(&row.kicked_owner_key)
+        .bind(&row.rotated_key)
+        .bind(&row.new_participant)
+        .bind(row.new_threshold)
+        .bind(row.previous_threshold)
+        .bind(row.confirmation_threshold)
+        .bind(&row.dec_party_id)
+        .bind(&row.package_names)
+        .bind(&row.contract_intents)
+        .bind(&row.workflow_instance)
+        .bind(WorkflowRole::Peer.as_str())
+        .bind(&row.coordinator_pubkey)
+        .bind(&row.workflow_instance)
+        .execute(&mut **self)
+        .await?;
+
+        Ok(result.rows_affected() > 0)
+    }
+
     async fn insert_handled_invitation(
         &mut self,
         inv: &PendingInvitation,
@@ -4401,6 +4487,7 @@ mod tests {
             completed_peers: Vec::new(),
             connected_peers: Vec::new(),
             acs_progress: None,
+            invitation_recipients: Vec::new(),
             dec_party_id: None,
             prefix: None,
             participants: Vec::new(),

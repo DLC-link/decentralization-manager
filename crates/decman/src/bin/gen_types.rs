@@ -117,6 +117,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         InstrumentsResponse,
         InvitationActionRequest,
         InvitationOutcome,
+        InvitationRecipient,
+        InvitationResendResponse,
         InvitationType,
         KeyStatusResponse,
         KickInvitePayload,

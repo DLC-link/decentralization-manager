@@ -506,6 +506,11 @@ pub struct WorkflowRun {
     /// run and step that shifts no ACS.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub acs_progress: Option<AcsTransferProgress>,
+    /// DAR coordinator runs only: the delivery and acceptance of the
+    /// invitation at each recipient. Merged in by the API layer from the
+    /// recipient records, so it is empty for every other run.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub invitation_recipients: Vec<InvitationRecipient>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub dec_party_id: Option<CantonId>,
     /// Dec party prefix associated with this run (e.g. "UAT"). Populated by
@@ -548,6 +553,145 @@ pub struct WorkflowRun {
     pub dismissed: bool,
     pub created_at: i64,
     pub updated_at: i64,
+}
+
+/// Whether the coordinator's invitation reached one recipient.
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+#[cfg_attr(feature = "typegen", derive(ts_rs::TS), ts(optional_fields))]
+#[serde(rename_all = "snake_case")]
+pub enum InvitationDelivery {
+    /// The coordinator has not tried to send the invitation yet.
+    NotSent,
+    /// The recipient acknowledged the invitation, or later reported that it
+    /// holds or answered it.
+    Delivered,
+    /// The last attempt did not reach the recipient. `last_error` says why.
+    Failed,
+    /// The run predates delivery records, so nothing says what happened.
+    Unknown,
+}
+
+impl InvitationDelivery {
+    /// Stable label for DB storage. Matches the serde repr.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::NotSent => "not_sent",
+            Self::Delivered => "delivered",
+            Self::Failed => "failed",
+            Self::Unknown => "unknown",
+        }
+    }
+}
+
+impl std::str::FromStr for InvitationDelivery {
+    type Err = anyhow::Error;
+
+    fn from_str(s: &str) -> std::result::Result<Self, Self::Err> {
+        Ok(match s {
+            "not_sent" => Self::NotSent,
+            "delivered" => Self::Delivered,
+            "failed" => Self::Failed,
+            "unknown" => Self::Unknown,
+            other => anyhow::bail!("unknown invitation delivery: {other}"),
+        })
+    }
+}
+
+/// What a recipient did with an invitation, as far as the coordinator knows.
+///
+/// A receiver also answers an invitation status query with one of these.
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+#[cfg_attr(feature = "typegen", derive(ts_rs::TS), ts(optional_fields))]
+#[serde(rename_all = "snake_case")]
+pub enum InvitationAcceptance {
+    /// Nothing confirms the recipient's state. An older receiver cannot
+    /// report it, and pruned history can hide an answer. The operator decides
+    /// whether to resend.
+    Unknown,
+    /// The recipient holds the invitation and has not answered it.
+    Pending,
+    /// The recipient accepted the invitation or joined the run.
+    Accepted,
+    /// The recipient declined the invitation.
+    Declined,
+    /// The recipient cancelled its side of the run.
+    Cancelled,
+    /// The recipient confirms that it holds no record of the invitation.
+    Absent,
+}
+
+impl InvitationAcceptance {
+    /// Stable label for DB storage. Matches the serde repr.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Unknown => "unknown",
+            Self::Pending => "pending",
+            Self::Accepted => "accepted",
+            Self::Declined => "declined",
+            Self::Cancelled => "cancelled",
+            Self::Absent => "absent",
+        }
+    }
+
+    /// Whether the recipient has answered for good. A final answer is never
+    /// replaced, so a resend cannot undo an acceptance or a cancellation.
+    pub fn is_final(self) -> bool {
+        matches!(self, Self::Accepted | Self::Declined | Self::Cancelled)
+    }
+}
+
+impl std::str::FromStr for InvitationAcceptance {
+    type Err = anyhow::Error;
+
+    fn from_str(s: &str) -> std::result::Result<Self, Self::Err> {
+        Ok(match s {
+            "unknown" => Self::Unknown,
+            "pending" => Self::Pending,
+            "accepted" => Self::Accepted,
+            "declined" => Self::Declined,
+            "cancelled" => Self::Cancelled,
+            "absent" => Self::Absent,
+            other => anyhow::bail!("unknown invitation acceptance: {other}"),
+        })
+    }
+}
+
+/// The coordinator's record of one recipient's invitation.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+#[cfg_attr(feature = "typegen", derive(ts_rs::TS), ts(optional_fields))]
+pub struct InvitationRecipient {
+    pub participant_id: CantonId,
+    pub delivery: InvitationDelivery,
+    pub acceptance: InvitationAcceptance,
+    /// How many times the coordinator tried to send the invitation.
+    pub attempts: i64,
+    /// Unix seconds of the last send attempt.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_attempt_at: Option<i64>,
+    /// Unix seconds of the last confirmed delivery.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub delivered_at: Option<i64>,
+    /// Why the last send attempt failed. A later delivery clears it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_error: Option<String>,
+}
+
+impl InvitationRecipient {
+    /// Whether the operator must act: the run waits on this recipient, and
+    /// nothing confirms that the recipient holds the invitation.
+    pub fn needs_attention(&self) -> bool {
+        if self.acceptance.is_final() {
+            return false;
+        }
+        self.delivery != InvitationDelivery::Delivered
+            || matches!(
+                self.acceptance,
+                InvitationAcceptance::Absent | InvitationAcceptance::Unknown
+            )
+    }
 }
 
 /// Type of workflow invitation

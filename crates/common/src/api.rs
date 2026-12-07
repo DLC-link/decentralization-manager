@@ -16,8 +16,9 @@ use serde::{Deserialize, Serialize};
 use crate::{
     canton_id::CantonId,
     types::{
-        AuditLogEntry, DecentralizedParty, HandledInvitation, PendingInvitation, Permission,
-        WorkflowKind, WorkflowProgress, WorkflowRun,
+        AuditLogEntry, DecentralizedParty, HandledInvitation, InvitationAcceptance,
+        InvitationRecipient, PendingInvitation, Permission, WorkflowKind, WorkflowProgress,
+        WorkflowRun,
     },
 };
 
@@ -1213,6 +1214,39 @@ pub struct DarsInvitePayload {
     /// The coordinator's run instance name (see `OnboardingInvitePayload`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub workflow_instance: Option<String>,
+}
+
+/// Coordinator -> receiver: what did you do with my invitation for this run?
+/// Payload of a `QueryInvitationStatus` Noise message. The receiver scopes
+/// the lookup to the authenticated sender.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+#[cfg_attr(feature = "typegen", derive(ts_rs::TS), ts(optional_fields))]
+pub struct InvitationStatusQuery {
+    pub kind: WorkflowKind,
+    /// The coordinator's run instance name, as the invitation carried it.
+    pub workflow_instance: String,
+    /// Unix seconds when the coordinator created the run, by its own clock.
+    /// The receiver reports absence only when its history reaches back past
+    /// this time.
+    pub created_at: i64,
+}
+
+/// Receiver -> coordinator: the answer to an `InvitationStatusQuery`.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+#[cfg_attr(feature = "typegen", derive(ts_rs::TS), ts(optional_fields))]
+pub struct InvitationStatusReply {
+    pub status: InvitationAcceptance,
+}
+
+/// Response of `POST /workflows/{instance_name}/invitations/resend`.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+#[cfg_attr(feature = "typegen", derive(ts_rs::TS), ts(optional_fields))]
+pub struct InvitationResendResponse {
+    /// The recipient records after the resend.
+    pub recipients: Vec<InvitationRecipient>,
 }
 
 /// Peer -> coordinator: "send me this DAR of that run, I want to read it

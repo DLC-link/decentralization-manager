@@ -440,6 +440,15 @@ pub trait Commitable {
     /// same id becomes pending again: the coordinator sent it anew.
     async fn upsert_pending_invitation(&mut self, inv: &PendingInvitation) -> Result;
 
+    /// Store a pending invitation that carries its coordinator's run instance,
+    /// unless this node already handled that run's invitation. A handled row
+    /// with the same id keeps its status, and a peer run for the same
+    /// coordinator run blocks the insert. Returns whether a row was written.
+    async fn insert_pending_invitation_unless_handled(
+        &mut self,
+        inv: &PendingInvitation,
+    ) -> Result<bool>;
+
     /// Delete a pending invitation by its id (no-op if absent or handled)
     async fn delete_pending_invitation(&mut self, id: &str) -> Result;
 

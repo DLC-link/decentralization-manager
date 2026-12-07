@@ -25,7 +25,8 @@ use crate::{
         acs_block_size, parse_public_key, send_noise_message,
     },
     server::{
-        DeclineInvitationPayload, WorkflowKind, WorkflowProgress, WorkflowRun,
+        DeclineInvitationPayload, InvitationAcceptance, WorkflowKind, WorkflowProgress,
+        WorkflowRun,
         peer_status::{LastSeen, bump},
     },
     utils,
@@ -1097,6 +1098,11 @@ impl<S: WorkflowStep + 'static> NoiseServer<S> {
             None => format!("Peer {peer_id} declined the invitation"),
         };
         tracing::warn!("{msg}");
+        if S::kind() == WorkflowKind::Dars {
+            self.workflow_state
+                .record_acceptance(&peer_id, InvitationAcceptance::Declined)
+                .await;
+        }
         self.workflow_state.mark_failed(msg).await;
 
         self.broadcast_cancel_to_others(&peer_id).await;
