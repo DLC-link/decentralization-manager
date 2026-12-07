@@ -39,9 +39,10 @@ const MAX_LIFETIME: Duration = Duration::from_secs(24 * 60 * 60);
 /// almost no time left.
 const MAX_REFRESH_MARGIN: Duration = Duration::from_secs(60);
 
-/// How long DecMan keeps using a still-valid token after a failed refresh
-/// before it asks the IdP again.
-const RETRY_AFTER_FAILED_REFRESH: Duration = Duration::from_secs(5);
+/// How long DecMan waits before it asks the IdP again, after a failed refresh
+/// or after the IdP issued a token that has already expired. DecMan keeps
+/// using the token it has meanwhile, so it does not ask on every call.
+const IDP_RETRY_DELAY: Duration = Duration::from_secs(5);
 
 /// The OAuth2 client that DecMan logs in as for the Admin API.
 pub struct AdminApiAuthConfig {
@@ -209,8 +210,9 @@ impl AdminApiAuth {
         })
     }
 
-    /// A token that is valid for at least the refresh margin, or for a few
-    /// more seconds when the IdP failed to replace it.
+    /// A token that is valid for at least the refresh margin. For a few
+    /// seconds it can also be one that the IdP failed to replace, or one
+    /// that arrived already expired.
     ///
     /// # Errors
     ///
@@ -235,7 +237,7 @@ impl AdminApiAuth {
                             "Could not replace the Canton Admin API token, so DecMan keeps \
                              using the current one until it expires: {e:#}"
                         );
-                        token.refresh_at = (now + RETRY_AFTER_FAILED_REFRESH).min(token.expires_at);
+                        token.refresh_at = (now + IDP_RETRY_DELAY).min(token.expires_at);
                         Ok(token.value.clone())
                     }
                     _ => Err(e),
@@ -270,8 +272,10 @@ impl AdminApiAuth {
         if expires_in == Some(0) {
             tracing::warn!(
                 client_id = %self.config.client_id,
-                "The IdP issued a Canton Admin API token that has already expired, so DecMan \
-                 asks for a new one on every call. Check the clocks of DecMan and the IdP"
+                "The IdP issued a Canton Admin API token that has already expired by DecMan's \
+                 clock, so DecMan asks for a new one every {} seconds. Check the clocks of \
+                 DecMan and the IdP",
+                IDP_RETRY_DELAY.as_secs()
             );
         }
         state.token = Some(CachedToken {
@@ -397,13 +401,18 @@ fn lifetime(expires_in: Option<u64>) -> Duration {
     })
 }
 
-/// How long to use a token that lives `expires_in` seconds.
+/// How long to use a token that lives `expires_in` seconds. A token that has
+/// already expired is kept for the retry delay, so DecMan does not ask the
+/// IdP on every call.
 fn refresh_after(expires_in: Option<u64>) -> Duration {
-    if expires_in.is_none() {
-        return UNKNOWN_LIFETIME;
+    match expires_in {
+        None => UNKNOWN_LIFETIME,
+        Some(0) => IDP_RETRY_DELAY,
+        Some(_) => {
+            let lifetime = lifetime(expires_in);
+            lifetime - MAX_REFRESH_MARGIN.min(lifetime / 2)
+        }
     }
-    let lifetime = lifetime(expires_in);
-    lifetime - MAX_REFRESH_MARGIN.min(lifetime / 2)
 }
 
 /// `value` as `application/x-www-form-urlencoded` writes it.
@@ -430,17 +439,20 @@ fn jwt_claims(token: &str) -> Option<serde_json::Value> {
     serde_json::from_slice(&URL_SAFE_NO_PAD.decode(payload).ok()?).ok()
 }
 
-/// How long a JWT lives, from `exp` minus `iat`. That span does not depend
-/// on whether DecMan's clock agrees with the IdP's. Without `iat`, the time
-/// left until `exp` by DecMan's clock, or 0 once it has passed.
+/// How long a JWT has left: `exp` minus DecMan's clock, or 0 once that has
+/// passed. An IdP can hand out a token that it issued long ago, so the time
+/// left counts, not the whole span from `iat`. That span still caps the
+/// result, so a DecMan clock behind the IdP's never keeps a token past `exp`.
 fn jwt_lifetime(token: &str) -> Option<u64> {
     let claims = jwt_claims(token)?;
     let exp = claims.get("exp")?.as_u64()?;
-    let start = match claims.get("iat").and_then(serde_json::Value::as_u64) {
-        Some(iat) => iat,
-        None => SystemTime::now().duration_since(UNIX_EPOCH).ok()?.as_secs(),
-    };
-    Some(exp.saturating_sub(start))
+    let now = SystemTime::now().duration_since(UNIX_EPOCH).ok()?.as_secs();
+    let left = exp.saturating_sub(now);
+    let issued_for = claims
+        .get("iat")
+        .and_then(serde_json::Value::as_u64)
+        .map(|iat| exp.saturating_sub(iat));
+    Some(issued_for.map_or(left, |span| left.min(span)))
 }
 
 /// The `sub` and `aud` claims of a JWT.
@@ -646,19 +658,32 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn fetches_a_new_token_once_the_old_one_is_due() -> Result<()> {
+    async fn an_expired_token_is_replaced_after_the_retry_delay_not_on_every_call() -> Result<()> {
         let server = idp().await;
-        // A token that lives 0 seconds is due at once, so every call fetches.
         Mock::given(method("POST"))
             .and(path("/token"))
-            .respond_with(token_response("short-lived", 0))
-            .expect(2)
+            .respond_with(token_response("expired", 0))
+            .expect(1)
             .mount(&server)
             .await;
         let auth = AdminApiAuth::new(config(&server))?;
 
-        auth.token().await?;
-        auth.token().await?;
+        assert_eq!(auth.token().await?, "expired");
+        assert_eq!(auth.token().await?, "expired");
+
+        let refresh_at = auth
+            .state
+            .lock()
+            .await
+            .token
+            .as_ref()
+            .context("a token is cached")?
+            .refresh_at;
+        let wait = refresh_at.saturating_duration_since(Instant::now());
+        assert!(
+            wait > IDP_RETRY_DELAY - Duration::from_secs(1) && wait <= IDP_RETRY_DELAY,
+            "the next request is due in {wait:?}"
+        );
         Ok(())
     }
 
@@ -742,6 +767,13 @@ mod tests {
         )
     }
 
+    /// Makes the cached token due, so the next call asks the IdP again.
+    async fn make_due(auth: &AdminApiAuth) {
+        if let Some(token) = &mut auth.state.lock().await.token {
+            token.refresh_at = Instant::now();
+        }
+    }
+
     #[test]
     fn reads_the_sub_and_aud_the_participant_checks() {
         let auth0 = jwt(serde_json::json!({
@@ -779,7 +811,7 @@ mod tests {
         assert_eq!(refresh_after(Some(120)), Duration::from_secs(60));
         assert_eq!(refresh_after(Some(119)), Duration::from_millis(59_500));
         assert_eq!(refresh_after(Some(60)), Duration::from_secs(30));
-        assert_eq!(refresh_after(Some(0)), Duration::ZERO);
+        assert_eq!(refresh_after(Some(0)), IDP_RETRY_DELAY);
         assert_eq!(refresh_after(None), UNKNOWN_LIFETIME);
     }
 
@@ -1117,42 +1149,43 @@ mod tests {
         Ok(())
     }
 
-    #[tokio::test]
-    async fn a_jwt_without_expires_in_is_kept_only_until_its_exp() -> Result<()> {
-        let server = idp().await;
+    #[test]
+    fn a_jwt_lives_until_its_exp_by_decmans_clock_and_never_past_exp_minus_iat() -> Result<()> {
         let now = SystemTime::now().duration_since(UNIX_EPOCH)?.as_secs();
-        let expired = jwt(serde_json::json!({ "sub": "decman-admin", "exp": now - 1 }));
-        Mock::given(method("POST"))
-            .and(path("/token"))
-            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
-                "access_token": expired,
-                "token_type": "Bearer",
-            })))
-            .expect(2)
-            .mount(&server)
-            .await;
-        let auth = AdminApiAuth::new(config(&server))?;
+        let lifetime = |claims| jwt_lifetime(&jwt(claims));
 
-        auth.token().await?;
-        auth.token().await?;
-
-        assert_eq!(jwt_lifetime(&expired), Some(0));
-        let later = jwt(serde_json::json!({ "exp": now + 600 }));
-        assert!(jwt_lifetime(&later).is_some_and(|secs| (590..=600).contains(&secs)));
+        let expired = lifetime(serde_json::json!({ "iat": now - 3601, "exp": now - 1 }));
+        assert_eq!(expired, Some(0));
+        let no_iat = lifetime(serde_json::json!({ "exp": now + 600 }));
+        assert!(
+            no_iat.is_some_and(|secs| (599..=600).contains(&secs)),
+            "{no_iat:?}"
+        );
+        // Issued an hour ago, so 10s are left of its 3600s.
+        let aged = lifetime(serde_json::json!({ "iat": now - 3590, "exp": now + 10 }));
+        assert!(
+            aged.is_some_and(|secs| (9..=10).contains(&secs)),
+            "{aged:?}"
+        );
+        // DecMan's clock is 1000s behind the IdP's. The token still lives only 4s.
+        let clock_behind = lifetime(serde_json::json!({ "iat": now + 1000, "exp": now + 1004 }));
+        assert_eq!(clock_behind, Some(4));
+        let not_a_number = lifetime(serde_json::json!({ "exp": "soon" }));
+        assert_eq!(not_a_number, None);
         Ok(())
     }
 
     #[tokio::test]
-    async fn a_jwt_without_expires_in_is_timed_by_its_iat_and_exp() -> Result<()> {
+    async fn an_aged_jwt_without_expires_in_is_kept_only_for_the_time_it_has_left() -> Result<()> {
         let server = idp().await;
-        // The IdP's clock is 1000s behind DecMan's, so by DecMan's clock the
-        // token expired long ago. It still lives 4s, and is due after 2s.
+        // The IdP issued this token an hour ago. It has 4s left, so it is due
+        // after 2s, not after most of an hour.
         let now = SystemTime::now().duration_since(UNIX_EPOCH)?.as_secs();
-        let skewed = jwt(serde_json::json!({ "iat": now - 1000, "exp": now - 996 }));
+        let aged = jwt(serde_json::json!({ "iat": now - 3596, "exp": now + 4 }));
         Mock::given(method("POST"))
             .and(path("/token"))
             .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
-                "access_token": skewed,
+                "access_token": aged,
                 "token_type": "Bearer",
             })))
             .mount(&server)
@@ -1170,10 +1203,18 @@ mod tests {
 
         auth.token().await?;
         auth.token().await?;
-        assert_eq!(token_requests().await, 1, "the 4s token was not reused");
+        assert_eq!(
+            token_requests().await,
+            1,
+            "the token with 4s left was not reused"
+        );
         tokio::time::sleep(Duration::from_millis(2500)).await;
         auth.token().await?;
-        assert_eq!(token_requests().await, 2, "the 4s token was kept past 2s");
+        assert_eq!(
+            token_requests().await,
+            2,
+            "the token with 4s left was kept past 2s"
+        );
         Ok(())
     }
 
@@ -1413,10 +1454,9 @@ mod tests {
             "sub": "decman-admin@clients",
             "aud": "https://participant.example/admin",
         }));
-        // A token that lives 0 seconds is due at once, so both calls fetch.
         Mock::given(method("POST"))
             .and(path("/token"))
-            .respond_with(token_response(&token, 0))
+            .respond_with(token_response(&token, 3600))
             .expect(2)
             .mount(&server)
             .await;
@@ -1431,6 +1471,7 @@ mod tests {
         {
             let _guard = tracing::subscriber::set_default(subscriber);
             auth.token().await?;
+            make_due(&auth).await;
             auth.token().await?;
         }
 
