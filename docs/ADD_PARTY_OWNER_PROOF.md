@@ -21,18 +21,3 @@ These checks describe the compatibility matrix for a deployment rehearsal. They 
 3. Run a new coordinator and member with an old peer. Confirm the peer ignores optional configuration fields and completes its existing signing steps.
 4. Run all new nodes. Confirm each node records the verified owner after confirmation. Stop the new member’s DecMan and kick another member without manually refreshing.
 5. Repeat with a former host and its existing owner key. Confirm the unchanged DNS owner set does not prevent recording.
-
-## Factory record
-
-The user approves the signed-statement architecture and continuous implementation phases. The design rejects a global wire-version bump because mixed parties must continue working. The implementation adds no dependency.
-
-Codex gpt-6.1-sol at low effort implements the proof and protocol. A separate Codex agent implements atomic cache updates. An independent Codex agent audits tests. Claude Opus 5.5 reviews security and product behavior independently. Claude’s final recheck finds no security or product blocker. The implementation fixes its remaining recovery and retry findings. Independent tests cover rejected proofs, cache races, and re-host followed by kick validation without owner requests. Real Canton rehearsals remain unexecuted. CI remains a separate required gate. The human owns the merge decision.
-
-## Governing skill revisions
-
-- `darkfactory`: `6bbbddb580c25c28fc949686a3aa7c0a1653f893`.
-- `rust-coding-standards`: `3db2886dc6701466d2284f90e3e94511d0abc507`.
-- `code-factory-test-audit`: `4e11d2049a63051283965900430fd0be077eb619`.
-- `code-review`: `e4ec9c82101b8298c4c5a3bf3c4da3083aad4825`.
-
-The feature logs proof failures once at warning level because refresh remains available. Existing log ingestion captures these warnings. The change adds no dependency, dashboard, or alert.

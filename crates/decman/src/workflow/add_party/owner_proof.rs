@@ -1,12 +1,14 @@
 //! Domain-separated authorization for an add-party owner claim.
 
 use canton_proto_rs::com::digitalasset::canton::crypto::v30::{SigningKeySpec, SigningPublicKey};
+use canton_proto_rs::com::digitalasset::canton::protocol::v30::enums::ParticipantPermission;
 use p256::{
     ecdsa::{DerSignature, VerifyingKey, signature::Verifier},
     pkcs8::DecodePublicKey,
 };
 use prost::Message;
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 
 use crate::{error::Result, signing::vault_export::ed25519_public_key, utils::compute_fingerprint};
 
@@ -26,13 +28,15 @@ pub struct OwnerProof {
 impl OwnerProof {
     /// Encode every field unambiguously, including the public key's complete encoding.
     pub fn statement(&self) -> Vec<u8> {
+        let dns_digest = Sha256::digest(&self.dns_transaction);
+        let p2p_digest = Sha256::digest(&self.p2p_transaction);
         let fields = [
             DOMAIN,
             self.participant_id.as_bytes(),
             self.party_id.as_bytes(),
             &self.namespace_key,
-            &self.dns_transaction,
-            &self.p2p_transaction,
+            dns_digest.as_slice(),
+            p2p_digest.as_slice(),
         ];
         let mut bytes = Vec::new();
         for field in fields {
@@ -82,10 +86,257 @@ impl OwnerProof {
     }
 }
 
+/// The envelope is sent only when the coordinator advertises version one.
+#[derive(Serialize, Deserialize)]
+pub struct SignatureUpload {
+    pub version: u32,
+    pub signed_pair: Vec<u8>,
+    pub proof: OwnerProof,
+}
+
+/// Decode a negotiated upload while preserving legacy signature framing.
+pub fn signature_pair(payload: &[u8]) -> Result<Vec<u8>> {
+    match serde_json::from_slice::<SignatureUpload>(payload) {
+        Ok(upload) => {
+            anyhow::ensure!(
+                upload.version == 1,
+                "unsupported owner proof upload version"
+            );
+            Ok(upload.signed_pair)
+        }
+        Err(_) => Ok(payload.to_vec()),
+    }
+}
+
+pub async fn create(
+    config: &crate::config::NodeConfig,
+    storage: &sqlx::SqlitePool,
+    run: &str,
+    add: &super::AddPartyConfig,
+    dns: &[u8],
+    p2p: &[u8],
+) -> Result<OwnerProof> {
+    use crate::{
+        signing::{PreparedTransactionHash, SigningKeyContext, select_signer},
+        workflow::{
+            onboarding::steps::proposals::create::decode_keys_payload,
+            storage::{WorkflowStorage, artifact_kinds},
+        },
+    };
+    use canton_proto_rs::com::digitalasset::canton::{
+        crypto::admin::v30::{
+            ListKeysFilters, ListMyKeysRequest, vault_service_client::VaultServiceClient,
+        },
+        protocol::v30::SignedTopologyTransaction,
+    };
+    let participant = config.participant_id().to_string();
+    let keys = storage
+        .read_artifact(run, artifact_kinds::PEER_PUBLIC_KEYS, Some(&participant))
+        .await?
+        .ok_or_else(|| anyhow::anyhow!("new member keys missing"))?;
+    let keys = decode_keys_payload(&keys)?;
+    let key = keys
+        .first()
+        .ok_or_else(|| anyhow::anyhow!("namespace key missing"))?;
+    let fingerprint = compute_fingerprint(key);
+    let mut vault = VaultServiceClient::new(config.admin_channel().await?);
+    let response = vault
+        .list_my_keys(ListMyKeysRequest {
+            filters: Some(ListKeysFilters {
+                fingerprint: fingerprint.to_string(),
+                ..Default::default()
+            }),
+            base_request: None,
+        })
+        .await?
+        .into_inner();
+    let metadata = response
+        .private_keys_metadata
+        .first()
+        .ok_or_else(|| anyhow::anyhow!("namespace private key missing"))?;
+    let context = SigningKeyContext {
+        fingerprint,
+        public_key: key.clone(),
+        kms_key_id: metadata.kms_key_id.clone(),
+    };
+    let dns = SignedTopologyTransaction::decode_length_delimited(dns)?;
+    let p2p = SignedTopologyTransaction::decode_length_delimited(p2p)?;
+    let mut proof = OwnerProof {
+        participant_id: participant,
+        party_id: add.decentralized_party_id.to_string(),
+        namespace_key: key.encode_to_vec(),
+        dns_transaction: dns.transaction,
+        p2p_transaction: p2p.transaction,
+        signature: vec![],
+    };
+    let signer = select_signer(&context, config, None, &add.decentralized_party_id).await?;
+    let signatures = signer
+        .sign(&[PreparedTransactionHash::new(proof.statement())], &context)
+        .await?;
+    proof.signature = signatures
+        .into_iter()
+        .next()
+        .ok_or_else(|| anyhow::anyhow!("namespace signer returned no signature"))?
+        .signature;
+    proof.verify(
+        &proof.participant_id,
+        &proof.party_id,
+        &context.fingerprint.to_string(),
+        &proof.dns_transaction,
+        &proof.p2p_transaction,
+    )?;
+    Ok(proof)
+}
+
+pub async fn record(
+    config: &crate::config::NodeConfig,
+    db: &sqlx::SqlitePool,
+    add: &super::AddPartyConfig,
+    dns: &[u8],
+    p2p: &[u8],
+) -> Result {
+    use crate::{
+        db::{
+            rows::{DecPartyParticipantRow, DecPartyRow, DecPartyTopologyVersion},
+            schema::{Commitable, SchemaWrite},
+        },
+        utils,
+        workflow::topology,
+    };
+    let Some(proof) = &add.owner_proof else {
+        return Ok(());
+    };
+    let key = SigningPublicKey::decode(proof.namespace_key.as_slice())?;
+    let owner = compute_fingerprint(&key).to_string();
+    proof.verify(
+        &add.new_participant_id.to_string(),
+        &add.decentralized_party_id.to_string(),
+        &owner,
+        dns,
+        p2p,
+    )?;
+    let sync = utils::get_synchronizer_id(config).await?;
+    let party = &add.decentralized_party_id;
+    let (dns_serial, dns_head) =
+        topology::fetch_namespace_definition_at_head(config, &sync, &party.namespace.to_hex())
+            .await?;
+    let (p2p_serial, p2p_head) = topology::fetch_p2p_mapping_at_head(config, &sync, party).await?;
+    anyhow::ensure!(
+        dns_head.owners.contains(&owner)
+            && p2p_head
+                .participants
+                .iter()
+                .any(|p| p.participant_uid == proof.participant_id),
+        "proven owner or host is no longer effective"
+    );
+    let row = DecPartyRow {
+        party_id: party.to_string(),
+        prefix: party.prefix.clone(),
+        threshold: dns_head.threshold.into(),
+        confirmation_threshold: Some(p2p_head.threshold.into()),
+        updated_at: std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)?
+            .as_secs() as i64,
+        my_owner_key: None,
+    };
+    let participants = p2p_head
+        .participants
+        .iter()
+        .map(|p| DecPartyParticipantRow {
+            dec_party_id: party.to_string(),
+            participant_uid: p.participant_uid.clone(),
+            permission: match ParticipantPermission::try_from(p.permission) {
+                Ok(ParticipantPermission::Submission) => "submission",
+                Ok(ParticipantPermission::Confirmation) => "confirmation",
+                Ok(ParticipantPermission::Observation) => "observation",
+                _ => {
+                    tracing::warn!(permission = p.permission, "Unknown participant permission");
+                    "unknown"
+                }
+            }
+            .into(),
+            owner_key: None,
+            signing_key: None,
+        })
+        .collect::<Vec<_>>();
+    let mut tx = db.begin_transaction().await?;
+    tx.record_dec_party_owner_after_add(
+        &row,
+        DecPartyTopologyVersion {
+            namespace_serial: dns_serial.into(),
+            p2p_serial: p2p_serial.into(),
+        },
+        &dns_head.owners,
+        &participants,
+        &proof.participant_id,
+        &owner,
+    )
+    .await?;
+    tx.commit().await?;
+    Ok(())
+}
+
+pub async fn record_saved(
+    config: &crate::config::NodeConfig,
+    db: &sqlx::SqlitePool,
+    run: &str,
+    add: &super::AddPartyConfig,
+) -> Result {
+    use crate::workflow::storage::{WorkflowStorage, artifact_kinds};
+    use canton_proto_rs::com::digitalasset::canton::protocol::v30::SignedTopologyTransaction;
+    if add.owner_proof.is_none() {
+        return Ok(());
+    }
+    let self_id = config.participant_id().to_string();
+    let dns = db
+        .read_artifact(run, artifact_kinds::SIGNED_ADD_PARTY_DNS, Some(&self_id))
+        .await?
+        .ok_or_else(|| anyhow::anyhow!("accepted DNS missing"))?;
+    let p2p = db
+        .read_artifact(run, artifact_kinds::SIGNED_ADD_PARTY_P2P, Some(&self_id))
+        .await?
+        .ok_or_else(|| anyhow::anyhow!("accepted P2P missing"))?;
+    let dns = SignedTopologyTransaction::decode_length_delimited(dns.as_slice())?;
+    let p2p = SignedTopologyTransaction::decode_length_delimited(p2p.as_slice())?;
+    record(config, db, add, &dns.transaction, &p2p.transaction).await
+}
+
+pub async fn record_coordinator(
+    config: &crate::config::NodeConfig,
+    db: &sqlx::SqlitePool,
+    run: &str,
+    add: &super::AddPartyConfig,
+) -> Result {
+    use crate::workflow::storage::{WorkflowStorage, artifact_kinds};
+    use canton_proto_rs::com::digitalasset::canton::protocol::v30::SignedTopologyTransaction;
+    if add.owner_proof.is_none() {
+        return Ok(());
+    }
+    let dns = db
+        .read_artifact(run, artifact_kinds::ADD_PARTY_DNS_PROPOSAL, None)
+        .await?
+        .ok_or_else(|| anyhow::anyhow!("DNS proposal missing"))?;
+    let p2p = db
+        .read_artifact(run, artifact_kinds::ADD_PARTY_P2P_PROPOSAL, None)
+        .await?
+        .ok_or_else(|| anyhow::anyhow!("P2P proposal missing"))?;
+    let dns = SignedTopologyTransaction::decode_length_delimited(dns.as_slice())?;
+    let p2p = SignedTopologyTransaction::decode_length_delimited(p2p.as_slice())?;
+    record(config, db, add, &dns.transaction, &p2p.transaction).await
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use ed25519_dalek::{Signer, SigningKey};
+
+    #[test]
+    fn large_transactions_keep_statement_below_kms_limit() {
+        let (mut proof, _) = proof();
+        proof.dns_transaction = vec![1; 100_000];
+        proof.p2p_transaction = vec![2; 100_000];
+        assert!(proof.statement().len() < 4096);
+    }
 
     fn proof() -> (OwnerProof, String) {
         let signing = SigningKey::from_bytes(&[7; 32]);
@@ -341,240 +592,4 @@ mod tests {
                 .is_err()
         );
     }
-}
-
-/// The envelope is sent only when the coordinator advertises version one.
-#[derive(Serialize, Deserialize)]
-pub struct SignatureUpload {
-    pub version: u32,
-    pub signed_pair: Vec<u8>,
-    pub proof: OwnerProof,
-}
-
-/// Decode a negotiated upload while preserving legacy signature framing.
-pub fn signature_pair(payload: &[u8]) -> Result<Vec<u8>> {
-    match serde_json::from_slice::<SignatureUpload>(payload) {
-        Ok(upload) => {
-            anyhow::ensure!(
-                upload.version == 1,
-                "unsupported owner proof upload version"
-            );
-            Ok(upload.signed_pair)
-        }
-        Err(_) => Ok(payload.to_vec()),
-    }
-}
-
-pub async fn create(
-    config: &crate::config::NodeConfig,
-    storage: &sqlx::SqlitePool,
-    run: &str,
-    add: &super::AddPartyConfig,
-    dns: &[u8],
-    p2p: &[u8],
-) -> Result<OwnerProof> {
-    use crate::{
-        signing::{PreparedTransactionHash, SigningKeyContext, select_signer},
-        workflow::{
-            onboarding::steps::proposals::create::decode_keys_payload,
-            storage::{WorkflowStorage, artifact_kinds},
-        },
-    };
-    use canton_proto_rs::com::digitalasset::canton::{
-        crypto::admin::v30::{
-            ListKeysFilters, ListMyKeysRequest, vault_service_client::VaultServiceClient,
-        },
-        protocol::v30::SignedTopologyTransaction,
-    };
-    let participant = config.participant_id().to_string();
-    let keys = storage
-        .read_artifact(run, artifact_kinds::PEER_PUBLIC_KEYS, Some(&participant))
-        .await?
-        .ok_or_else(|| anyhow::anyhow!("new member keys missing"))?;
-    let keys = decode_keys_payload(&keys)?;
-    let key = keys
-        .first()
-        .ok_or_else(|| anyhow::anyhow!("namespace key missing"))?;
-    let fingerprint = compute_fingerprint(key);
-    let mut vault = VaultServiceClient::new(config.admin_channel().await?);
-    let response = vault
-        .list_my_keys(ListMyKeysRequest {
-            filters: Some(ListKeysFilters {
-                fingerprint: fingerprint.to_string(),
-                ..Default::default()
-            }),
-            base_request: None,
-        })
-        .await?
-        .into_inner();
-    let metadata = response
-        .private_keys_metadata
-        .first()
-        .ok_or_else(|| anyhow::anyhow!("namespace private key missing"))?;
-    let context = SigningKeyContext {
-        fingerprint,
-        public_key: key.clone(),
-        kms_key_id: metadata.kms_key_id.clone(),
-    };
-    let dns = SignedTopologyTransaction::decode_length_delimited(dns)?;
-    let p2p = SignedTopologyTransaction::decode_length_delimited(p2p)?;
-    let mut proof = OwnerProof {
-        participant_id: participant,
-        party_id: add.decentralized_party_id.to_string(),
-        namespace_key: key.encode_to_vec(),
-        dns_transaction: dns.transaction,
-        p2p_transaction: p2p.transaction,
-        signature: vec![],
-    };
-    let signer = select_signer(&context, config, None, &add.decentralized_party_id).await?;
-    let signatures = signer
-        .sign(&[PreparedTransactionHash::new(proof.statement())], &context)
-        .await?;
-    proof.signature = signatures
-        .into_iter()
-        .next()
-        .ok_or_else(|| anyhow::anyhow!("namespace signer returned no signature"))?
-        .signature;
-    proof.verify(
-        &proof.participant_id,
-        &proof.party_id,
-        &context.fingerprint.to_string(),
-        &proof.dns_transaction,
-        &proof.p2p_transaction,
-    )?;
-    Ok(proof)
-}
-
-pub async fn record(
-    config: &crate::config::NodeConfig,
-    db: &sqlx::SqlitePool,
-    add: &super::AddPartyConfig,
-    dns: &[u8],
-    p2p: &[u8],
-) -> Result {
-    use crate::{
-        db::{
-            rows::{DecPartyParticipantRow, DecPartyRow, DecPartyTopologyVersion},
-            schema::{Commitable, SchemaWrite},
-        },
-        utils,
-        workflow::topology,
-    };
-    let Some(proof) = &add.owner_proof else {
-        return Ok(());
-    };
-    let key = SigningPublicKey::decode(proof.namespace_key.as_slice())?;
-    let owner = compute_fingerprint(&key).to_string();
-    proof.verify(
-        &add.new_participant_id.to_string(),
-        &add.decentralized_party_id.to_string(),
-        &owner,
-        dns,
-        p2p,
-    )?;
-    let sync = utils::get_synchronizer_id(config).await?;
-    let party = &add.decentralized_party_id;
-    let (dns_serial, dns_head) =
-        topology::fetch_namespace_definition_at_head(config, &sync, &party.namespace.to_hex())
-            .await?;
-    let (p2p_serial, p2p_head) = topology::fetch_p2p_mapping_at_head(config, &sync, party).await?;
-    anyhow::ensure!(
-        dns_head.owners.contains(&owner)
-            && p2p_head
-                .participants
-                .iter()
-                .any(|p| p.participant_uid == proof.participant_id),
-        "proven owner or host is no longer effective"
-    );
-    let row = DecPartyRow {
-        party_id: party.to_string(),
-        prefix: party.prefix.clone(),
-        threshold: dns_head.threshold.into(),
-        confirmation_threshold: Some(p2p_head.threshold.into()),
-        updated_at: std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)?
-            .as_secs() as i64,
-        my_owner_key: None,
-    };
-    let participants = p2p_head
-        .participants
-        .iter()
-        .map(|p| DecPartyParticipantRow {
-            dec_party_id: party.to_string(),
-            participant_uid: p.participant_uid.clone(),
-            permission: match p.permission {
-                1 => "submission",
-                2 => "confirmation",
-                3 => "observation",
-                _ => "unknown",
-            }
-            .into(),
-            owner_key: None,
-            signing_key: None,
-        })
-        .collect::<Vec<_>>();
-    let mut tx = db.begin_transaction().await?;
-    tx.record_dec_party_owner_after_add(
-        &row,
-        DecPartyTopologyVersion {
-            namespace_serial: dns_serial.into(),
-            p2p_serial: p2p_serial.into(),
-        },
-        &dns_head.owners,
-        &participants,
-        &proof.participant_id,
-        &owner,
-    )
-    .await?;
-    tx.commit().await?;
-    Ok(())
-}
-
-pub async fn record_saved(
-    config: &crate::config::NodeConfig,
-    db: &sqlx::SqlitePool,
-    run: &str,
-    add: &super::AddPartyConfig,
-) -> Result {
-    use crate::workflow::storage::{WorkflowStorage, artifact_kinds};
-    use canton_proto_rs::com::digitalasset::canton::protocol::v30::SignedTopologyTransaction;
-    if add.owner_proof.is_none() {
-        return Ok(());
-    }
-    let self_id = config.participant_id().to_string();
-    let dns = db
-        .read_artifact(run, artifact_kinds::SIGNED_ADD_PARTY_DNS, Some(&self_id))
-        .await?
-        .ok_or_else(|| anyhow::anyhow!("accepted DNS missing"))?;
-    let p2p = db
-        .read_artifact(run, artifact_kinds::SIGNED_ADD_PARTY_P2P, Some(&self_id))
-        .await?
-        .ok_or_else(|| anyhow::anyhow!("accepted P2P missing"))?;
-    let dns = SignedTopologyTransaction::decode_length_delimited(dns.as_slice())?;
-    let p2p = SignedTopologyTransaction::decode_length_delimited(p2p.as_slice())?;
-    record(config, db, add, &dns.transaction, &p2p.transaction).await
-}
-
-pub async fn record_coordinator(
-    config: &crate::config::NodeConfig,
-    db: &sqlx::SqlitePool,
-    run: &str,
-    add: &super::AddPartyConfig,
-) -> Result {
-    use crate::workflow::storage::{WorkflowStorage, artifact_kinds};
-    use canton_proto_rs::com::digitalasset::canton::protocol::v30::SignedTopologyTransaction;
-    if add.owner_proof.is_none() {
-        return Ok(());
-    }
-    let dns = db
-        .read_artifact(run, artifact_kinds::ADD_PARTY_DNS_PROPOSAL, None)
-        .await?
-        .ok_or_else(|| anyhow::anyhow!("DNS proposal missing"))?;
-    let p2p = db
-        .read_artifact(run, artifact_kinds::ADD_PARTY_P2P_PROPOSAL, None)
-        .await?
-        .ok_or_else(|| anyhow::anyhow!("P2P proposal missing"))?;
-    let dns = SignedTopologyTransaction::decode_length_delimited(dns.as_slice())?;
-    let p2p = SignedTopologyTransaction::decode_length_delimited(p2p.as_slice())?;
-    record(config, db, add, &dns.transaction, &p2p.transaction).await
 }
