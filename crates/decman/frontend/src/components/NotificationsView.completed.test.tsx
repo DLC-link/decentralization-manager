@@ -282,6 +282,7 @@ describe("Completed governance proposals", () => {
       participants: [],
       package_names: [],
       dar_filenames: [],
+      invitation_recipients: [],
       dismissed: false,
       created_at: 1_700_000_000,
       updated_at: 1_700_000_000,
