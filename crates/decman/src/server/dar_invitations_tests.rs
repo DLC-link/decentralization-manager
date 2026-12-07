@@ -652,3 +652,54 @@ fn history_proves_absence_only_when_it_reaches_back_past_the_run() {
     ));
     assert!(!history_covers(MAX_HANDLED_INVITATIONS, None, created_at));
 }
+
+/// An unknown answer requires an operator, who can still recover the same run.
+#[sqlx::test(migrations = "./migrations")]
+async fn manual_resend_recovers_an_unknown_recipient(db: SqlitePool) -> Result {
+    let coordinator = Node::new("coordinator", 'c').await?;
+    let node = Node::new("receiver", 'b').await?;
+    let receiver = Receiver::start(&node, &coordinator).await?;
+    insert_peer(&db, &node.as_peer(receiver.port)).await?;
+    insert_coordinator_run(&db, &node.id(), "inprogress", unix_now()).await?;
+    fill_history(&receiver.db, unix_now() + 60).await?;
+    let (workflows, instance) = start_coordinator();
+    reconcile_run(&db, &coordinator.config, &workflows, &instance).await;
+    assert_eq!(
+        only_record(&db).await?.acceptance,
+        InvitationAcceptance::Unknown
+    );
+    assert_eq!(only_record(&db).await?.attempts, 0);
+    resend(&db, &coordinator.config, &workflows, RUN)
+        .await
+        .map_err(|e| anyhow::anyhow!("{e:?}"))?;
+    assert_eq!(only_record(&db).await?.attempts, 1);
+    assert_eq!(receiver.invitations().await?, vec![("pending".into(), 1)]);
+    assert_eq!(receiver.cards().await, 1);
+    receiver.stop().await;
+    Ok(())
+}
+
+/// The query requires an authenticated sender even when a run proves acceptance.
+#[sqlx::test(migrations = "./migrations")]
+async fn status_query_requires_the_authenticated_coordinator(db: SqlitePool) -> Result {
+    let coordinator = Node::new("coordinator", 'c').await?;
+    insert_peer_run(&db, &coordinator, "inprogress").await?;
+    let payload = serde_json::to_vec(&InvitationStatusQuery {
+        kind: WorkflowKind::Dars,
+        workflow_instance: RUN.into(),
+        created_at: 1,
+    })?;
+    let pending = RwLock::new(Vec::new());
+    for (sender, expected) in [
+        (None, InvitationAcceptance::Unknown),
+        (Some("other"), InvitationAcceptance::Absent),
+        (
+            Some(coordinator.keys.public_key_hex().as_str()),
+            InvitationAcceptance::Accepted,
+        ),
+    ] {
+        let reply = answer_status_query(&db, &pending, sender, &payload).await;
+        assert_eq!(parse_status_reply(&reply.to_bytes()), expected);
+    }
+    Ok(())
+}
