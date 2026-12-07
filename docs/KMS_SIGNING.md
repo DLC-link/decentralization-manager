@@ -140,11 +140,38 @@ that account. Signatures are still verified against the registered public key.
      com.digitalasset.canton.crypto.admin.v30.VaultService/ListMyKeys
    ```
 
-   Alternatively, run the contracts workflow once and read the key id from the
-   `AccessDeniedException` error, which names the key ARN.
+   Alternatively, run the [KMS signing check](#checking-that-decman-can-sign).
+   It names the KMS key id of each party that this node hosts.
 
 3. Nothing else. Key discovery, algorithm selection (EC-P256 → ECDSA-SHA-256),
    signature format (DER), and local pre-submission verification are automatic.
+
+## Checking that DecMan can sign
+
+DecMan calls only one KMS API: `kms:Sign` on each party's Daml key, with
+`MessageType=RAW` and `ECDSA_SHA_256`. A deploy is the first step that makes
+this call. Run the KMS signing check after you change a key policy, an IAM
+policy or a service control policy, so that a deploy does not find the problem.
+
+- In the web UI, open the Config tab and choose **Check KMS signing**.
+- On the command line, run `decman-cli node kms-check`. The command exits
+  non-zero when a key cannot sign.
+- Over the API, call `POST /keys/kms-check`.
+
+DecMan signs a fixed test message with this node's Daml key of each party
+that the node hosts. Canton never signs a message of that length, so the
+signature authorizes nothing. DecMan then checks the signature against the
+party's registered key. Each party gets one result:
+
+| Result | Meaning |
+|---|---|
+| `signed` | KMS signed, and the signature matches the party's key. |
+| `refused` | KMS refused the call. The detail names AWS's error code, for example `AccessDeniedException`. The node's log holds AWS's full answer, which can say which policy denied the call. |
+| `not_in_kms` | The key is not in KMS, so DecMan signs without KMS. The check skips it. |
+| `failed` | DecMan could not finish the check. For example, it found no key for the party, could not reach AWS KMS, or KMS signed with a key that differs from the party's key. When the key lookup fails, the node's log holds the cause. |
+
+The check reads the parties from DecMan's party list. A new database lists no
+party until someone opens the party list.
 
 ## Failure modes
 

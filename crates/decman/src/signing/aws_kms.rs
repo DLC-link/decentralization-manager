@@ -25,6 +25,8 @@
 
 use async_trait::async_trait;
 use aws_sdk_kms::{
+    error::{ProvideErrorMetadata, SdkError},
+    operation::sign::SignError,
     primitives::Blob,
     types::{MessageType, SigningAlgorithmSpec as KmsSigningAlgorithm},
 };
@@ -115,7 +117,54 @@ impl TransactionSigner for AwsKmsSigner {
 /// longer message can never authorize either.
 const ACCESS_CHECK_MESSAGE: &[u8] = b"DecMan checks that its AWS role may sign with this KMS key";
 
+/// Why [`AwsKmsSigner::check_access`] failed, in words any signed-in user may
+/// read.
+///
+/// AWS's own message can name DecMan's role and the AWS account. This reason
+/// therefore gives only AWS's error code, and the caller logs the full answer.
+pub fn check_failure_reason(error: &SigningError) -> String {
+    match (error, kms_error_code(error)) {
+        (_, Some(code)) => format!("KMS refused the test signature with {code}"),
+        (SigningError::Kms(_), None) => {
+            "DecMan could not reach AWS KMS. Check its AWS credentials and region".to_string()
+        }
+        (other, None) => format!("{other:#}"),
+    }
+}
+
+/// AWS's error code, such as `AccessDeniedException`, when KMS answered the
+/// `Sign` call with an error. A call that never reached KMS has no code.
+pub fn kms_error_code(error: &SigningError) -> Option<&str> {
+    let SigningError::Kms(source) = error else {
+        return None;
+    };
+    source
+        .downcast_ref::<SdkError<SignError>>()
+        .and_then(ProvideErrorMetadata::code)
+}
+
 impl AwsKmsSigner {
+    /// A signer that sends its calls to a fake KMS at `endpoint`.
+    #[cfg(test)]
+    pub(crate) fn at_endpoint(endpoint: &str) -> Self {
+        let config = aws_sdk_kms::Config::builder()
+            .behavior_version_latest()
+            .region(aws_sdk_kms::config::Region::new("us-east-1"))
+            .endpoint_url(endpoint)
+            .retry_config(aws_sdk_kms::config::retry::RetryConfig::disabled())
+            .credentials_provider(aws_sdk_kms::config::Credentials::new(
+                "AKIDEXAMPLE",
+                "secret",
+                None,
+                None,
+                "test",
+            ))
+            .build();
+        Self {
+            client: aws_sdk_kms::Client::from_conf(config),
+        }
+    }
+
     /// Check that DecMan's AWS role may sign with `key`, and that the KMS key
     /// matches the key's registered public half. A rotation runs this before
     /// it adds a new key to a party.
@@ -449,21 +498,7 @@ mod tests {
         }
 
         fn signer_at(server: &MockServer) -> AwsKmsSigner {
-            let config = aws_sdk_kms::Config::builder()
-                .behavior_version_latest()
-                .region(aws_sdk_kms::config::Region::new("us-east-1"))
-                .endpoint_url(server.uri())
-                .credentials_provider(aws_sdk_kms::config::Credentials::new(
-                    "AKIDEXAMPLE",
-                    "secret",
-                    None,
-                    None,
-                    "test",
-                ))
-                .build();
-            AwsKmsSigner {
-                client: aws_sdk_kms::Client::from_conf(config),
-            }
+            AwsKmsSigner::at_endpoint(&server.uri())
         }
 
         /// The registered key: `signing_key`'s public half, held in KMS.
@@ -561,6 +596,31 @@ mod tests {
             let detail = aws_sdk_kms::error::DisplayErrorContext(&error).to_string();
             assert!(matches!(error, SigningError::Kms(_)), "{detail}");
             assert!(detail.contains("AccessDeniedException"), "{detail}");
+            assert_eq!(
+                check_failure_reason(&error),
+                "KMS refused the test signature with AccessDeniedException"
+            );
+            Ok(())
+        }
+
+        /// A call that never reaches KMS has no AWS error code to report.
+        #[tokio::test]
+        async fn reports_an_unreachable_kms_without_a_code() -> anyhow::Result<()> {
+            let (signing_key, _) = key_pair(7)?;
+            let closed = std::net::TcpListener::bind("127.0.0.1:0")?.local_addr()?;
+
+            let error = match AwsKmsSigner::at_endpoint(&format!("http://{closed}"))
+                .check_access(&registered(&signing_key, Some(KEY_ID))?)
+                .await
+            {
+                Ok(()) => anyhow::bail!("a check against a closed port passed"),
+                Err(e) => e,
+            };
+
+            assert_eq!(
+                check_failure_reason(&error),
+                "DecMan could not reach AWS KMS. Check its AWS credentials and region"
+            );
             Ok(())
         }
 

@@ -1520,3 +1520,45 @@ fn add_member_returns_a_created_run_after_fifteen_seconds() {
         .start_add_party(ALPHA, NEW_PEER, 1, 1)
         .expect("a slow successful validation must return the created run result");
 }
+
+const BETA: &str = "beta::1220bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
+
+/// `node kms-check` answers `checks` and reports whether every KMS key signed.
+fn kms_check(checks: Value) -> command::Outcome {
+    let fake = Fake::start();
+    fake.token_grant("password", "a-1", 1);
+    fake.mount(
+        Mock::given(method("POST"))
+            .and(path("/keys/kms-check"))
+            .and(header("authorization", "Bearer a-1"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({ "checks": checks })))
+            .expect(1),
+    );
+    run_command(&fake, parse(&["node", "kms-check"])).expect("the check runs")
+}
+
+#[test]
+fn kms_check_passes_when_every_kms_key_signs() {
+    let outcome = kms_check(json!([
+        { "party_id": ALPHA, "kms_key_id": "k-1", "outcome": "signed" },
+        { "party_id": BETA, "outcome": "not_in_kms" },
+    ]));
+
+    assert!(outcome.success);
+    assert_eq!(outcome.value["checks"][0]["outcome"], "signed");
+}
+
+#[test]
+fn kms_check_fails_when_kms_refuses_a_key() {
+    let outcome = kms_check(json!([
+        { "party_id": ALPHA, "kms_key_id": "k-1", "outcome": "signed" },
+        {
+            "party_id": BETA,
+            "kms_key_id": "k-2",
+            "outcome": "refused",
+            "detail": "KMS refused the test signature with AccessDeniedException",
+        },
+    ]));
+
+    assert!(!outcome.success);
+}

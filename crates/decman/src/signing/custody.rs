@@ -36,8 +36,8 @@ use crate::{
     config::NodeConfig,
     error::Result,
     signing::{
-        SigningError, SigningKeyContext,
-        aws_kms::AwsKmsSigner,
+        SigningKeyContext,
+        aws_kms::{AwsKmsSigner, check_failure_reason},
         key_store::{KeyStore, STORE_OFF_HINT, sign_topology_transaction},
     },
     utils::compute_fingerprint,
@@ -468,10 +468,7 @@ pub async fn require_kms_sign_access(
                 "DecMan cannot sign with the KMS key {kms_key_id} ({fingerprint}): {cause}",
                 cause = aws_sdk_kms::error::DisplayErrorContext(&e)
             );
-            let reason = match &e {
-                SigningError::Kms(_) => "KMS refused the test signature".to_string(),
-                other => other.to_string(),
-            };
+            let reason = check_failure_reason(&e);
             anyhow::anyhow!(
                 "DecMan cannot sign with the new KMS key {kms_key_id} ({fingerprint}): {reason}. \
                  The node's log holds AWS's full answer. Give DecMan's AWS role kms:Sign on that \
