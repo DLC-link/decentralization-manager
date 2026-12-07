@@ -1,0 +1,100 @@
+# DAR invitation reconciliation
+
+This document records the design for issue #682 as implemented.
+
+## Requirements
+
+The coordinator persists delivery, acceptance, and the latest delivery error for each recipient of a DAR run.
+The operator can resend an invitation for the same run instance.
+Startup reconciliation asks each receiver about its invitation before it sends anything.
+Reconciliation never revives a cancelled run and never duplicates accepted work.
+The run card warns when a waiting recipient lacks confirmed delivery.
+
+A receiver without status support reports unknown status.
+Pruned receiver history without proof of the answer also gives unknown status.
+The operator resends manually in both cases.
+
+## Coordinator records
+
+Migration `000036` adds `workflow_invitation_recipients`, keyed by run instance and participant ID.
+Delivery and acceptance are separate fields, because a delivery acknowledgement does not prove acceptance.
+Each record stores the attempt count, the latest attempt time, the delivery time, and the latest error.
+A successful delivery clears the previous error.
+A failed resend keeps an earlier confirmed delivery and records the new error.
+An accepted, declined, or cancelled answer is final, and no later write replaces it.
+
+The coordinator records acceptance when a peer first polls the run.
+It records a decline when a peer declines the invitation.
+`GET /workflows` returns the records of each DAR coordinator run as `invitation_recipients`.
+
+## Receiver status query
+
+The coordinator sends `QueryInvitationStatus` with the run instance and the run creation time.
+The receiver scopes the lookup to the authenticated sender and answers `InvitationStatus`.
+A peer run for the coordinator run proves acceptance, or cancellation when the peer run was cancelled.
+The peer run outlives the pruned invitation history.
+The receiver then checks its invitation rows and its in-memory pending cards.
+
+The receiver reports absence only when its history provably reaches back past the run's start.
+The handled history only loses rows when it holds `MAX_HANDLED_INVITATIONS` rows.
+A shorter history therefore lost nothing.
+A full history proves absence only when its oldest answer predates the run by more than one day.
+The margin absorbs clock skew between the two nodes.
+Otherwise the receiver reports unknown.
+
+A receiver that predates the query does not answer with `InvitationStatus`.
+A transport failure also gives no answer.
+The coordinator records both cases as unknown.
+
+## Resend
+
+`POST /workflows/{instance_name}/invitations/resend` resends the run's invitation.
+The invitation keeps the run instance, so the receiver keys it with the same ID.
+The endpoint skips recipients that joined or answered for good.
+It accepts only an active DAR coordinator run that waits for its peers.
+
+The receiver stores a resent invitation with one conditional statement.
+The statement refuses the write when a peer run exists for the coordinator run.
+It keeps the status of a handled row with the same ID.
+An accepted or declined invitation therefore never becomes pending again.
+Invitations without a run instance keep the old upsert, because their ID repeats across runs.
+
+## Restart reconciliation
+
+Startup waits ten seconds, then reconciles each resumed DAR coordinator run at `WaitingForPeers`.
+A run that predates the records gets records with unknown delivery.
+The coordinator queries each recipient that has not joined and has not answered for good.
+It resends only when the receiver confirms absence.
+It keeps unknown status and logs a warning otherwise.
+
+## Cancellation ordering
+
+Each run instance holds an `invitation_send` lock.
+The initial send, a resend, and reconciliation hold the lock while they send.
+A cancel takes the lock before it records the cancellation.
+Every send re-reads the run status under the lock.
+An invitation therefore reaches a receiver before the `CancelInvite`, or is never sent.
+
+## Considered approaches
+
+Blind startup resend is rejected, because older receivers cannot tell whether they handled an invitation.
+Transport acknowledgement alone is rejected as evidence of acceptance.
+Handled invitation history alone is rejected, because the database prunes that history.
+
+## Known limits
+
+A receiver keeps at most 16 pending invitations per coordinator and evicts the oldest.
+The receiver reports an evicted invitation as absent, which is accurate.
+A coordinator with more waiting runs than that cap can still strand runs after a resend.
+Retrying a failed DAR run does not resend its invitations; the operator can resend from the card.
+
+## Verification
+
+Store tests cover delivery failure, retry that clears the error, and final answers that survive resends.
+End-to-end tests run a coordinator and a receiver with separate databases and real Noise listeners.
+They cover a failed delivery resent after a coordinator restart.
+They cover a pending invitation that survives receiver and coordinator restarts without a resend.
+They cover an accepted run whose invitation history was pruned.
+They cover pruned history without proof, an unreachable receiver, and an older receiver reply.
+They cover repeated resends, a resend after acceptance, a declined invitation, and a resend behind a cancel.
+Frontend tests cover the warning, the recipient list, and the resend button.
