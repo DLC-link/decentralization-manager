@@ -652,3 +652,60 @@ pub async fn list_undismissed_terminal_runs(
     pool.close().await;
     Ok(rows)
 }
+
+/// Inspect the real upload and cache writes before any refresh request.
+pub async fn assert_add_party_owner_wiring(f: &Fixture, run: &str) -> anyhow::Result<()> {
+    let coordinator = open(&f.db_path(1)).await?;
+    let payload: Vec<u8> = sqlx::query_scalar(
+        "SELECT payload FROM workflow_artifacts WHERE instance_name = ? AND artifact_kind = 'add_party_signature_upload' AND attestor_id = ?",
+    )
+    .bind(run)
+    .bind(&f.p3.participant_id)
+    .fetch_one(&coordinator)
+    .await?;
+    let upload: serde_json::Value = serde_json::from_slice(&payload)?;
+    anyhow::ensure!(
+        upload["version"] == 1,
+        "member must upload a versioned proof"
+    );
+    let participant = upload["proof"]["participant_id"]
+        .as_str()
+        .context("upload has no proven participant")?;
+    anyhow::ensure!(participant == f.p3.participant_id, "proof must identify P3");
+    let mut keys = Vec::new();
+    for node in [1, 2] {
+        let pool = open(&f.db_path(node)).await?;
+        let key: Option<String> = sqlx::query_scalar(
+            "SELECT owner_key FROM dec_party_participant WHERE dec_party_id = ? AND participant_uid = ?",
+        )
+        .bind(f.party_id()?.to_string())
+        .bind(participant)
+        .fetch_one(&pool)
+        .await?;
+        keys.push(key.context(format!("P{node} does not record the uploaded owner"))?);
+    }
+    anyhow::ensure!(
+        keys[0] == keys[1],
+        "coordinator and peer must record the same owner"
+    );
+    Ok(())
+}
+
+/// Require the kick to remove the association before the real AddParty run.
+pub async fn assert_no_added_owner(f: &Fixture) -> anyhow::Result<()> {
+    for node in [1, 2] {
+        let pool = open(&f.db_path(node)).await?;
+        let count: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM dec_party_participant WHERE dec_party_id = ? AND participant_uid = ? AND owner_key IS NOT NULL",
+        )
+        .bind(f.party_id()?.to_string())
+        .bind(&f.p3.participant_id)
+        .fetch_one(&pool)
+        .await?;
+        anyhow::ensure!(
+            count == 0,
+            "P{node} already has the added owner before dispatch"
+        );
+    }
+    Ok(())
+}

@@ -36,7 +36,7 @@ pub async fn run(f: &mut Fixture) -> anyhow::Result<()> {
             Box::pin(async move {
                 f.party_id()?;
                 f.party_prefix()?;
-                Ok(())
+                crate::common::db::assert_no_added_owner(f).await
             })
         })
         .when("P1 posts /add-party", |f, ctx| {
@@ -176,6 +176,18 @@ pub async fn run(f: &mut Fixture) -> anyhow::Result<()> {
             |f, _| {
                 Box::pin(async move {
                     probe_workflow_status(&*f, f.p1.http, "/add-party/status", "add-party").await
+                })
+            },
+        )
+        .when(
+            "uploaded owner proof reaches coordinator and peer caches",
+            |f, ctx| {
+                Box::pin(async move {
+                    crate::common::db::assert_add_party_owner_wiring(
+                        f,
+                        ctx.run.as_deref().context("missing AddParty run")?,
+                    )
+                    .await
                 })
             },
         )
