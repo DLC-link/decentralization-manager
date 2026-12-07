@@ -1,9 +1,10 @@
 mod cli;
 
-use std::{path::PathBuf, process::ExitCode};
+use std::{path::PathBuf, process::ExitCode, sync::Arc};
 
 use anyhow::Context;
 use dec_party_manager::{
+    auth::admin_api::{AdminApiAuth, AdminApiAuthConfig, AdminApiAuthSettings},
     canton_id::CantonId,
     config::{Auth0Config, CantonTlsConfig, KeycloakConfig, NodeConfig},
     db,
@@ -164,6 +165,11 @@ async fn run() -> Result {
             canton_admin_tls_client_cert,
             canton_admin_tls_client_key,
             canton_admin_tls_domain,
+            canton_admin_auth_url,
+            canton_admin_auth_client_id,
+            canton_admin_auth_client_secret,
+            canton_admin_auth_audience,
+            canton_admin_auth_scope,
             canton_ledger_tls,
             canton_ledger_tls_ca_cert,
             canton_ledger_tls_client_cert,
@@ -261,6 +267,21 @@ async fn run() -> Result {
                     domain: canton_ledger_tls_domain,
                 },
             );
+            let admin_api_auth = AdminApiAuthConfig::from_settings(AdminApiAuthSettings {
+                url: canton_admin_auth_url.as_deref(),
+                client_id: canton_admin_auth_client_id.as_deref(),
+                client_secret: canton_admin_auth_client_secret.as_deref(),
+                audience: canton_admin_auth_audience.as_deref(),
+                scope: canton_admin_auth_scope.as_deref(),
+            })?;
+            if let Some(auth) = admin_api_auth {
+                tracing::info!(
+                    client_id = %auth.client_id,
+                    url = %auth.well_known_url,
+                    "Canton Admin API calls carry a token for this client"
+                );
+                config.canton.admin_api_auth = Some(Arc::new(AdminApiAuth::new(auth)?));
+            }
             if let Some(sync) = canton_synchronizer {
                 config.canton.synchronizer = sync.clone();
             }

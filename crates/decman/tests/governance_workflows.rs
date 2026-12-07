@@ -284,9 +284,13 @@ async fn governance_workflows_e2e() -> anyhow::Result<()> {
         phases::purge_former_party::run(&mut f).await?;
     }
     // Restarts Canton with key download off and deploys once more for the
-    // party, which must sign from DecMan's key store (#608). It runs last
-    // because key download stays off. Localnet only.
+    // party, which must sign from DecMan's key store (#608). Key download
+    // stays off, so only the Admin API auth phase may follow. Localnet only.
     phases::key_download_off::run(&mut f).await?;
+    // Restarts Canton with the SV participant's Admin API check on, then
+    // restarts P3 with Admin API credentials. It runs last because the check
+    // stays on. Localnet only.
+    phases::canton_admin_auth::run(&mut f).await?;
     Ok(())
 }
 

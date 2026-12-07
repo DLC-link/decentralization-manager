@@ -315,7 +315,22 @@ pub async fn resolve_participant_id(config: &mut NodeConfig) -> Result {
     }
 
     tracing::info!("Participant ID not configured, querying Canton...");
-    let participant_id = get_participant_id(config).await?;
+    let participant_id = get_participant_id(config).await.map_err(|e| {
+        let refused = e
+            .chain()
+            .filter_map(|cause| cause.downcast_ref::<tonic::Status>())
+            .any(|status| status.code() == tonic::Code::Unauthenticated);
+        if refused && config.canton.admin_api_auth.is_none() {
+            e.context(
+                "the participant requires a token on its Admin API. Set \
+                 DECPM_CANTON_ADMIN_AUTH_URL, DECPM_CANTON_ADMIN_AUTH_CLIENT_ID, \
+                 DECPM_CANTON_ADMIN_AUTH_CLIENT_SECRET and DECPM_CANTON_ADMIN_AUTH_AUDIENCE; \
+                 the README section \"Admin API authentication\" shows how",
+            )
+        } else {
+            e
+        }
+    })?;
     tracing::info!("Got participant ID from Canton: {participant_id}");
 
     config.node.participant_id = Some(participant_id);

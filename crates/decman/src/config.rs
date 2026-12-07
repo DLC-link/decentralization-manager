@@ -1,10 +1,14 @@
-use std::path::{Path, PathBuf};
+use std::{
+    path::{Path, PathBuf},
+    sync::Arc,
+};
 
 use anyhow::Context;
 use serde::{Deserialize, Serialize};
 use tonic::transport::{Certificate, Channel, ClientTlsConfig, Endpoint, Identity};
 
 use crate::{
+    auth::admin_api::{AdminApiAuth, AdminChannel},
     canton_id::CantonId,
     consts::{DATA_DIR, DB_FILENAME, NOISE_KEY_FILENAME},
     error::Result,
@@ -540,6 +544,13 @@ pub struct CantonConfig {
     /// TLS for the Ledger API channel.
     #[serde(default)]
     pub ledger_api_tls: CantonTlsConfig,
+    /// The token source for a participant that requires a JWT on its Admin
+    /// API. `None` sends no token, as a participant without Admin API auth
+    /// expects.
+    ///
+    /// `skip`: it holds the client secret, and only the server reads it.
+    #[serde(skip)]
+    pub admin_api_auth: Option<Arc<AdminApiAuth>>,
     /// Base URL of a Splice scan API, up to and including `/api/scan`. A paid
     /// credential accept reads its open mining round and featured app right
     /// from it. Unset or empty turns that accept off.
@@ -561,6 +572,7 @@ impl Default for CantonConfig {
             network: Network::Devnet,
             admin_api_tls: CantonTlsConfig::default(),
             ledger_api_tls: CantonTlsConfig::default(),
+            admin_api_auth: None,
             scan_url: None,
         }
     }
@@ -598,7 +610,8 @@ impl NodeConfig {
     }
 
     /// Connect a gRPC channel to the participant's Admin API, applying the
-    /// configured TLS settings.
+    /// configured TLS settings. With Admin API credentials, every call on the
+    /// channel carries a bearer token.
     ///
     /// # Errors
     ///
@@ -606,8 +619,13 @@ impl NodeConfig {
     /// cannot be reached. A plaintext/TLS mismatch — the failure mode that
     /// otherwise shows up as a bare `transport error` — is annotated with
     /// what to change.
-    pub async fn admin_channel(&self) -> Result<Channel> {
-        connect_channel(&self.admin_api_url(), &self.canton.admin_api_tls, "admin").await
+    pub async fn admin_channel(&self) -> Result<AdminChannel> {
+        let channel =
+            connect_channel(&self.admin_api_url(), &self.canton.admin_api_tls, "admin").await?;
+        Ok(AdminChannel::new(
+            channel,
+            self.canton.admin_api_auth.clone(),
+        ))
     }
 
     /// Connect a gRPC channel to the participant's Ledger API, applying the

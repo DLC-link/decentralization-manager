@@ -11,9 +11,9 @@
 use std::{collections::BTreeSet, time::Duration};
 
 use sqlx::SqlitePool;
-use tonic::transport::Channel;
 
 use crate::{
+    auth::admin_api::AdminChannel,
     canton_id::CantonId,
     config::NodeConfig,
     db::schema::SchemaRead,
@@ -153,7 +153,7 @@ async fn migrate_party(
     config: &NodeConfig,
     db: &SqlitePool,
     store: &KeyStore,
-    (channel, protocol_version): (&Channel, i32),
+    (channel, protocol_version): (&AdminChannel, i32),
     party: &CantonId,
 ) -> Result<Outcome> {
     let key = own_daml_key(config, db, party).await?;

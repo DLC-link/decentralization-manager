@@ -15,6 +15,10 @@
 //! service records each `Authorize` call and returns the proposed transaction
 //! unsigned, and it returns each transaction sent to `SignTransactions` as it
 //! came. That is what a participant that holds none of the keys would do.
+//!
+//! It records the `authorization` header of every call, so a test can show
+//! which token DecMan sent. When a test asks, it refuses each call without a
+//! token with `UNAUTHENTICATED`, as a participant that requires one does.
 
 use std::{
     convert::Infallible,
@@ -196,6 +200,10 @@ struct Vault {
     exported: Vec<Fingerprint>,
     topology: Topology,
     authorized: Vec<AuthorizeRequest>,
+    /// The `authorization` header of each call, `None` when it had none.
+    authorization_headers: Vec<Option<String>>,
+    /// While true, a call without an `authorization` header is refused.
+    token_required: bool,
     /// How many of the next `Authorize` requests fail as if the signing key
     /// were not in the store yet.
     key_not_ready: usize,
@@ -514,6 +522,8 @@ impl FakeAdminApi {
             exported: Vec::new(),
             topology: Topology::default(),
             authorized: Vec::new(),
+            authorization_headers: Vec::new(),
+            token_required: false,
             key_not_ready: 0,
             authorized_count: tokio::sync::watch::Sender::new(0),
             authorize_held: tokio::sync::watch::Sender::new(false),
@@ -626,6 +636,16 @@ impl FakeAdminApi {
     /// Each `Authorize` request DecMan sent, in order.
     pub fn authorized(&self) -> Vec<AuthorizeRequest> {
         lock(&self.vault).authorized.clone()
+    }
+
+    /// The `authorization` header of each call, in order.
+    pub fn authorization_headers(&self) -> Vec<Option<String>> {
+        lock(&self.vault).authorization_headers.clone()
+    }
+
+    /// Refuse each later call that carries no `authorization` header.
+    pub fn require_token(&self) {
+        lock(&self.vault).token_required = true;
     }
 
     /// Wait until the fake has recorded at least `count` `Authorize` requests.
@@ -742,6 +762,19 @@ where
 
 async fn dispatch(vault: Shared, request: http::Request<Body>) -> http::Response<Body> {
     let path = request.uri().path().to_string();
+    let authorization = request
+        .headers()
+        .get(http::header::AUTHORIZATION)
+        .and_then(|value| value.to_str().ok())
+        .map(str::to_string);
+    {
+        let mut vault = lock(&vault);
+        if vault.token_required && authorization.is_none() {
+            vault.authorization_headers.push(None);
+            return tonic::Status::unauthenticated("this participant requires a token").into_http();
+        }
+        vault.authorization_headers.push(authorization);
+    }
     match path.rsplit_once('/').map(|(_, method)| method) {
         Some("ListMyKeys") => {
             unary(request, move |r: ListMyKeysRequest| {

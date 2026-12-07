@@ -29,9 +29,9 @@ use canton_proto_rs::com::digitalasset::canton::{
     protocol::v30::{SignedTopologyTransaction, topology_mapping},
 };
 use sqlx::SqlitePool;
-use tonic::transport::Channel;
 
 use crate::{
+    auth::admin_api::AdminChannel,
     canton_id::{CantonId, Fingerprint},
     config::NodeConfig,
     error::Result,
@@ -89,7 +89,7 @@ pub fn software_keys(config: &NodeConfig) -> SoftwareKeys {
 pub async fn require_kms_participant(
     config: &NodeConfig,
     db: &SqlitePool,
-    vault_client: &mut VaultServiceClient<Channel>,
+    vault_client: &mut VaultServiceClient<AdminChannel>,
 ) -> Result {
     let metadata = list_keys(vault_client, None).await?;
     let has_kms = metadata.iter().any(in_kms);
@@ -119,7 +119,7 @@ pub async fn require_kms_participant(
 /// outside KMS while this node's rule refuses software keys.
 pub async fn require_kms_key(
     config: &NodeConfig,
-    vault_client: &mut VaultServiceClient<Channel>,
+    vault_client: &mut VaultServiceClient<AdminChannel>,
     fingerprint: &Fingerprint,
 ) -> Result<Option<String>> {
     let metadata = list_keys(vault_client, Some(fingerprint)).await?;
@@ -166,7 +166,7 @@ pub struct NewDamlKey {
 pub async fn new_daml_key(
     config: &NodeConfig,
     db: &SqlitePool,
-    vault_client: &mut VaultServiceClient<Channel>,
+    vault_client: &mut VaultServiceClient<AdminChannel>,
     name: &str,
     party: Option<&CantonId>,
 ) -> Result<NewDamlKey> {
@@ -359,7 +359,7 @@ pub async fn file_party_key(
 pub async fn party_key_in_force(
     config: &NodeConfig,
     db: &SqlitePool,
-    vault_client: &mut VaultServiceClient<Channel>,
+    vault_client: &mut VaultServiceClient<AdminChannel>,
     party: &CantonId,
     keys: &[SigningPublicKey],
 ) -> Result<Option<SigningPublicKey>> {
@@ -571,7 +571,7 @@ fn check(in_kms: bool, rule: SoftwareKeys, problem: &str) -> Result {
 }
 
 async fn list_keys(
-    vault_client: &mut VaultServiceClient<Channel>,
+    vault_client: &mut VaultServiceClient<AdminChannel>,
     fingerprint: Option<&Fingerprint>,
 ) -> Result<Vec<PrivateKeyMetadata>> {
     Ok(vault_client
@@ -684,7 +684,7 @@ mod against_a_vault {
         }
     }
 
-    async fn vault(config: &NodeConfig) -> Result<VaultServiceClient<Channel>> {
+    async fn vault(config: &NodeConfig) -> Result<VaultServiceClient<AdminChannel>> {
         Ok(VaultServiceClient::new(config.admin_channel().await?))
     }
 

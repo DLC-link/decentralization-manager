@@ -119,6 +119,35 @@ pub enum Commands {
         #[arg(long, env = "DECPM_CANTON_ADMIN_TLS_DOMAIN")]
         canton_admin_tls_domain: Option<String>,
 
+        /// OIDC discovery URL of the IdP that issues Canton Admin API tokens,
+        /// `<authority>/.well-known/openid-configuration`. Set it together
+        /// with the client ID, secret and audience when the participant
+        /// requires a token on its Admin API.
+        #[arg(long, env = "DECPM_CANTON_ADMIN_AUTH_URL")]
+        canton_admin_auth_url: Option<String>,
+
+        /// OAuth2 client ID that DecMan logs in as for the Canton Admin API
+        #[arg(long, env = "DECPM_CANTON_ADMIN_AUTH_CLIENT_ID")]
+        canton_admin_auth_client_id: Option<String>,
+
+        /// OAuth2 client secret for the Canton Admin API client
+        #[arg(
+            long,
+            env = "DECPM_CANTON_ADMIN_AUTH_CLIENT_SECRET",
+            hide_env_values = true
+        )]
+        canton_admin_auth_client_secret: Option<String>,
+
+        /// Audience of the Canton Admin API token. Must match the
+        /// participant's `adminApi.auth.targetAudience`
+        #[arg(long, env = "DECPM_CANTON_ADMIN_AUTH_AUDIENCE")]
+        canton_admin_auth_audience: Option<String>,
+
+        /// Space-separated scopes for the Canton Admin API token, for an IdP
+        /// that needs them
+        #[arg(long, env = "DECPM_CANTON_ADMIN_AUTH_SCOPE")]
+        canton_admin_auth_scope: Option<String>,
+
         /// Speak TLS to the Canton Ledger API
         #[arg(long, env = "DECPM_CANTON_LEDGER_TLS")]
         canton_ledger_tls: Option<bool>,
