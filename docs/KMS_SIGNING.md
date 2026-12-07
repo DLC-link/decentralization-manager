@@ -168,7 +168,7 @@ party's registered key. Each party gets one result:
 | `signed` | KMS signed, and the signature matches the party's key. |
 | `refused` | KMS refused the call. The detail names AWS's error code, for example `AccessDeniedException`. The node's log holds AWS's full answer, which can say which policy denied the call. |
 | `not_in_kms` | The key is not in KMS, so DecMan signs without KMS. The check skips it. |
-| `failed` | DecMan could not finish the check. For example, it found no key for the party, could not reach AWS KMS, or KMS signed with a key that differs from the party's key. |
+| `failed` | DecMan could not finish the check. For example, it found no key for the party, could not reach AWS KMS, or KMS signed with a key that differs from the party's key. When the key lookup fails, the node's log holds the cause. |
 
 The check reads the parties from DecMan's party list. A new database lists no
 party until someone opens the party list.

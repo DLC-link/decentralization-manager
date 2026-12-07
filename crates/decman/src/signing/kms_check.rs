@@ -23,6 +23,11 @@ use crate::{
     workflow::contracts::steps::sign::own_daml_key,
 };
 
+/// The detail of a party whose key lookup failed. The lookup error can name
+/// the node's TLS files and Canton endpoints, so only the log gets it.
+const KEY_LOOKUP_FAILED: &str =
+    "DecMan could not look up this node's Daml key for the party. The DecMan log has the cause";
+
 /// Check this node's Daml key of each party it hosts, in party id order.
 ///
 /// # Errors
@@ -61,7 +66,7 @@ where
                     key_fingerprint: None,
                     kms_key_id: None,
                     outcome: KmsSignOutcome::Failed,
-                    detail: Some(format!("{e:#}")),
+                    detail: Some(KEY_LOOKUP_FAILED.to_string()),
                 });
                 continue;
             }
@@ -113,6 +118,7 @@ mod tests {
     use super::*;
     use crate::{
         canton_id::CantonId,
+        config::CantonTlsConfig,
         db::{
             MIGRATOR,
             rows::{DecPartyParticipantRow, DecPartyRow},
@@ -311,6 +317,39 @@ mod tests {
                 (ours, KmsSignOutcome::Signed),
             ]
         );
+        Ok(())
+    }
+
+    /// A key lookup can fail on the node's own settings, such as a TLS CA file
+    /// that DecMan cannot read. Every signed-in user can read the result, so
+    /// the result names no file or endpoint.
+    #[sqlx::test(migrator = "MIGRATOR")]
+    async fn a_failed_key_lookup_hides_the_node_settings(db: SqlitePool) -> Result {
+        let key = VaultKey::kms("ours-daml-transactions", 7)?;
+        let fake = FakeAdminApi::start(vec![key.clone()]).await?;
+        let mut node = fake.node(SoftwareKeys::Refused, true).await?;
+        let party = hosted_party(&db, &node, "ours", &key).await?;
+        let ca_path = "/nonexistent/decman-admin-ca.pem";
+        node.config.canton.admin_api_tls = CantonTlsConfig {
+            enabled: true,
+            ca_cert: Some(ca_path.to_string()),
+            ..Default::default()
+        };
+        let kms = kms_answering(SignsWith(SigningKey::from_slice(&[7; 32])?)).await;
+        let cause = match own_daml_key(&node.config, &db, &party).await {
+            Ok(_) => anyhow::bail!("the key lookup passed without its CA file"),
+            Err(e) => format!("{e:#}"),
+        };
+        assert!(cause.contains(ca_path), "{cause}");
+
+        let checks = check(&node, &db, &kms).await?;
+
+        let [check] = checks.as_slice() else {
+            anyhow::bail!("expected one check, got {checks:?}");
+        };
+        assert_eq!(check.outcome, KmsSignOutcome::Failed, "{check:?}");
+        assert_eq!(check.detail.as_deref(), Some(KEY_LOOKUP_FAILED));
+        assert_eq!(kms.received_requests().await.map(|r| r.len()), Some(0));
         Ok(())
     }
 }

@@ -57,7 +57,10 @@ pub async fn check_kms_signing(data: web::Data<AppState>) -> impl Responder {
         Err(e) => {
             tracing::error!("The KMS signing check could not list the hosted parties: {e:#}");
             HttpResponse::InternalServerError().json(ErrorResponse {
-                error: format!("The KMS signing check could not list the hosted parties: {e:#}"),
+                error:
+                    "The KMS signing check could not list the hosted parties. The DecMan log has \
+                        the cause"
+                        .to_string(),
             })
         }
     }
