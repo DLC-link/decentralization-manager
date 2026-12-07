@@ -4543,13 +4543,13 @@ mod tests {
     /// The case that request 1 of #624 is for. p3 joined by an add-party and
     /// stays; the kick removes p2. A peer with no key on record for p3 cannot
     /// tell whether p2's named key is p3's, so it refuses with a typed
-    /// refusal. Once the add-party records p3's key, the same kick passes.
+    /// refusal. Once a refresh records p3's key, the same kick passes.
     #[sqlx::test(migrator = "crate::db::MIGRATOR")]
-    async fn a_kick_passes_once_the_staying_new_members_key_is_recorded(
+    async fn a_kick_passes_once_a_refresh_records_the_staying_members_key(
         pool: SqlitePool,
     ) -> Result {
         use crate::db::{
-            rows::{AddedMemberRecord, DecPartyParticipantRow, DecPartyRow},
+            rows::{DecPartyParticipantRow, DecPartyRow},
             schema::{Commitable, SchemaWrite},
         };
 
@@ -4559,13 +4559,13 @@ mod tests {
             canton_id("p3", 3)?,
         );
         let party = canton_id("party", 9)?;
-        // The cache as a refresh before the add-party left it: p1 and p2
-        // with their keys, and no row for p3.
-        let host = |uid: &CantonId, key: &str| DecPartyParticipantRow {
+        // The cache as the discovery at the accept left it: p1 and p2 with
+        // their keys, and p3 with no key, because p3 did not answer.
+        let host = |uid: &CantonId, key: Option<&str>| DecPartyParticipantRow {
             dec_party_id: party.to_string(),
             participant_uid: uid.to_string(),
             permission: "confirmation".to_string(),
-            owner_key: Some(key.to_string()),
+            owner_key: key.map(str::to_string),
             signing_key: None,
         };
         let mut tx = pool.begin_transaction().await?;
@@ -4580,8 +4580,11 @@ mod tests {
         .await?;
         tx.replace_dec_party_owners(&party, &owners(&["a", "b"]))
             .await?;
-        tx.replace_dec_party_participants(&party, &[host(&p1, "a"), host(&p2, "b")])
-            .await?;
+        tx.replace_dec_party_participants(
+            &party,
+            &[host(&p1, Some("a")), host(&p2, Some("b")), host(&p3, None)],
+        )
+        .await?;
         Commitable::commit(tx).await?;
 
         let kick = PeerExpectations {
@@ -4640,11 +4643,11 @@ mod tests {
         );
 
         let mut tx = pool.begin_transaction().await?;
-        let recorded = tx
-            .record_added_member(&party, &p3.to_string(), "confirmation", "c")
+        let refusal = tx
+            .update_participant_owner_key(&party, &p3.to_string(), "c")
             .await?;
         Commitable::commit(tx).await?;
-        assert_eq!(recorded, AddedMemberRecord::Recorded);
+        assert_eq!(refusal, None);
 
         let after = kick.owner_records(&pool, &party, None).await?;
         assert_eq!(

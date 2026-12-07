@@ -10,10 +10,10 @@ use sqlx::{
 use super::{
     crypto,
     rows::{
-        AddedMemberRecord, ChainAuditCacheRow, DecPartyContractRow, DecPartyIdentityRow,
-        DecPartyOwnerRow, DecPartyParticipantRow, DecPartyRow, DecPartyTopologyVersion,
-        FormerDecPartyRow, GovernanceAuditRow, HandledInvitationRow, OwnerKeyRefusal,
-        PartyCredentialsRow, PeerRow, PendingInvitationRow, WorkflowArtifactRow, WorkflowRunRow,
+        ChainAuditCacheRow, DecPartyContractRow, DecPartyIdentityRow, DecPartyOwnerRow,
+        DecPartyParticipantRow, DecPartyRow, DecPartyTopologyVersion, FormerDecPartyRow,
+        GovernanceAuditRow, HandledInvitationRow, OwnerKeyRefusal, PartyCredentialsRow, PeerRow,
+        PendingInvitationRow, WorkflowArtifactRow, WorkflowRunRow,
     },
     schema::{Commitable, SchemaRead, SchemaWrite},
 };
@@ -1345,61 +1345,6 @@ impl Commitable for sqlx::Transaction<'static, sqlx::Sqlite> {
         Ok(None)
     }
 
-    async fn record_added_member(
-        &mut self,
-        party_id: &CantonId,
-        participant_uid: &str,
-        permission: &str,
-        owner_key: &str,
-    ) -> Result<AddedMemberRecord> {
-        let party_id = party_id.to_string();
-        let cached: bool =
-            sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM dec_party WHERE party_id = ?)")
-                .bind(&party_id)
-                .fetch_one(&mut **self)
-                .await?;
-        if !cached {
-            return Ok(AddedMemberRecord::PartyNotCached);
-        }
-        if let Some(refusal) =
-            owner_key_refusal(self, &party_id, owner_key, participant_uid).await?
-        {
-            return Ok(AddedMemberRecord::Refused(refusal));
-        }
-        sqlx::query(
-            r"
-            INSERT INTO dec_party_participant (
-                dec_party_id,
-                participant_uid,
-                permission,
-                owner_key
-            ) VALUES (?, ?, ?, ?)
-            ON CONFLICT(dec_party_id, participant_uid) DO UPDATE SET
-                owner_key = excluded.owner_key
-            ",
-        )
-        .bind(&party_id)
-        .bind(participant_uid)
-        .bind(permission)
-        .bind(owner_key)
-        .execute(&mut **self)
-        .await?;
-        sqlx::query(
-            r"
-            INSERT INTO dec_party_owner (dec_party_id, owner_key, participant_uid)
-            VALUES (?, ?, ?)
-            ON CONFLICT(dec_party_id, owner_key) DO UPDATE SET
-                participant_uid = excluded.participant_uid
-            ",
-        )
-        .bind(&party_id)
-        .bind(owner_key)
-        .bind(participant_uid)
-        .execute(&mut **self)
-        .await?;
-        Ok(AddedMemberRecord::Recorded)
-    }
-
     async fn update_participant_signing_key(
         &mut self,
         party_id: &CantonId,
@@ -1876,8 +1821,8 @@ mod tests {
         config::{Auth0M2MConfig, KeycloakConfig, PackageConfig, PartyCredentials, Peer},
         db::{
             rows::{
-                AddedMemberRecord, DecPartyContractRow, DecPartyOwnerRow, DecPartyParticipantRow,
-                DecPartyRow, OwnerKeyRefusal,
+                DecPartyContractRow, DecPartyOwnerRow, DecPartyParticipantRow, DecPartyRow,
+                OwnerKeyRefusal,
             },
             schema::{Commitable, SchemaRead, SchemaWrite},
         },
@@ -2624,193 +2569,6 @@ mod tests {
 
         assert_eq!(host_key(&pool, &party_id, "p2::1220bb").await?, None);
         assert_eq!(claimant(&pool, &party_id, "k1").await?, None);
-        assert_eq!(
-            claimant(&pool, &party_id, "k3").await?.as_deref(),
-            Some("p3::1220cc")
-        );
-        Ok(())
-    }
-
-    /// A completed add-party records the new member's key on a host row this
-    /// node has not cached yet, and as the claim on a new owner row. A later
-    /// refresh that carries no key keeps both.
-    #[sqlx::test(migrator = "MIGRATOR")]
-    async fn an_added_member_gets_its_host_row_and_owner_claim(pool: SqlitePool) -> Result {
-        let party_id = party_with_unkeyed_hosts(&pool).await?;
-        let mut tx = pool.begin_transaction().await?;
-        let recorded = tx
-            .record_added_member(&party_id, "p4::1220dd", "confirmation", "k4")
-            .await?;
-        Commitable::commit(tx).await?;
-        assert_eq!(recorded, AddedMemberRecord::Recorded);
-        assert_eq!(
-            host_key(&pool, &party_id, "p4::1220dd").await?.as_deref(),
-            Some("k4")
-        );
-        assert_eq!(
-            claimant(&pool, &party_id, "k4").await?.as_deref(),
-            Some("p4::1220dd")
-        );
-
-        let host = |uid: &str| DecPartyParticipantRow {
-            dec_party_id: party_id.to_string(),
-            participant_uid: uid.to_string(),
-            permission: "submission".to_string(),
-            owner_key: None,
-            signing_key: None,
-        };
-        let mut tx = pool.begin_transaction().await?;
-        tx.replace_dec_party_owners(&party_id, &["k1", "k2", "k3", "k4"].map(str::to_string))
-            .await?;
-        tx.replace_dec_party_participants(
-            &party_id,
-            &[host("p1::1220aa"), host("p2::1220bb"), host("p4::1220dd")],
-        )
-        .await?;
-        Commitable::commit(tx).await?;
-        assert_eq!(
-            host_key(&pool, &party_id, "p4::1220dd").await?.as_deref(),
-            Some("k4")
-        );
-        assert_eq!(
-            claimant(&pool, &party_id, "k4").await?.as_deref(),
-            Some("p4::1220dd")
-        );
-        Ok(())
-    }
-
-    /// A host row a refresh already wrote keeps its permission and gains the
-    /// key.
-    #[sqlx::test(migrator = "MIGRATOR")]
-    async fn an_added_member_keeps_its_cached_permission(pool: SqlitePool) -> Result {
-        let party_id = party_with_unkeyed_hosts(&pool).await?;
-        let mut tx = pool.begin_transaction().await?;
-        let recorded = tx
-            .record_added_member(&party_id, "p2::1220bb", "submission", "k2")
-            .await?;
-        Commitable::commit(tx).await?;
-        assert_eq!(recorded, AddedMemberRecord::Recorded);
-        let row = pool
-            .get_dec_party_participants(&party_id)
-            .await?
-            .into_iter()
-            .find(|row| row.participant_uid == "p2::1220bb")
-            .ok_or_else(|| anyhow::anyhow!("p2 row missing"))?;
-        assert_eq!(row.permission, "confirmation");
-        assert_eq!(row.owner_key.as_deref(), Some("k2"));
-        Ok(())
-    }
-
-    /// The new member's key goes on record under the same one-holder rule as
-    /// a reported key: a key another participant holds stays theirs.
-    #[sqlx::test(migrator = "MIGRATOR")]
-    async fn an_added_member_cannot_take_another_holders_key(pool: SqlitePool) -> Result {
-        let party_id = party_with_unkeyed_hosts(&pool).await?;
-        let mut tx = pool.begin_transaction().await?;
-        tx.update_participant_owner_key(&party_id, "p1::1220aa", "k1")
-            .await?;
-        let recorded = tx
-            .record_added_member(&party_id, "p4::1220dd", "confirmation", "k1")
-            .await?;
-        Commitable::commit(tx).await?;
-        assert_eq!(
-            recorded,
-            AddedMemberRecord::Refused(OwnerKeyRefusal::HeldBy("p1::1220aa".to_string()))
-        );
-        assert_eq!(host_key(&pool, &party_id, "p4::1220dd").await?, None);
-        assert_eq!(claimant(&pool, &party_id, "k1").await?, None);
-        Ok(())
-    }
-
-    #[sqlx::test(migrator = "MIGRATOR")]
-    async fn an_added_member_of_an_uncached_party_writes_nothing(pool: SqlitePool) -> Result {
-        let party_id = CantonId::parse(&format!("net-z::{TEST_NS}"))?;
-        let mut tx = pool.begin_transaction().await?;
-        let recorded = tx
-            .record_added_member(&party_id, "p4::1220dd", "confirmation", "k4")
-            .await?;
-        Commitable::commit(tx).await?;
-        assert_eq!(recorded, AddedMemberRecord::PartyNotCached);
-        assert!(pool.get_dec_party_participants(&party_id).await?.is_empty());
-        Ok(())
-    }
-
-    /// A resumed run records the same key again. The second write changes
-    /// nothing: one host row, one owner row, and the first permission.
-    #[sqlx::test(migrator = "MIGRATOR")]
-    async fn recording_an_added_member_again_changes_nothing(pool: SqlitePool) -> Result {
-        let party_id = party_with_unkeyed_hosts(&pool).await?;
-        for permission in ["confirmation", "submission"] {
-            let mut tx = pool.begin_transaction().await?;
-            let recorded = tx
-                .record_added_member(&party_id, "p4::1220dd", permission, "k4")
-                .await?;
-            Commitable::commit(tx).await?;
-            assert_eq!(recorded, AddedMemberRecord::Recorded);
-        }
-        let rows: Vec<_> = pool
-            .get_dec_party_participants(&party_id)
-            .await?
-            .into_iter()
-            .filter(|row| row.participant_uid == "p4::1220dd")
-            .collect();
-        assert_eq!(rows.len(), 1);
-        assert_eq!(rows[0].permission, "confirmation");
-        assert_eq!(rows[0].owner_key.as_deref(), Some("k4"));
-        let k4_rows = pool
-            .get_dec_party_owners(&party_id)
-            .await?
-            .into_iter()
-            .filter(|row| row.owner_key == "k4")
-            .count();
-        assert_eq!(k4_rows, 1);
-        assert_eq!(
-            claimant(&pool, &party_id, "k4").await?.as_deref(),
-            Some("p4::1220dd")
-        );
-        Ok(())
-    }
-
-    /// A member that already has another key on record, and that key is
-    /// still an owner, keeps that key. The new key goes on no record.
-    #[sqlx::test(migrator = "MIGRATOR")]
-    async fn an_added_member_that_keeps_a_current_key_is_refused(pool: SqlitePool) -> Result {
-        let party_id = party_with_unkeyed_hosts(&pool).await?;
-        let mut tx = pool.begin_transaction().await?;
-        tx.update_participant_owner_key(&party_id, "p2::1220bb", "k2")
-            .await?;
-        let recorded = tx
-            .record_added_member(&party_id, "p2::1220bb", "confirmation", "k3")
-            .await?;
-        Commitable::commit(tx).await?;
-        assert_eq!(
-            recorded,
-            AddedMemberRecord::Refused(OwnerKeyRefusal::KeepsKey("k2".to_string()))
-        );
-        assert_eq!(
-            host_key(&pool, &party_id, "p2::1220bb").await?.as_deref(),
-            Some("k2")
-        );
-        assert_eq!(claimant(&pool, &party_id, "k3").await?, None);
-        Ok(())
-    }
-
-    /// An owner that hosts nothing holds its key through its claim alone. The
-    /// new member cannot take that key either.
-    #[sqlx::test(migrator = "MIGRATOR")]
-    async fn an_added_member_cannot_take_a_claimed_key(pool: SqlitePool) -> Result {
-        let party_id = party_with_unkeyed_hosts(&pool).await?;
-        let mut tx = pool.begin_transaction().await?;
-        tx.update_owner_claim(&party_id, "k3", "p3::1220cc").await?;
-        let recorded = tx
-            .record_added_member(&party_id, "p4::1220dd", "confirmation", "k3")
-            .await?;
-        Commitable::commit(tx).await?;
-        assert_eq!(
-            recorded,
-            AddedMemberRecord::Refused(OwnerKeyRefusal::HeldBy("p3::1220cc".to_string()))
-        );
-        assert_eq!(host_key(&pool, &party_id, "p4::1220dd").await?, None);
         assert_eq!(
             claimant(&pool, &party_id, "k3").await?.as_deref(),
             Some("p3::1220cc")

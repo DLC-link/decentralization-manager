@@ -4152,56 +4152,6 @@ mod tests {
         Ok(party)
     }
 
-    /// A completed add-party records the new member's key. A later
-    /// `/decentralized-parties` refresh reads the topology, which carries no
-    /// key for that member. The refresh keeps the key and the claim, and the
-    /// cached answer shows the key.
-    #[sqlx::test(migrator = "MIGRATOR")]
-    async fn a_later_refresh_keeps_an_added_members_recorded_key(
-        pool: SqlitePool,
-    ) -> anyhow::Result<()> {
-        let party = cache_party(
-            &pool,
-            &["k1", "k2"],
-            vec![host(1, Some("k1"))?, host(2, Some("k2"))?],
-            1,
-        )
-        .await?;
-        let mut tx = pool.begin_transaction().await?;
-        let recorded = tx
-            .record_added_member(&party.party_id, &uid(3)?.to_string(), "confirmation", "k3")
-            .await?;
-        Commitable::commit(tx).await?;
-        assert_eq!(recorded, crate::db::rows::AddedMemberRecord::Recorded);
-
-        cache_party(
-            &pool,
-            &["k1", "k2", "k3"],
-            vec![host(1, None)?, host(2, None)?, host(3, None)?],
-            2,
-        )
-        .await?;
-
-        let p3 = uid(3)?;
-        let (cached, _) = load_cached_parties(&pool, "cbtc")
-            .await?
-            .ok_or_else(|| anyhow::anyhow!("the party left the cache"))?;
-        let new_member = cached.parties[0]
-            .participants
-            .iter()
-            .find(|p| p.participant_uid == p3)
-            .ok_or_else(|| anyhow::anyhow!("no row for the new member"))?;
-        assert_eq!(new_member.owner_key.as_deref(), Some("k3"));
-        let claim = pool
-            .get_dec_party_owners(&party.party_id)
-            .await?
-            .into_iter()
-            .find(|owner| owner.owner_key == "k3")
-            .and_then(|owner| owner.participant_uid);
-        assert_eq!(claim, Some(p3.to_string()));
-        Ok(())
-    }
-
     /// The peer's refresh before a second kick check. It asks the peers for
     /// the owner keys of the one cached party and records the answer. A party
     /// this node has not cached asks no peer.

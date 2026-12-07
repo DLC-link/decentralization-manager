@@ -1041,19 +1041,6 @@ mod owner_keys {
         db.close().await;
         Ok(key)
     }
-
-    /// The participant that claims `owner_key` on the node's record.
-    pub(super) async fn claimant(node: &TestNode, owner_key: &str) -> Result<Option<String>> {
-        let db = crate::db::connect(&node.config.db_path()).await?;
-        let claim = db
-            .get_dec_party_owners(&party()?)
-            .await?
-            .into_iter()
-            .find(|row| row.owner_key == owner_key)
-            .and_then(|row| row.participant_uid);
-        db.close().await;
-        Ok(claim)
-    }
 }
 
 /// A kick of node2 (member 3) from a party of this node (member 1), the
@@ -1257,69 +1244,5 @@ async fn a_kick_refused_on_its_shape_asks_no_peer() -> Result {
         "{error}"
     );
     assert_eq!(owner_keys::asked(&fixture.asked), 0);
-    Ok(())
-}
-
-/// A peer records nothing for the new member when an add-party completes.
-/// #716 tracks a secure peer record. The rule holds even when the chain
-/// head hosts the new member and lists its key as an owner, and the peer
-/// holds the new member's key bundle. The coordinator's step, run on the
-/// same node and chain, would record the key. So the peer's silence is the
-/// rule, not a failed read.
-#[tokio::test]
-async fn an_add_party_peer_records_no_owner_key_for_the_new_member() -> Result {
-    use owner_keys::*;
-
-    let fake = crate::signing::fake_admin_api::FakeAdminApi::start(vec![]).await?;
-    let (node, db, _keys) = node(&fake).await?;
-    let me = node.config.participant_id().clone();
-    let coordinator = CantonId::parse(COORDINATOR)?;
-    let new_member = member("node5", '5')?;
-    let party = party()?;
-
-    let (serial, head_dns) = dns(3, 2, &[1, 2, 5])?;
-    fake.publish_namespace(i32::try_from(serial)?, head_dns);
-    fake.publish_p2p(6, p2p(2, &[(&me, 1), (&coordinator, 2), (&new_member, 5)])?);
-    cache_party(
-        &db,
-        &me,
-        1,
-        &[1, 2],
-        &[(&me, Some(1)), (&coordinator, Some(2))],
-    )
-    .await?;
-    record_keys(&db, &new_member, 5).await?;
-    db.close().await;
-
-    let row = PeerRow {
-        kind: WorkflowKind::AddParty,
-        status: "inprogress",
-        dec_party_id: Some(party.to_string()),
-        config_json: serde_json::json!({
-            "participants": [me.to_string(), new_member.to_string()],
-            "new_participant_id": new_member.to_string(),
-            "new_threshold": 2,
-        })
-        .to_string(),
-    };
-    // No command: the coordinator disconnects the peer, as at Complete.
-    let run = run_commands_on(node.config.clone(), row, Vec::new()).await?;
-
-    run.result?;
-    assert_eq!(recorded_key(&node, &new_member).await?, None);
-    assert_eq!(claimant(&node, &owner(5)).await?, None);
-
-    let db = crate::db::connect(&node.config.db_path()).await?;
-    let control = crate::workflow::add_party::steps::record_new_member_owner_key(
-        &node.config,
-        &db,
-        &party,
-        &new_member,
-        &owner(5),
-    )
-    .await?;
-    db.close().await;
-    assert_eq!(control, crate::db::rows::AddedMemberRecord::Recorded);
-    assert_eq!(recorded_key(&node, &new_member).await?, Some(owner(5)));
     Ok(())
 }
