@@ -657,7 +657,7 @@ pub async fn list_undismissed_terminal_runs(
 pub async fn assert_add_party_owner_wiring(f: &Fixture, run: &str) -> anyhow::Result<()> {
     let coordinator = open(&f.db_path(1)).await?;
     let payload: Vec<u8> = sqlx::query_scalar(
-        "SELECT payload FROM workflow_artifacts WHERE instance_name = ? AND artifact_kind = 'add_party_signature_upload' AND attestor_id = ?",
+        "SELECT payload FROM workflow_artifacts WHERE instance_name = ? AND artifact_kind = 'add_party_signature_upload' AND peer_id = ?",
     )
     .bind(run)
     .bind(&f.p3.participant_id)
