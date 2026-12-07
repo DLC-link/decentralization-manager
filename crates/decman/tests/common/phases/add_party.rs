@@ -36,6 +36,16 @@ pub async fn run(f: &mut Fixture) -> anyhow::Result<()> {
             Box::pin(async move {
                 f.party_id()?;
                 f.party_prefix()?;
+                // Kick prunes the coordinator cache; peers learn the new
+                // membership through a refresh. Establish an empty baseline
+                // before testing AddParty's writes without a later refresh.
+                let path = format!(
+                    "/decentralized-parties?prefix={}&refresh=true",
+                    f.party_prefix()?
+                );
+                for port in [f.p1.http, f.p2.http] {
+                    let _: DecentralizedPartiesResponse = f.get_json(port, &path).await?;
+                }
                 crate::common::db::assert_no_added_owner(f).await
             })
         })
