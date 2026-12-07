@@ -1000,6 +1000,140 @@ async fn a_successful_import_reconnect_failure_recovers_without_importing_twice(
     Ok(())
 }
 
+/// The audit of a copy whose reconnect fails after Canton accepts the ACS.
+/// The opener's key sends blocks 1 and 2, and another key sends the retries.
+#[sqlx::test(migrator = "MIGRATOR")]
+async fn reconnect_recovery_is_audited_once_against_the_retrying_key(db: SqlitePool) -> Result<()> {
+    const OPENER: &str = "opener-key";
+    const RETRIER: &str = "retrier-key";
+    let boundary = CantonBoundary::new(false, true)?;
+    let (target, data) = reconnect_fixture(&db, &boundary).await?;
+    let mut state = Arc::try_unwrap(data.into_inner())
+        .unwrap_or_else(|_| panic!("the test state has no other owner"));
+    state.test_mode = false;
+    state.config.tenant_api_keys = vec![OPENER.into(), RETRIER.into()];
+    state.config.tenant_rate_limit_per_minute = 0;
+    {
+        let mut state = boundary.state.lock().expect("state lock");
+        state.import_success = true;
+        state.reconnect_failures = 2;
+    }
+    let app = actix_test::init_service(
+        App::new()
+            .app_data(web::Data::new(state))
+            .wrap(TestAuthMiddleware)
+            .service(test_tenant_acs_import),
+    )
+    .await;
+    let bytes = b"snapshot bytes that Canton accepts before the reconnect fails";
+    let send = |key: &'static str, block: serde_json::Value| {
+        actix_test::TestRequest::post()
+            .uri("/v0/tenant/add-hosts/import")
+            .insert_header(("Authorization", format!("Bearer {key}")))
+            .set_json(block)
+            .to_request()
+    };
+    let final_block = final_import_block(&target, 2, bytes);
+    let first = serde_json::json!({
+        "party_id": target.party_id.to_string(), "base_serial": 7,
+        "seq": 1, "end": false, "chunk": STANDARD.encode(bytes),
+    });
+    let mut statuses = Vec::new();
+    for (key, block) in [
+        (OPENER, first),
+        // Canton accepts the ACS, and the reconnect fails.
+        (OPENER, final_block.clone()),
+        // The first retry fails its reconnect too.
+        (RETRIER, final_block.clone()),
+        // The second retry recovers.
+        (RETRIER, final_block.clone()),
+        // A retry after recovery only repeats the answer.
+        (RETRIER, final_block.clone()),
+        (OPENER, final_block.clone()),
+    ] {
+        statuses.push(
+            actix_test::call_service(&app, send(key, block))
+                .await
+                .status(),
+        );
+    }
+    assert_eq!(
+        statuses,
+        [
+            StatusCode::OK,
+            StatusCode::INTERNAL_SERVER_ERROR,
+            StatusCode::INTERNAL_SERVER_ERROR,
+            StatusCode::OK,
+            StatusCode::OK,
+            StatusCode::OK,
+        ]
+    );
+    {
+        let state = boundary.state.lock().expect("state lock");
+        assert_eq!(state.imports, 1, "recovery must never reimport the ACS");
+        assert_eq!(state.reconnects, 3);
+        assert!(state.connected && !state.manual);
+    }
+
+    let key_id = |key: &str| hex::encode(Sha256::digest(key))[..16].to_string();
+    let mut rows = tenant_call_audit::list(&db, None, 100).await?;
+    rows.reverse();
+    let summary: Vec<_> = rows
+        .iter()
+        .map(|row| {
+            (
+                row.endpoint
+                    .trim_start_matches("/v0/tenant/add-hosts/import ")
+                    .to_string(),
+                row.http_status,
+                row.key_index,
+            )
+        })
+        .collect();
+    assert_eq!(
+        summary,
+        vec![
+            ("(start)".to_string(), Some(200), Some(0)),
+            ("(abandoned)".to_string(), None, Some(0)),
+            ("(end)".to_string(), Some(500), Some(0)),
+            ("(end)".to_string(), Some(500), Some(1)),
+            ("(recovered)".to_string(), None, Some(1)),
+            ("(end)".to_string(), Some(200), Some(1)),
+            ("(end)".to_string(), Some(200), Some(1)),
+            ("(end)".to_string(), Some(200), Some(0)),
+        ],
+        "{rows:#?}"
+    );
+    let abandoned = &rows[1];
+    assert!(
+        abandoned
+            .error
+            .as_deref()
+            .is_some_and(|e| e.contains("the ACS import itself completed")),
+        "the abandoned row says that Canton accepted the ACS: {abandoned:?}"
+    );
+    let recovered = &rows[4];
+    assert_eq!(recovered.key_id.as_deref(), Some(key_id(RETRIER).as_str()));
+    assert_eq!(
+        recovered.party_id.as_deref(),
+        Some(target.party_id.to_string().as_str())
+    );
+    assert_eq!(recovered.error, None);
+    assert_eq!(rows[0].key_id.as_deref(), Some(key_id(OPENER).as_str()));
+    assert_eq!(abandoned.key_id.as_deref(), Some(key_id(OPENER).as_str()));
+    assert!(
+        rows.iter()
+            .all(|row| row.endpoint != "/v0/tenant/add-hosts/import (completed)"),
+        "{rows:#?}"
+    );
+    for row in &rows {
+        let text = format!("{row:?}");
+        assert!(!text.contains(OPENER) && !text.contains(RETRIER), "{text}");
+        assert!(!text.contains(&STANDARD.encode(bytes)), "{text}");
+    }
+    Ok(())
+}
+
 #[sqlx::test(migrator = "MIGRATOR")]
 async fn an_empty_import_cannot_resume_while_retiring_but_can_after_reconnect_fails(
     db: SqlitePool,
@@ -1597,7 +1731,9 @@ async fn joiner_prepare_refuses_quarantine_lease_workflow_and_purge_without_muta
                 db.clear_acs_import_quarantine(&target.party_id, &participant(2))
                     .await?;
             }
-            "lease" => release_import_window_owner(&db, &other).await?,
+            "lease" => {
+                release_import_window_owner(&db, &other).await?;
+            }
             "workflow" => {
                 let mut tx = db.begin_transaction().await?;
                 tx.set_workflow_run_status(

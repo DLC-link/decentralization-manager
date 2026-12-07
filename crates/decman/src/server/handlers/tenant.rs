@@ -1056,7 +1056,7 @@ pub async fn tenant_acs_import(
             Err(_) => false,
         };
         if next && !body.end {
-            return tenant_acs_import_on_this_host(&data, &body, checked, None).await;
+            return tenant_acs_import_on_this_host(&data, &body, checked, None, key.as_ref()).await;
         }
         if !next && let Err(resp) = charge_tenant_key(&data, key.as_ref(), http_req.path()) {
             return resp;
@@ -1067,13 +1067,14 @@ pub async fn tenant_acs_import(
     } else if body.end {
         TenantEndpoint::AcsImportEnd
     } else {
-        return tenant_acs_import_on_this_host(&data, &body, checked, None).await;
+        return tenant_acs_import_on_this_host(&data, &body, checked, None, key.as_ref()).await;
     };
     let on_end = (body.seq == 1).then(|| record_import_end(&data, key.clone(), &body.party_id));
     let body = body.into_inner();
     let party_id = body.party_id.clone();
+    let caller = key.clone();
     audited_write(&data, key, endpoint, party_id, move |data| async move {
-        tenant_acs_import_on_this_host(&data, &body, checked, on_end).await
+        tenant_acs_import_on_this_host(&data, &body, checked, on_end, caller.as_ref()).await
     })
     .await
 }
@@ -1124,6 +1125,7 @@ async fn tenant_acs_import_on_this_host(
     body: &TenantAcsImportRequest,
     checked: std::result::Result<CheckedBlock, String>,
     on_end: Option<OnImportEnd>,
+    caller: Option<&TenantKey>,
 ) -> HttpResponse {
     let CheckedBlock { replication, block } = match checked {
         Ok(checked) => checked,
@@ -1190,16 +1192,18 @@ async fn tenant_acs_import_on_this_host(
                 error: "The imported ACS is still finishing its reconnect; retry the identical final block after that request finishes".into(),
             });
         }
-        if let Err(error) = async {
+        let released = async {
             anyhow::ensure!(
                 resume_tenant_import_window(&data.config, &data.db, &replication).await?,
                 "the imported ACS proof is missing"
             );
             release_import_window_owner(&data.db, &replication).await
         }
-        .await
-        {
-            return tenant_import_failure_response(data, &replication, error).await;
+        .await;
+        match released {
+            Ok(true) => record_import_recovered(&data.db, caller, &body.party_id).await,
+            Ok(false) => {}
+            Err(error) => return tenant_import_failure_response(data, &replication, error).await,
         }
         return completed_tenant_import(data, body, &replication).await;
     }
@@ -1918,6 +1922,34 @@ fn record_import_end(data: &AppState, key: Option<TenantKey>, party_id: &str) ->
             record(&db, &call).await;
         })
     })
+}
+
+/// Record that a final-block retry finished the reconnect of an ACS that Canton
+/// had already accepted, against the key that sent the retry. Only the request
+/// that released the import window calls this, so a later retry adds no row.
+/// A finished outcome that is already newest also adds none: that import's
+/// teardown already recorded `(completed)`, and only its window release failed.
+async fn record_import_recovered(
+    db: &sqlx::SqlitePool,
+    caller: Option<&TenantKey>,
+    party_id: &str,
+) {
+    match tenant_call_audit::last_import_outcome_is_finished(db, party_id).await {
+        Ok(true) => return,
+        Ok(false) => {}
+        Err(e) => {
+            tracing::error!("could not read the last ACS import outcome from the audit: {e:#}");
+        }
+    }
+    let call = NewTenantCall {
+        key_index: caller.map(|k| k.index),
+        key_id: caller.map(|k| k.id.as_str()),
+        endpoint: TenantEndpoint::AcsImportRecovered,
+        party_id: Some(party_id),
+        http_status: None,
+        error: None,
+    };
+    record(db, &call).await;
 }
 
 /// Insert an audit row. A failure is logged and goes no further, because the
@@ -3176,6 +3208,58 @@ mod audit_tests {
         assert!(stored.starts_with(&"p".repeat(PARTY_ID_CAP)), "{stored}");
         assert!(stored.ends_with("[truncated]"), "{stored}");
         assert!(stored.chars().count() < PARTY_ID_CAP + 20, "{stored}");
+        Ok(())
+    }
+
+    /// A recovery is recorded against the key that sent the retry, and only
+    /// when no finished outcome is newest. A teardown that recorded
+    /// `(completed)` but could not release the window gets no second row.
+    #[sqlx::test(migrator = "MIGRATOR")]
+    async fn a_recovery_is_recorded_once_against_the_retrying_key(
+        db: SqlitePool,
+    ) -> anyhow::Result<()> {
+        let retrier = TenantKey {
+            index: 1,
+            id: crate::server::middleware::tenant_key_id("retrier"),
+            operator: false,
+        };
+        record_import_end(
+            &keyed_state(db.clone(), &["key"], 0),
+            Some(the_key()),
+            PARTY,
+        )(ImportEnd::Abandoned(
+            "the import failed: the ACS import itself completed".into(),
+        ))
+        .await;
+
+        record_import_recovered(&db, Some(&retrier), PARTY).await;
+        record_import_recovered(&db, Some(&retrier), PARTY).await;
+
+        let rows = audit_rows(&db).await?;
+        assert_eq!(rows.len(), 2, "{rows:?}");
+        let recovered = &rows[0];
+        assert_eq!(
+            recovered.endpoint,
+            "/v0/tenant/add-hosts/import (recovered)"
+        );
+        assert_eq!(recovered.key_index, Some(1));
+        assert_eq!(recovered.key_id.as_deref(), Some(retrier.id.as_str()));
+        assert_eq!(recovered.party_id.as_deref(), Some(PARTY));
+        assert_eq!(recovered.http_status, None);
+        assert_eq!(recovered.error, None);
+
+        record_import_end(
+            &keyed_state(db.clone(), &["key"], 0),
+            Some(the_key()),
+            PARTY,
+        )(ImportEnd::Completed)
+        .await;
+        record_import_recovered(&db, Some(&retrier), PARTY).await;
+        assert_eq!(
+            audit_rows(&db).await?.len(),
+            3,
+            "a completed copy is not recovered"
+        );
         Ok(())
     }
 

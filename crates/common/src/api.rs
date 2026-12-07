@@ -1077,13 +1077,15 @@ pub struct TenantCallAuditEntry {
     /// in insecure mode.
     pub key_id: Option<String>,
     /// The route that was called, such as `/v0/tenant/add-hosts/execute`. An
-    /// ACS import row adds `(start)`, `(end)`, `(completed)` or `(abandoned)`
-    /// to its route.
+    /// ACS import row adds `(start)`, `(end)`, `(completed)`, `(abandoned)` or
+    /// `(recovered)` to its route. `(completed)` and `(recovered)` each record
+    /// a finished import, and one import gets at most one of them.
     pub endpoint: String,
     /// At most 256 characters. A longer value ends in `…[truncated]`.
     pub party_id: Option<String>,
-    /// The HTTP status the call answered with. `None` for the end of an ACS
-    /// import (`(completed)` or `(abandoned)`), which no call answers.
+    /// The HTTP status the call answered with. `None` for the outcome of an
+    /// ACS import (`(completed)`, `(abandoned)` or `(recovered)`), which no
+    /// call answers.
     pub http_status: Option<u16>,
     /// The error the call answered with, or why an import was abandoned.
     /// `None` on success. At most 1024 characters, like `party_id`.
