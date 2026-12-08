@@ -263,15 +263,15 @@ pub async fn cc_transfer_disclosures(
             execute_before_micros: transfer.execute_before_micros,
         },
     )
-    .await?;
+    .await
+    .context("Failed to fetch the Canton Coin transfer factory from scan")?;
     // A proposal made before DecMan read the factory from scan names
     // `AmuletRules`, which scan still offers as a context contract.
     let stored_factory = &named[0].1;
     anyhow::ensure!(
         *stored_factory == factory.factory_cid,
-        "The proposal names transfer factory {stored_factory}, but the Canton Coin transfer \
-         factory is {}. Cancel this proposal and propose again.",
-        factory.factory_cid
+        "The proposal names transfer factory {stored_factory}, which is not the current Canton \
+         Coin transfer factory. Cancel this proposal and propose again."
     );
     let rounds = crate::server::scan::fetch_open_mining_rounds(http_client, scan_url)
         .await
@@ -1448,6 +1448,16 @@ mod tests {
             .await
             .expect_err("a scan error fails the execute");
 
+            // The answer and the audit row show only the outermost message.
+            // Scan's body stays in the chain, which only the server log shows.
+            assert_eq!(
+                err.to_string(),
+                "Failed to fetch the Canton Coin transfer factory from scan"
+            );
+            assert!(
+                err.downcast_ref::<crate::server::scan::ScanRefused>()
+                    .is_some()
+            );
             let message = format!("{err:#}");
             assert!(message.contains("503"), "{message}");
             assert!(message.contains("registry is down"), "{message}");
@@ -1509,15 +1519,22 @@ mod tests {
                 CURRENT_ROUND,
             ));
 
-            assert_err_contains(
-                cc_transfer_disclosures(
-                    &reqwest::Client::new(),
-                    &format!("{}/api/scan", scan.uri()),
-                    &event,
-                )
-                .await,
-                "Cancel this proposal and propose again",
+            let err = cc_transfer_disclosures(
+                &reqwest::Client::new(),
+                &format!("{}/api/scan", scan.uri()),
+                &event,
+            )
+            .await
+            .expect_err("the proposal names another factory");
+
+            let message = err.to_string();
+            assert!(
+                message.contains("Cancel this proposal and propose again"),
+                "{message}"
             );
+            assert!(message.contains(AMULET_RULES), "{message}");
+            // Scan's answer does not reach the message, the audit row or the log.
+            assert!(!message.contains(FACTORY), "{message}");
         }
 
         #[test]
