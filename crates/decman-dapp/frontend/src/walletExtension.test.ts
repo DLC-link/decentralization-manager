@@ -141,12 +141,25 @@ describe('requests', () => {
   })
 })
 
-describe('commands', () => {
-  const command = { ExerciseCommand: { templateId: '#pkg:M:T', contractId: '00ab', choice: 'C', choiceArgument: {} } }
+async function withNode() {
+  const { fake, extension } = await connected()
+  fake.node = new FakeParticipant(new FakeNetwork(), 'node-a::1220aa')
+  await connectWallet(extension)
+  return { fake, node: fake.node, extension }
+}
 
+/** A proposal contract that only `party` signs, which is all that the fake ledger checks on create. */
+const createFor = (party: string) => ({
+  CreateCommand: {
+    templateId: '#decman-multisig-proposal-v1:DecMan.MultiSigProposal:MultiSigProposal',
+    createArguments: { initiator: party, signers: [{ party, publicKey: 'ab' }], signatures: [], rejections: [] },
+  },
+})
+
+describe('commands', () => {
   test('sends one command with a new command id and no actAs, and returns the executed update', async () => {
-    const { fake, extension } = await connected()
-    await connectWallet(extension)
+    const { fake, extension } = await withNode()
+    const command = createFor(fake.account.partyId)
 
     const first = await walletPrepareExecuteAndWait(extension, command)
     const second = await walletPrepareExecuteAndWait(extension, command)
@@ -161,8 +174,8 @@ describe('commands', () => {
   })
 
   test('an answer that does not confirm this command as executed is refused', async () => {
-    const { fake, extension } = await connected()
-    await connectWallet(extension)
+    const { fake, extension } = await withNode()
+    const command = createFor(fake.account.partyId)
     const payload = { updateId: 'u', completionOffset: 1 }
     const otherCommand = { tx: { status: 'executed', commandId: 'other', payload } }
 
@@ -179,13 +192,6 @@ describe('commands', () => {
 })
 
 describe('ledger API', () => {
-  async function withNode() {
-    const { fake, extension } = await connected()
-    fake.node = new FakeParticipant(new FakeNetwork(), 'node-a::1220aa')
-    await connectWallet(extension)
-    return { fake, node: fake.node, extension }
-  }
-
   test("sends a call to the wallet's node and returns the node's answer", async () => {
     const { fake, extension } = await withNode()
 
@@ -213,29 +219,35 @@ describe('ledger API', () => {
 
   test("reads the ledger end and the proposals that the wallet's own party sees", async () => {
     const { fake, node, extension } = await withNode()
-    node.ledgerEnd = 42
-    node.activeContracts = [{ contractEntry: { JsActiveContract: {} } }]
+    const party = fake.account.partyId
+    await walletPrepareExecuteAndWait(extension, createFor(party))
     const route = throughWallet(extension)
 
-    const request = activeProposalsRequest(fake.account.partyId, await ledgerEnd(route))
+    const request = activeProposalsRequest(party, await ledgerEnd(route))
 
-    expect(request).toMatchObject({ activeAtOffset: 42 })
-    expect(await activeContracts(route, request)).toEqual({ contracts: node.activeContracts, possiblyTruncated: false })
+    expect(request).toMatchObject({ activeAtOffset: 1 })
+    const { contracts, possiblyTruncated } = await activeContracts(route, request)
+    expect(possiblyTruncated).toBe(false)
+    const createArgument = createFor(party).CreateCommand.createArguments
+    expect(contracts).toMatchObject([{ contractEntry: { JsActiveContract: { createdEvent: { createArgument } } } }])
     expect(node.requests.at(-1)).toEqual({ method: 'POST', path: '/v2/state/active-contracts', body: request })
-    await expect(activeContracts(route, activeProposalsRequest('eve::1220ee', 42))).rejects.toThrow(
+    await expect(activeContracts(route, activeProposalsRequest('eve::1220ee', 1))).rejects.toThrow(
       'The wallet does not allow this ledger read.',
     )
   })
 
   test("a read at the gateway's 100-contract limit says that it may leave contracts out", async () => {
     const { fake, node, extension } = await withNode()
+    const party = fake.account.partyId
     const route = throughWallet(extension)
-    const request = activeProposalsRequest(fake.account.partyId, 1)
+    const request = activeProposalsRequest(party, 1)
+    const create = (count: number) =>
+      Array.from({ length: count }, () => node.network.ledger.submit(party, createFor(party)))
 
-    node.activeContracts = Array.from({ length: 99 }, () => ({}))
+    create(99)
     expect((await activeContracts(route, request)).possiblyTruncated).toBe(false)
-    node.activeContracts = Array.from({ length: 100 }, () => ({}))
-    expect(await activeContracts(route, request)).toEqual({ contracts: node.activeContracts, possiblyTruncated: true })
+    create(1)
+    expect(await activeContracts(route, request)).toMatchObject({ contracts: { length: 100 }, possiblyTruncated: true })
   })
 
   test("keeps the participant's answer of a refusal as the error's data", async () => {
