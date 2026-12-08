@@ -142,10 +142,12 @@ export async function walletStatus(
   }
 }
 
-/** The raw Ed25519 public key of the account selected in the wallet, as hex. */
-export async function primaryAccountKey(extension: WalletExtension): Promise<string> {
+/** The party of the account selected in the wallet, and its raw Ed25519 public key as hex. */
+export async function primaryAccount(extension: WalletExtension): Promise<{ partyId: string; publicKey: string }> {
   const account = await walletRequest(extension, 'getPrimaryAccount')
-  return base64ToHex(isRecord(account) ? account.publicKey : undefined, 32, 'a public key')
+  const { partyId, publicKey } = isRecord(account) ? account : {}
+  if (!nonEmpty(partyId)) throw new Error('The wallet sent no party id.')
+  return { partyId, publicKey: base64ToHex(publicKey, 32, 'a public key') }
 }
 
 /**

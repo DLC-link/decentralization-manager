@@ -20,8 +20,12 @@ pub enum Error {
     InvalidOwnerKey { number: usize },
     #[error("Owner {number} has no participant.")]
     MissingParticipant { number: usize },
+    #[error("Owner {number} has no valid party id.")]
+    InvalidOwnerParty { number: usize },
     #[error("Two owners use the same key.")]
     DuplicateOwner,
+    #[error("Two owners use the same party.")]
+    DuplicateOwnerParty,
     #[error("The {kind} threshold must be between 1 and {max}. It is {got}.")]
     ThresholdOutOfRange {
         kind: &'static str,

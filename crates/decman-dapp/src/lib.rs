@@ -140,8 +140,8 @@ mod tests {
         json!({
             "partyHint": "treasury",
             "owners": [
-                { "publicKey": public_key(1), "participant": "participant-1::1220a1" },
-                { "publicKey": public_key(2), "participant": "participant-2::1220b2" },
+                { "partyId": "alice::1220a1", "publicKey": public_key(1), "participant": "participant-1::1220a1" },
+                { "partyId": "bob::1220b2", "publicKey": public_key(2), "participant": "participant-2::1220b2" },
             ],
             "signingThreshold": 2,
             "namespaceThreshold": 1,
@@ -188,7 +188,7 @@ mod tests {
         assert_eq!(plan["hosts"].as_array().map(Vec::len), Some(3));
         assert_eq!(
             keys(&plan["owners"][0]),
-            ["namespace", "participant", "publicKey"]
+            ["namespace", "participant", "partyId", "publicKey"]
         );
     }
 
