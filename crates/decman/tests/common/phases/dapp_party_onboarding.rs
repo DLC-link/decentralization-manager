@@ -1,14 +1,25 @@
 //! The dApp's party creation against real Canton.
 //!
-//! The dApp builds a multi-owner party's topology in Rust and creates it
+//! The dApp builds a multi-owner party's topology in Rust, collects the
+//! owners' signatures on a `MultiSigProposal` contract, and creates the party
 //! through the JSON Ledger API. This phase runs the same Rust, the
-//! `decman-dapp` crate, and sends its request bodies the way the dApp's
-//! browser code does. It proves what the unit tests cannot: Canton accepts our
-//! bytes, our hashes, and one signature per owner over the combined hash.
+//! `decman-dapp` crate, and sends its bodies the way the dApp's browser code
+//! and the owners' wallets do. It proves what the unit tests cannot: Canton
+//! accepts our bytes, our hashes, our contract commands, and one signature per
+//! owner over the combined hash.
 //!
-//! Three owners hold one key each: two on P1 and one on P2. P3 is a
-//! covalidator. The three thresholds take three different values, so a swap
-//! between them fails the checks.
+//! Three owners hold one key each, and each key controls the owner's own
+//! one-key party, as a wallet account's key does: two on P1 and one on P2. P3
+//! is a covalidator. The three thresholds take three different values, so a
+//! swap between them fails the checks.
+//!
+//! Only P1 and P2 get the proposal package, so a covalidator needs none. The
+//! first owner creates the proposal with its signature, and the other two sign
+//! it. Each owner submits by interactive submission with its own key. Each
+//! signer reads the proposal with the dApp's request and parser first, on its
+//! own participant, so the reads cross participants and rebuild the payload
+//! from the contract's parameters. The allocation uses the signatures on the
+//! ledger.
 //!
 //! The order is the dApp's: P1 and P2, the owners' participants, each receive
 //! every transaction with the owners' signatures, at the same time, as the
@@ -18,22 +29,31 @@
 //! are checked too: a resent bundle for the existing party, and a second party
 //! that tries another threshold on the owners' shared namespace.
 
-use std::time::Duration;
+use std::{
+    path::Path,
+    sync::{Arc, Mutex},
+    time::{Duration, Instant},
+};
 
 use anyhow::Context;
+use base64::{Engine as _, engine::general_purpose::STANDARD};
 use canton_proto_rs::com::digitalasset::canton::{
     crypto::v30::{SigningKeyUsage, SigningPublicKey},
     protocol::v30::enums::ParticipantPermission,
 };
+use chrono::{SecondsFormat, TimeDelta, Utc};
 use decman_dapp::{
-    AllocateRefusal, Onboarding, OwnerSignature, PartyProposal, ProposedOwner, allocate_refusal,
-    allocation_requests, generate_topology_request, onboarding_transactions, party_hosted_locally,
-    plan_party, topology_format_of_generated,
+    AllocateRefusal, NewProposal, Onboarding, OwnerSignature, PartyProposal, ProposalChoice,
+    ProposedOwner, active_proposals_request, allocate_refusal, allocation_requests,
+    create_proposal_command, generate_topology_request, onboarding_transactions,
+    parse_proposal_contract, party_hosted_locally, plan_party, proposal_choice_command,
+    topology_format, topology_format_of_generated,
 };
 use decman_lib::topology::{TopologyFormat, party_signing_key};
-use decman_wallet::ExternalKeyPair;
-use serde_json::Value;
+use decman_wallet::{ExecuteRequest, Executed, ExternalKeyPair, PreparedSubmission};
+use serde_json::{Value, json};
 use tracing::info;
+use uuid::Uuid;
 
 use dec_party_manager::{
     utils,
@@ -44,7 +64,7 @@ use crate::common::{
     Fixture,
     chaos::fresh_prefix,
     ledger_api::{P1_JSON_API, P2_JSON_API, P3_JSON_API},
-    phases::legacy_key_retirement::configs,
+    phases::{deploy_gov_core::grant_rights, legacy_key_retirement::configs},
     scenario::Scenario,
 };
 
@@ -57,6 +77,35 @@ const NAMESPACE_THRESHOLD: u32 = 3;
 const CONFIRMATION_THRESHOLD: u32 = 1;
 
 const ALLOCATE: &str = "/v2/parties/external/allocate";
+const PREPARE: &str = "/v2/interactive-submission/prepare";
+const EXECUTE: &str = "/v2/interactive-submission/executeAndWait";
+
+/// The proposal package. Only the owners' participants get it.
+const PROPOSAL_DAR: &str = "decman-multisig-proposal-v1-0.1.0.dar";
+
+/// The ledger user of the localnet token, which acts for each owner's party.
+const LEDGER_USER: &str = "ledger-api-user";
+
+/// The dApp closes a proposal 7 days after it is made.
+const DEADLINE_DAYS: i64 = 7;
+
+/// A participant cannot prepare a transaction until it knows every
+/// stakeholder's participant and that participant's vetted package, which
+/// other participants announce on the synchronizer.
+const PREPARE_PATIENCE: Duration = Duration::from_secs(60);
+
+/// An owner: its key, the one-key party that the key controls, and the
+/// participant that hosts that party.
+struct Owner {
+    key: ExternalKeyPair,
+    party: String,
+    participant: String,
+    /// The JSON Ledger API port of the owner's participant.
+    port: u16,
+}
+
+/// The last proposal contract that an owner read: its id and its arguments.
+type Found = Arc<Mutex<Option<(String, Value)>>>;
 
 pub async fn run(f: &mut Fixture) -> anyhow::Result<()> {
     info!("Phase: dapp_party_onboarding");
@@ -77,12 +126,12 @@ pub async fn run(f: &mut Fixture) -> anyhow::Result<()> {
     }
     let synchronizer_id = connected_synchronizer(f, P1_JSON_API).await?;
 
-    let owners = [
+    let keys = [
         ExternalKeyPair::generate(),
         ExternalKeyPair::generate(),
         ExternalKeyPair::generate(),
     ];
-    let format = probe_format(f, &synchronizer_id, &owners[0]).await?;
+    let format = probe_format(f, &synchronizer_id, &keys[0]).await?;
 
     // The probe must name the format of the synchronizer's protocol version.
     let configs = configs(f)?;
@@ -99,55 +148,190 @@ pub async fn run(f: &mut Fixture) -> anyhow::Result<()> {
          {protocol_version} writes {expected_format:?}"
     );
 
-    let proposal = PartyProposal {
-        party_hint: fresh_prefix("dapp-party"),
-        owners: vec![
-            ProposedOwner {
-                party_id: "dapp-owner-1::1220aa".to_owned(),
-                public_key: hex::encode(owners[0].public_key_bytes()),
-                participant: f.p1.participant_id.clone(),
-            },
-            ProposedOwner {
-                party_id: "dapp-owner-2::1220aa".to_owned(),
-                public_key: hex::encode(owners[1].public_key_bytes()),
-                participant: f.p2.participant_id.clone(),
-            },
-            ProposedOwner {
-                party_id: "dapp-owner-3::1220aa".to_owned(),
-                public_key: hex::encode(owners[2].public_key_bytes()),
-                participant: f.p1.participant_id.clone(),
-            },
-        ],
-        signing_threshold: SIGNING_THRESHOLD,
-        namespace_threshold: NAMESPACE_THRESHOLD,
-        confirmation_threshold: CONFIRMATION_THRESHOLD,
-        covalidators: vec![f.p3.participant_id.clone()],
-    };
-    let plan = plan_party(&proposal)?;
-    let onboarding = onboarding_transactions(&plan, format);
-    let signatures = owners
-        .iter()
-        .map(|owner| sign(owner, &onboarding))
-        .collect::<anyhow::Result<Vec<_>>>()?;
-    let requests = allocation_requests(&plan, &onboarding, &synchronizer_id, &signatures)?;
+    let dar_path = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../releases/v1")
+        .join(PROPOSAL_DAR);
+    let dar = tokio::fs::read(&dar_path)
+        .await
+        .with_context(|| format!("reading {path}", path = dar_path.display()))?;
+    for port in [P1_JSON_API, P2_JSON_API] {
+        f.upload_dar(port, dar.clone())
+            .await
+            .with_context(|| format!("upload {PROPOSAL_DAR} to {port}"))?;
+    }
 
-    // Same owners, so the same namespace, but another namespace threshold.
-    let conflicting = PartyProposal {
-        party_hint: fresh_prefix("dapp-party-conflict"),
-        namespace_threshold: NAMESPACE_THRESHOLD - 1,
-        owners: proposal
-            .owners
+    let homes = [
+        (P1_JSON_API, f.p1.participant_id.clone()),
+        (P2_JSON_API, f.p2.participant_id.clone()),
+        (P1_JSON_API, f.p1.participant_id.clone()),
+    ];
+    let mut owners = Vec::new();
+    for (n, (key, (port, participant))) in keys.into_iter().zip(homes).enumerate() {
+        let hint = format!("dapp-owner-{}", n + 1);
+        let party = allocate_owner_party(f, port, &synchronizer_id, &hint, &key).await?;
+        owners.push(Owner {
+            key,
+            party,
+            participant,
+            port,
+        });
+    }
+    let owners = Arc::new(owners);
+
+    let covalidator = f.p3.participant_id.clone();
+    let proposal_of = |party_hint: String, namespace_threshold: u32| PartyProposal {
+        party_hint,
+        owners: owners
             .iter()
             .map(|owner| ProposedOwner {
-                party_id: owner.party_id.clone(),
-                public_key: owner.public_key.clone(),
+                party_id: owner.party.clone(),
+                public_key: hex::encode(owner.key.public_key_bytes()),
                 participant: owner.participant.clone(),
             })
             .collect(),
-        covalidators: proposal.covalidators.clone(),
-        ..proposal
+        signing_threshold: SIGNING_THRESHOLD,
+        namespace_threshold,
+        confirmation_threshold: CONFIRMATION_THRESHOLD,
+        covalidators: vec![covalidator.clone()],
     };
-    let conflicting_plan = plan_party(&conflicting)?;
+    let party_hint = fresh_prefix("dapp-party");
+    let plan = plan_party(&proposal_of(party_hint.clone(), NAMESPACE_THRESHOLD))?;
+    let onboarding = onboarding_transactions(&plan, format);
+    let create = create_proposal_command(&NewProposal {
+        proposal: proposal_of(party_hint, NAMESPACE_THRESHOLD),
+        topology_version: format.proto_version().unsigned_abs(),
+        synchronizer_id: synchronizer_id.clone(),
+        initiator: owners[0].party.clone(),
+        signature: sign(&owners[0].key, &onboarding)?.signature,
+        deadline: (Utc::now() + TimeDelta::days(DEADLINE_DAYS))
+            .to_rfc3339_opts(SecondsFormat::Millis, true),
+    })?;
+
+    let found = Found::default();
+    Scenario::new(format!(
+        "owners sign the proposal for {} on the ledger",
+        plan.party_id
+    ))
+    .then(
+        "P1 hosts owner 1's party",
+        Duration::from_secs(60),
+        hosted_on(P1_JSON_API, &owners[0].party),
+    )
+    .then(
+        "P2 hosts owner 2's party",
+        Duration::from_secs(60),
+        hosted_on(P2_JSON_API, &owners[1].party),
+    )
+    .then(
+        "P1 hosts owner 3's party",
+        Duration::from_secs(60),
+        hosted_on(P1_JSON_API, &owners[2].party),
+    )
+    .when("the ledger user may act as each owner's party", {
+        let owners = owners.clone();
+        move |f, _| {
+            let owners = owners.clone();
+            Box::pin(async move {
+                for owner in owners.iter() {
+                    let name = format!("the participant on {}", owner.port);
+                    grant_rights(f, owner.port, &owner.party, &name).await?;
+                }
+                Ok(())
+            })
+        }
+    })
+    .when("owner 1 creates the proposal on P1, with its signature", {
+        let owners = owners.clone();
+        move |f, _| {
+            let owners = owners.clone();
+            let create = create.clone();
+            Box::pin(async move { submit_as(f, &owners[0], &create).await })
+        }
+    })
+    .then(
+        "owner 2 reads the proposal on P2, with one signature",
+        Duration::from_secs(60),
+        read_proposal(&owners, 1, 1, &found),
+    )
+    .when("owner 2 signs it on P2", sign_proposal(&owners, 1, &found))
+    .then(
+        "owner 3 reads the proposal on P1, with two signatures",
+        Duration::from_secs(60),
+        read_proposal(&owners, 2, 2, &found),
+    )
+    .when(
+        "owner 3 signs it on P1, which completes it",
+        sign_proposal(&owners, 2, &found),
+    )
+    .then(
+        "owner 2 reads the completed proposal on P2",
+        Duration::from_secs(60),
+        read_proposal(&owners, 1, 3, &found),
+    )
+    .when("P2 refuses another Sign once the proposal is complete", {
+        let owners = owners.clone();
+        let found = found.clone();
+        move |f, _| {
+            let owners = owners.clone();
+            let found = found.clone();
+            Box::pin(async move {
+                let owner = &owners[1];
+                let command = sign_command(owner, &found)?;
+                let request = prepare_request(owner, &command);
+                let (status, text) = f.post_expect_status(owner.port, PREPARE, &request).await?;
+                anyhow::ensure!(
+                    !status.is_success() && text.contains("Signer has not signed"),
+                    "A Sign on the complete proposal returned {status}: {text}"
+                );
+                Ok(())
+            })
+        }
+    })
+    .run(f)
+    .await?;
+
+    // The dApp builds the allocation from the contract, as each owner's tab
+    // reads it.
+    let (_, argument) = found
+        .lock()
+        .map_err(|_| anyhow::anyhow!("the proposal lock is poisoned"))?
+        .take()
+        .context("no owner read the completed proposal")?;
+    let contract = parse_proposal_contract(&argument)?;
+    anyhow::ensure!(
+        contract.completed_by.as_deref() == Some(owners[2].party.as_str()),
+        "The proposal names {:?} as the owner who completed it, not owner 3",
+        contract.completed_by
+    );
+    let contract_plan = plan_party(&contract.proposal)?;
+    anyhow::ensure!(
+        contract_plan.party_id == plan.party_id,
+        "The proposal on the ledger creates {}, not {}",
+        contract_plan.party_id,
+        plan.party_id
+    );
+    let contract_onboarding =
+        onboarding_transactions(&contract_plan, topology_format(contract.topology_version)?);
+    let signatures: Vec<OwnerSignature> = contract
+        .signatures
+        .into_iter()
+        .map(|s| OwnerSignature {
+            public_key: s.public_key,
+            signature: s.signature,
+        })
+        .collect();
+    let requests = allocation_requests(
+        &contract_plan,
+        &contract_onboarding,
+        &contract.synchronizer_id,
+        &signatures,
+    )?;
+
+    // Same owners, so the same namespace, but another namespace threshold.
+    let conflicting_plan = plan_party(&proposal_of(
+        fresh_prefix("dapp-party-conflict"),
+        NAMESPACE_THRESHOLD - 1,
+    ))?;
     anyhow::ensure!(
         conflicting_plan.namespace == plan.namespace,
         "The same owners must share one namespace"
@@ -155,7 +339,7 @@ pub async fn run(f: &mut Fixture) -> anyhow::Result<()> {
     let conflicting_onboarding = onboarding_transactions(&conflicting_plan, format);
     let conflicting_signatures = owners
         .iter()
-        .map(|owner| sign(owner, &conflicting_onboarding))
+        .map(|owner| sign(&owner.key, &conflicting_onboarding))
         .collect::<anyhow::Result<Vec<_>>>()?;
     let conflicting_allocate = allocation_requests(
         &conflicting_plan,
@@ -174,7 +358,7 @@ pub async fn run(f: &mut Fixture) -> anyhow::Result<()> {
     let expected_hosts = plan.hosts.clone();
     let mut expected_keys: Vec<Vec<u8>> = owners
         .iter()
-        .map(|owner| party_signing_key(&owner.public_key_bytes()).public_key)
+        .map(|owner| party_signing_key(&owner.key.public_key_bytes()).public_key)
         .collect();
     expected_keys.sort();
     let namespace = plan.namespace.clone();
@@ -416,6 +600,194 @@ fn sign(owner: &ExternalKeyPair, onboarding: &Onboarding) -> anyhow::Result<Owne
         public_key: hex::encode(owner.public_key_bytes()),
         signature: hex::encode(owner.sign(&message)),
     })
+}
+
+/// Allocates a one-key external party for `key` on the participant at
+/// `port`, as a wallet does: the participant builds the topology, and the key
+/// signs its multi-hash.
+async fn allocate_owner_party(
+    f: &Fixture,
+    port: u16,
+    synchronizer_id: &str,
+    hint: &str,
+    key: &ExternalKeyPair,
+) -> anyhow::Result<String> {
+    let mut request =
+        generate_topology_request(synchronizer_id, &hex::encode(key.public_key_bytes()))?;
+    request["partyHint"] = json!(hint);
+    let generated: Value = f
+        .post_json(port, "/v2/parties/external/generate-topology", &request)
+        .await?;
+    let field = |name: &str| {
+        generated[name]
+            .as_str()
+            .with_context(|| format!("The generate-topology answer has no {name}: {generated}"))
+    };
+    let party = field("partyId")?.to_owned();
+    let multi_hash = STANDARD.decode(field("multiHash")?)?;
+    let transactions: Vec<Value> = generated["topologyTransactions"]
+        .as_array()
+        .context("The generate-topology answer has no transactions")?
+        .iter()
+        .map(|transaction| json!({ "transaction": transaction, "signatures": [] }))
+        .collect();
+    let body = json!({
+        "synchronizer": synchronizer_id,
+        "onboardingTransactions": transactions,
+        "multiHashSignatures": [signature_by(key, &multi_hash)],
+        "identityProviderId": "",
+    });
+    allocate_on(f, port, &body).await?;
+    Ok(party)
+}
+
+/// A signature by `key` over `message`, in the JSON Ledger API's form.
+fn signature_by(key: &ExternalKeyPair, message: &[u8]) -> Value {
+    json!({
+        "format": "SIGNATURE_FORMAT_CONCAT",
+        "signature": key.sign_b64(message),
+        "signedBy": key.fingerprint(),
+        "signingAlgorithmSpec": "SIGNING_ALGORITHM_SPEC_ED25519",
+    })
+}
+
+/// The prepare body that runs `command` as `owner`'s party.
+fn prepare_request(owner: &Owner, command: &Value) -> Value {
+    json!({
+        "userId": LEDGER_USER,
+        "commandId": format!("dapp-proposal-{}", Uuid::new_v4()),
+        "commands": [command],
+        "actAs": [owner.party],
+        "readAs": [],
+        "disclosedContracts": [],
+        "synchronizerId": "",
+        "packageIdSelectionPreference": [],
+        "verboseHashing": false,
+    })
+}
+
+/// Runs `command` as `owner`'s party, as the owner's wallet does: the
+/// owner's participant prepares the transaction, the owner's key signs its
+/// hash, and the participant executes it.
+async fn submit_as(f: &Fixture, owner: &Owner, command: &Value) -> anyhow::Result<()> {
+    let started = Instant::now();
+    let prepared: PreparedSubmission = loop {
+        let request = prepare_request(owner, command);
+        let (status, text) = f.post_expect_status(owner.port, PREPARE, &request).await?;
+        if status.is_success() {
+            break serde_json::from_str(&text).context("read the prepare answer")?;
+        }
+        anyhow::ensure!(
+            started.elapsed() < PREPARE_PATIENCE,
+            "Prepare on {} returned {status}: {text}",
+            owner.port
+        );
+        tokio::time::sleep(Duration::from_secs(2)).await;
+    };
+    let hash = STANDARD.decode(&prepared.prepared_transaction_hash)?;
+    let request = ExecuteRequest {
+        user_id: LEDGER_USER.to_owned(),
+        submission_id: Uuid::new_v4().to_string(),
+        prepared_transaction: prepared.prepared_transaction,
+        hashing_scheme_version: prepared.hashing_scheme_version,
+        deduplication_period: json!({ "Empty": {} }),
+        party_signatures: json!({
+            "signatures": [{ "party": owner.party, "signatures": [signature_by(&owner.key, &hash)] }],
+        }),
+    };
+    let _: Executed = f.post_json(owner.port, EXECUTE, &request).await?;
+    Ok(())
+}
+
+/// Reads the proposals of owner `index` on its participant, with the dApp's
+/// request and parser, until the one proposal has `signatures` signatures.
+/// Keeps that proposal in `found`.
+fn read_proposal(
+    owners: &Arc<Vec<Owner>>,
+    index: usize,
+    signatures: usize,
+    found: &Found,
+) -> impl for<'a> FnMut(&'a mut Fixture, &'a mut ()) -> penelope::BoxProbe<'a> + Send + 'static {
+    let owners = owners.clone();
+    let found = found.clone();
+    move |f, _| {
+        let owners = owners.clone();
+        let found = found.clone();
+        Box::pin(async move {
+            let owner = &owners[index];
+            let read = async {
+                let offset = f.ledger_end(owner.port).await?;
+                let request = active_proposals_request(&owner.party, offset);
+                f.active_contracts_answer(owner.port, &request).await
+            };
+            let key = format!("proposals of owner {} on {}", index + 1, owner.port);
+            let answer = f.probe_diag.ok(&key, read.await)?;
+            let events: Vec<&Value> = answer
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(|entry| entry.pointer("/contractEntry/JsActiveContract/createdEvent"))
+                .collect();
+            let [event] = events.as_slice() else {
+                return (events.len() > 1).then(|| {
+                    Err(anyhow::anyhow!(
+                        "Owner {} sees {} proposals, not one",
+                        index + 1,
+                        events.len()
+                    ))
+                });
+            };
+            let argument = event["createArgument"].clone();
+            let contract = match parse_proposal_contract(&argument) {
+                Ok(contract) => contract,
+                Err(e) => return Some(Err(e.into())),
+            };
+            if contract.signatures.len() != signatures {
+                return None;
+            }
+            let contract_id = event["contractId"].as_str()?.to_owned();
+            *found.lock().ok()? = Some((contract_id, argument));
+            Some(Ok(()))
+        })
+    }
+}
+
+/// Owner `index` signs the proposal in `found`, as the dApp does.
+fn sign_proposal(
+    owners: &Arc<Vec<Owner>>,
+    index: usize,
+    found: &Found,
+) -> impl for<'a> FnMut(&'a mut Fixture, &'a mut ()) -> penelope::BoxFut<'a> + Send + 'static {
+    let owners = owners.clone();
+    let found = found.clone();
+    move |f, _| {
+        let owners = owners.clone();
+        let found = found.clone();
+        Box::pin(async move {
+            let owner = &owners[index];
+            submit_as(f, owner, &sign_command(owner, &found)?).await
+        })
+    }
+}
+
+/// The Sign command of `owner` on the proposal in `found`, with the owner's
+/// signature on the transactions that the contract describes.
+fn sign_command(owner: &Owner, found: &Found) -> anyhow::Result<Value> {
+    let (contract_id, argument) = found
+        .lock()
+        .map_err(|_| anyhow::anyhow!("the proposal lock is poisoned"))?
+        .clone()
+        .context("no owner has read the proposal")?;
+    let contract = parse_proposal_contract(&argument)?;
+    let onboarding = onboarding_transactions(
+        &plan_party(&contract.proposal)?,
+        topology_format(contract.topology_version)?,
+    );
+    let choice = ProposalChoice::Sign {
+        signer: owner.party.clone(),
+        signature: sign(&owner.key, &onboarding)?.signature,
+    };
+    Ok(proposal_choice_command(&contract_id, &choice)?)
 }
 
 /// Sends an allocate body and keeps the participant's error text.
