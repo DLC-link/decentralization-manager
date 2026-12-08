@@ -18,7 +18,8 @@ use crate::{
     },
     server::handlers::MAX_HANDLED_INVITATIONS,
     server::{
-        InvitationDelivery, InvitationOutcome, WorkflowTriggers, handle_incoming_connection,
+        InvitationDelivery, InvitationOutcome,
+        peer_listener::{WorkflowTriggers, handle_incoming_connection},
         peer_status::LastSeen,
     },
     workflow::DarListing,

@@ -2,15 +2,35 @@
 //! parking it (#442). Drives a real coordinator, its Noise listener, and a real
 //! peer over localhost, without a Canton node.
 
-use tokio::{net::TcpListener, sync::Mutex};
+use std::{
+    collections::HashMap,
+    sync::Arc,
+    time::{Duration, Instant},
+};
 
-use super::*;
+use sqlx::SqlitePool;
+use tokio::{
+    net::TcpListener,
+    sync::{Mutex, RwLock, mpsc},
+};
+
+use super::{
+    peer_listener::{WorkflowTriggers, handle_incoming_connection},
+    *,
+};
 use crate::{
-    config::{NetworkConfig, Peer},
+    canton_id::CantonId,
+    config::{NetworkConfig, NodeConfig, Peer},
     consts::{DARS_PEER_JOIN_LIMIT, PEER_SILENCE_LIMIT},
-    noise::server::{ActiveWorkflow, NoiseServer},
+    db::schema::{Commitable, SchemaWrite},
+    error::Result,
+    noise::{
+        Message, MessageType, NoiseKeypair,
+        server::{ActiveWorkflow, NoiseServer},
+    },
+    server::peer_status::LastSeen,
     workflow::{
-        DarListing, DarsConfig, DarsStep, WorkflowType, bundle_of,
+        self, DarListing, DarsConfig, DarsStep, WorkflowType, bundle_of,
         storage::{WorkflowStorage, artifact_kinds},
     },
 };

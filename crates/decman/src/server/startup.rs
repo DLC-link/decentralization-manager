@@ -23,12 +23,14 @@ use crate::{
     db::schema::{SchemaRead, SchemaWrite},
     error::Result,
     server::{
-        HealthCache, PeerJob, WorkflowRegistry, WorkflowTriggers, assets, audit, dar_invitations,
-        former_parties, governance_poller, handlers,
+        HealthCache, PeerJob, WorkflowRegistry, assets, audit, dar_invitations, former_parties,
+        governance_poller, handlers,
         middleware::AuthMiddleware,
         node_health,
+        peer_jobs::run_peer_listener,
+        peer_listener::{WorkflowTriggers, run_heartbeat},
         peer_status::{self, LastSeen},
-        recover_in_progress_workflows, reward_automation, run_heartbeat, run_peer_listener,
+        recover_in_progress_workflows, reward_automation,
         types::ErrorResponse,
     },
     utils, workflow,
@@ -777,5 +779,93 @@ mod tests {
         assert!(ensure_insecure_allowed(false, Network::Devnet).is_ok());
         assert!(ensure_insecure_allowed(false, Network::Testnet).is_ok());
         assert!(ensure_insecure_allowed(false, Network::Mainnet).is_ok());
+    }
+
+    mod reading_a_json_body {
+        use actix_web::{App, HttpResponse, http::StatusCode, test, web};
+        use serde_json::Value;
+
+        use super::super::json_config;
+
+        async fn post(
+            limit: usize,
+            path: &'static str,
+            body: &'static str,
+        ) -> (StatusCode, Option<String>, String) {
+            let app = test::init_service(App::new().app_data(json_config(limit)).route(
+                path,
+                web::post().to(|_: web::Json<Value>| async { HttpResponse::Ok().finish() }),
+            ))
+            .await;
+            let request = test::TestRequest::post()
+                .uri(path)
+                .insert_header(("content-type", "application/json"))
+                .set_payload(body)
+                .to_request();
+            let response = test::call_service(&app, request).await;
+            let status = response.status();
+            let content_type = response
+                .headers()
+                .get("content-type")
+                .and_then(|v| v.to_str().ok())
+                .map(str::to_owned);
+            let body = test::read_body(response).await;
+            (
+                status,
+                content_type,
+                String::from_utf8_lossy(&body).into_owned(),
+            )
+        }
+
+        /// The web dialog shows the `error` field of a JSON reply. A plain
+        /// text 413 made it show a parse error instead.
+        #[actix_web::test]
+        async fn a_body_above_the_limit_gets_a_json_413_with_the_next_step() -> anyhow::Result<()> {
+            let body = r#"{"dar_files": "more than thirty-two bytes of JSON"}"#;
+
+            let (status, content_type, reply) = post(32, "/dars/distribute", body).await;
+
+            assert_eq!(status, StatusCode::PAYLOAD_TOO_LARGE, "{reply}");
+            assert_eq!(content_type.as_deref(), Some("application/json"));
+            let error = serde_json::from_str::<Value>(&reply)?["error"]
+                .as_str()
+                .map(str::to_owned)
+                .unwrap_or_default();
+            assert!(
+                error.contains(&format!("The request takes {} bytes", body.len())),
+                "{error}"
+            );
+            assert!(error.contains("at most 32 bytes"), "{error}");
+            assert!(
+                error.contains("split them over several requests"),
+                "{error}"
+            );
+            Ok(())
+        }
+
+        /// The DAR advice cannot help a request that carries no DARs.
+        #[actix_web::test]
+        async fn a_body_above_the_limit_elsewhere_gets_no_dar_advice() -> anyhow::Result<()> {
+            let body = r#"{"name": "more than thirty-two bytes of JSON here"}"#;
+
+            let (status, _, reply) = post(32, "/network-config", body).await;
+
+            assert_eq!(status, StatusCode::PAYLOAD_TOO_LARGE, "{reply}");
+            let error = serde_json::from_str::<Value>(&reply)?["error"]
+                .as_str()
+                .map(str::to_owned)
+                .unwrap_or_default();
+            assert!(error.contains("at most 32 bytes"), "{error}");
+            assert!(!error.contains("DAR"), "{error}");
+            Ok(())
+        }
+
+        #[actix_web::test]
+        async fn a_malformed_body_keeps_the_actix_reply() {
+            let (status, _, reply) = post(1024, "/dars/distribute", "{not json").await;
+
+            assert_eq!(status, StatusCode::BAD_REQUEST, "{reply}");
+            assert!(!reply.contains("several requests"), "{reply}");
+        }
     }
 }
