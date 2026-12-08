@@ -2978,23 +2978,57 @@ fn extract_holding_view(created: &CreatedEvent) -> Option<HoldingView> {
 /// Locked holdings are excluded: they're reserved for an in-flight
 /// transfer/allocation, and feeding one to `TransferFactory_Transfer` fails at
 /// execute time with `AssertionFailed: Input holding lock must match`.
+///
+/// `max_inputs` keeps only that many of the largest holdings. A factory with
+/// an input limit, such as Canton Coin's, refuses a transfer above it.
 pub async fn select_input_holdings(
     config: &NodeConfig,
     party_id: &CantonId,
     token: Option<String>,
     instrument_admin: &CantonId,
     instrument_id: &str,
-) -> Result<Vec<String>> {
+    max_inputs: Option<usize>,
+) -> Result<InputHoldings> {
     let raw = fetch_holding_views(config, party_id, token).await?;
-    Ok(raw
+    pick_input_holdings(raw, instrument_admin, instrument_id, max_inputs)
+}
+
+/// The holdings picked to fund a transfer.
+#[derive(Debug)]
+pub struct InputHoldings {
+    pub contract_ids: Vec<String>,
+    /// The sum of the picked holdings' amounts.
+    pub total: DamlDecimal,
+}
+
+fn pick_input_holdings(
+    views: Vec<HoldingView>,
+    instrument_admin: &CantonId,
+    instrument_id: &str,
+    max_inputs: Option<usize>,
+) -> Result<InputHoldings> {
+    let mut picked: Vec<HoldingView> = views
         .into_iter()
         .filter(|h| {
             !h.is_locked
                 && h.instrument_admin == *instrument_admin
                 && h.instrument_id == instrument_id
         })
-        .map(|h| h.contract_id)
-        .collect())
+        .collect();
+    if let Some(max) = max_inputs {
+        picked.sort_by_key(|h| std::cmp::Reverse(h.amount));
+        picked.truncate(max);
+    }
+    // Any package can claim to be a holding of any amount, so the sum
+    // saturates instead of overflowing.
+    let total = picked.iter().fold(DamlDecimal::ZERO.value(), |sum, h| {
+        sum.saturating_add(h.amount.value())
+    });
+    Ok(InputHoldings {
+        total: DamlDecimal::new(total)
+            .map_err(|e| anyhow::anyhow!("the holdings add up to no Daml decimal: {e}"))?,
+        contract_ids: picked.into_iter().map(|h| h.contract_id).collect(),
+    })
 }
 
 /// Result of the per-party preapproval lookup. `utility` is the set of
@@ -3131,6 +3165,111 @@ mod tests {
     };
 
     use super::*;
+
+    fn named_party(name: &str) -> CantonId {
+        format!("{name}::1220c4010d6883f367c7f45d55b2449501620130f9b21e96379f17dea455ac7a5892")
+            .parse()
+            .expect("valid party")
+    }
+
+    fn holding(cid: &str, admin: &CantonId, id: &str, amount: &str, locked: bool) -> HoldingView {
+        HoldingView {
+            contract_id: cid.to_string(),
+            owner: "owner::1220aa".to_string(),
+            instrument_admin: admin.clone(),
+            instrument_id: id.to_string(),
+            amount: DamlDecimal::parse(amount).expect("valid decimal"),
+            is_locked: locked,
+        }
+    }
+
+    #[test]
+    fn pick_input_holdings_keeps_every_unlocked_match_without_a_limit() {
+        let dso = named_party("DSO");
+        let other = named_party("cbtc-network");
+        let views = vec![
+            holding("00a", &dso, "Amulet", "1.0", false),
+            holding("00locked", &dso, "Amulet", "50.0", true),
+            holding("00cbtc", &other, "CBTC", "9.0", false),
+            holding("00b", &dso, "Amulet", "3.0", false),
+        ];
+
+        let picked = pick_input_holdings(views, &dso, "Amulet", None).expect("picks");
+
+        assert_eq!(picked.contract_ids, ["00a", "00b"]);
+        assert_eq!(
+            picked.total,
+            DamlDecimal::parse("4.0").expect("valid decimal")
+        );
+    }
+
+    #[test]
+    fn pick_input_holdings_keeps_the_largest_up_to_the_limit() {
+        let dso = named_party("DSO");
+        let views = vec![
+            holding("00small", &dso, "Amulet", "0.5", false),
+            holding("00big", &dso, "Amulet", "40.0", false),
+            holding("00locked", &dso, "Amulet", "99.0", true),
+            holding("00mid", &dso, "Amulet", "7.25", false),
+        ];
+
+        let picked = pick_input_holdings(views, &dso, "Amulet", Some(2)).expect("picks");
+
+        assert_eq!(picked.contract_ids, ["00big", "00mid"]);
+        assert_eq!(
+            picked.total,
+            DamlDecimal::parse("47.25").expect("valid decimal")
+        );
+    }
+
+    /// A spoofed holding can claim the largest Daml amount. Several of them
+    /// must not overflow the sum and panic the propose request.
+    #[test]
+    fn pick_input_holdings_sums_huge_amounts_without_overflow() {
+        let dso = named_party("DSO");
+        let huge = "9999999999999999999999999999";
+        let views = (0..8)
+            .map(|i| holding(&format!("00spoof{i}"), &dso, "Amulet", huge, false))
+            .collect();
+
+        let picked = pick_input_holdings(views, &dso, "Amulet", Some(100)).expect("picks");
+
+        assert_eq!(picked.contract_ids.len(), 8);
+        assert!(
+            picked.total > DamlDecimal::parse(huge).expect("valid decimal"),
+            "{}",
+            picked.total
+        );
+    }
+
+    /// Only the DSO's Amulet is Canton Coin. A token another party names
+    /// "Amulet", or another DSO instrument, must not fund the transfer, even
+    /// when it is the largest holding.
+    #[test]
+    fn pick_input_holdings_needs_both_the_admin_and_the_instrument_id() {
+        let dso = named_party("DSO");
+        let other = named_party("lookalike");
+        let views = || {
+            vec![
+                holding("00fakeamulet", &other, "Amulet", "500.0", false),
+                holding("00otherdso", &dso, "NotAmulet", "400.0", false),
+                holding("00cc", &dso, "Amulet", "2.0", false),
+            ]
+        };
+
+        assert_eq!(
+            pick_input_holdings(views(), &dso, "Amulet", None)
+                .expect("picks")
+                .contract_ids,
+            ["00cc"]
+        );
+        assert_eq!(
+            pick_input_holdings(views(), &dso, "Amulet", Some(100))
+                .expect("picks")
+                .contract_ids,
+            ["00cc"]
+        );
+    }
 
     #[test]
     fn credential_template_names_the_defining_package() {

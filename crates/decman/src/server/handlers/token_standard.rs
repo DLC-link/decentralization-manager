@@ -28,7 +28,10 @@ use crate::{
             get_registrar_services, get_transfer_factories, get_user_services,
             query_contracts_by_template,
         },
-        scan::{ScanNotConfigured, fetch_open_mining_rounds, newest_open_round},
+        scan::{
+            ScanNotConfigured, fetch_external_party_amulet_rules, fetch_open_mining_rounds,
+            newest_open_round,
+        },
         types::{
             BlockListShardsResponse, BurnRequestsResponse, ContractQueryResponse,
             CredentialOffersResponse, CredentialsResponse, ErrorResponse, HoldingsResponse,
@@ -598,20 +601,13 @@ pub async fn get_transfer_factories_handler(
 
     match get_transfer_factories(&data.config, party_id, token.clone()).await {
         Ok(mut transfer_factories) => {
-            // Canton Coin's TransferFactory implementation is the system
-            // `Splice.AmuletRules:AmuletRules` contract, which the ledger
-            // interface query above doesn't surface to feature parties. The
-            // DSO API publishes its contract id; expose it as a synthetic
-            // factory keyed on the DSO party so the Transfer Proposal form's
-            // existing `expected_admin == holding.instrument_admin` join
-            // matches CC holdings (whose instrument_admin is the DSO).
-            if let Some((dso_party_id, amulet_rules_cid)) =
-                fetch_amulet_rules_factory(&data.http_client, &data.config).await
-            {
-                transfer_factories.push(TransferFactoryInfo {
-                    contract_id: amulet_rules_cid,
-                    expected_admin: dso_party_id,
-                });
+            // Canton Coin's factory, the DSO's `ExternalPartyAmuletRules`, is
+            // not on this party's ACS. Scan names it. The entry is keyed on the
+            // DSO party, so the Transfer Proposal form's
+            // `expected_admin == holding.instrument_admin` join matches CC
+            // holdings.
+            if let Some(entry) = canton_coin_factory(&data.http_client, &data.config).await {
+                transfer_factories.push(entry);
             }
             // Shared-instrument tokens (e.g. CBTC, admin = `cbtc-network`)
             // don't expose a `TransferFactory` on this dec party's ACS —
@@ -705,21 +701,36 @@ pub(crate) async fn fetch_amulet_rules(
     })
 }
 
-/// Pull the DSO party id and AmuletRules contract id from the DSO API. Returns
-/// `None` (with a logged warning) on any failure so callers can degrade
-/// gracefully — the only consumer is `/transfer-factories`, which omits CC
-/// rather than failing the whole response when the DSO API is unreachable.
-async fn fetch_amulet_rules_factory(
+/// Canton Coin's transfer factory, keyed on the DSO party. The cid comes from
+/// scan. It is empty when `DECPM_SCAN_URL` is unset or scan fails; the
+/// propose handler then resolves the factory or says what is missing.
+/// Returns `None` (with a logged warning) when the DSO API fails, so
+/// `/transfer-factories` omits CC rather than failing the whole response.
+async fn canton_coin_factory(
     http_client: &reqwest::Client,
     config: &NodeConfig,
-) -> Option<(CantonId, String)> {
-    match fetch_amulet_rules(http_client, config).await {
-        Ok(rules) => Some((rules.dso, rules.contract_id)),
+) -> Option<TransferFactoryInfo> {
+    let dso = match fetch_amulet_rules(http_client, config).await {
+        Ok(rules) => rules.dso,
         Err(e) => {
             tracing::warn!("Failed to fetch AmuletRules from the DSO API: {e:#}");
-            None
+            return None;
         }
-    }
+    };
+    let contract_id = match config.scan_url() {
+        Some(scan_url) => match fetch_external_party_amulet_rules(http_client, scan_url).await {
+            Ok(rules) => rules.contract_id,
+            Err(e) => {
+                tracing::warn!("Failed to fetch ExternalPartyAmuletRules from scan: {e:#}");
+                String::new()
+            }
+        },
+        None => String::new(),
+    };
+    Some(TransferFactoryInfo {
+        contract_id,
+        expected_admin: dso,
+    })
 }
 
 /// Get token-standard `Holding` contracts owned by a party, aggregated by
