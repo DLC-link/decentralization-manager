@@ -32,7 +32,7 @@ Party creation is real:
   The wallet must support the `canton-topology-transactions` message type. The
   dApp sends it the transactions, and the wallet computes the hash and signs
   it. The browser checks each signature against the owner's key before it
-  stores it.
+  counts it.
 - Once every owner has signed, each owner's tab sends every transaction and
   every signature to that owner's node, through the wallet, by itself. That
   submission is the node's consent to host the party. Owners can share a node,
@@ -48,6 +48,31 @@ Party creation is real:
   example another namespace threshold, Canton refuses the party. The dApp
   says so and shows the participant's own text.
 
+Each proposal is a `MultiSigProposal` contract from the
+`daml/multisig-proposal` package:
+
+- The proposer creates the contract with their own signature. Each other
+  owner adds theirs with the Sign choice. The owners' parties are the
+  contract's signers, so every owner's node sees it.
+- Each command goes through the wallet's `prepareExecuteAndWait` method,
+  which acts as the owner's party.
+- Every 5 seconds, while the tab is visible, the tab reads the ledger end
+  through the wallet. It reads the proposal contracts again only when the
+  ledger end moved.
+- A proposal has a deadline 7 days after its creation. The contract does not
+  check the deadline on Sign or Reject, so the browser refuses both after it.
+  After the deadline, any owner can Close an unfinished proposal.
+- A proposal counts as complete only when the contract says that every owner
+  signed and every signature verifies in the browser. Otherwise the dApp
+  marks it invalid.
+- A rejected or withdrawn proposal is archived, so it vanishes for every
+  owner.
+- Nothing about the hosts goes on the ledger. Each tab keeps in memory what
+  it saw its owner's node and its configured covalidators do. Other owners'
+  nodes show as not visible from this browser.
+- A node returns at most 100 contracts for one read. When it returns 100,
+  the dApp warns that some proposals may be missing.
+
 The dApp reaches the owner's node only through the wallet's `ledgerApi`
 method. It sends these calls:
 
@@ -56,6 +81,8 @@ method. It sends these calls:
 | `GET /v2/parties/participant-id`               | The node's id, at login                  |
 | `GET /v2/state/connected-synchronizers`        | The synchronizer, when proposing         |
 | `POST /v2/parties/external/generate-topology`  | The topology format, when proposing      |
+| `GET /v2/state/ledger-end`                     | Whether the ledger moved                 |
+| `POST /v2/state/active-contracts`              | The proposal contracts of the owner      |
 | `POST /v2/parties/external/allocate`           | The node's consent to host the party     |
 | `GET /v2/parties/{partyId}`                    | Whether the node hosts the party         |
 
@@ -65,18 +92,15 @@ Some parts still stand in for what comes later:
   key of their wallet's account, and the participant id of their wallet's
   node. The dApp shows each owner by their party id. Later the dApp reads the
   key and the node from the topology, and owners exchange only party ids.
-- Proposals, signatures and each host's result live in this browser's local
-  storage, and reach its other tabs at once. A coordination contract on the
-  ledger replaces that storage. Until then, two computers cannot share
-  proposals.
 - Covalidators are a list of participants with a JSON Ledger API URL and a
   token, on the **Settings** page. The dApp sends each covalidator's hosting
-  approval itself, with a button marked as a stand-in. In real life the
+  approval itself, with a button marked as a stand-in. The button works once
+  the owner's own node has received the party. In real life the
   covalidator's DecMan finds the pending hosting request and approves it
   under its operator's rules.
-- The party list shows the parties of the proposals that every owner signed.
-  Their thresholds and hosts come from the proposal, because the dApp cannot
-  read the topology yet.
+- The party list shows the complete party proposals on the ledger. Their
+  thresholds and hosts come from the proposal, because the dApp cannot read
+  the topology yet.
 
 The Rust code is in this crate, compiled to WebAssembly. It shares the
 namespace, topology format and hash code with the server through the `common`
@@ -97,6 +121,20 @@ bash -c 'source integration-tests/env.sh && download_localnet && start_localnet'
 
 Run the commands in this README from the repository root. Stop the localnet
 with `bash -c 'source integration-tests/env.sh && stop_localnet'`.
+
+Upload the proposal package to each participant that hosts an owner's wallet
+party. A participant that is only a covalidator does not need it. List
+their JSON Ledger API ports after `for port in`, from the table below. This
+example uploads it to the SV only:
+
+```sh
+bash -c 'source integration-tests/env.sh && for port in 4975; do
+  curl -fsS -X POST "http://localhost:$port/v2/packages" \
+    -H "Authorization: Bearer $MOCK_TOKEN" \
+    -H "Content-Type: application/octet-stream" \
+    --data-binary @releases/v1/decman-multisig-proposal-v1-0.1.0.dar
+done'
+```
 
 Then start the dApp:
 
@@ -140,32 +178,37 @@ the next approval then fails with 403.
 
 ## Try the flow
 
-1. Open the dApp in two tabs. In each, log in with a different account of your
-   wallet extension. Both accounts can be on the same node.
-2. In the second tab, open **Signing info** and copy it.
+1. Open the dApp on two computers, or in two tabs of one browser. In each,
+   log in with a different account of your wallet extension. Both accounts
+   can be on the same node.
+2. As the second owner, open **Signing info** and copy it.
 3. Optionally, add a covalidator on **Settings**. Pick a participant that is
    not an owner's node, for example the app provider when the wallet's
    accounts are on the SV. A covalidator on an owner's node adds no host.
-4. In the first tab, open **New party**. Paste the second owner's signing info
+4. As the first owner, open **New party**. Paste the second owner's signing info
    and pick the covalidators and the thresholds. The page shows the party id,
    or the reason the proposal is invalid.
 5. Propose and sign. The dApp asks your node for its synchronizer and topology
-   format, builds the transactions, and asks your wallet to sign them.
-6. The proposal appears in the second tab. Select that owner's account in the
-   wallet and sign there. Before any node receives the bundle, an owner who
-   has not signed can **Reject** the proposal. The proposer can **Withdraw**
-   it then too, while at least one owner has not signed yet.
-7. Once every owner has signed, each tab sends the party to its owner's node
-   when its account is selected in the wallet. The card shows each host's
-   result and any error text from its participant. If every owner's node
-   refused the party, the proposer can also withdraw it.
-8. Once every owner's node has received the party, approve for each
-   covalidator with its stand-in button.
-9. If no owner's node confirmed that it accepted the bundle, the party is
-   marked **Not confirmed as created by this proposal**.
+   format, builds the transactions, and asks your wallet to sign them. Then
+   the wallet asks you to approve the transaction that creates the proposal
+   contract.
+6. The proposal appears for the second owner within 5 seconds. Select that
+   owner's account in the wallet and sign there. Until every owner has signed,
+   an owner who has not signed can **Reject** the proposal, and the proposer
+   can **Withdraw** it. A rejected or withdrawn proposal vanishes for every
+   owner.
+7. Every owner must sign within 7 days. After the deadline, the card shows
+   only **Close**, which archives the proposal.
+8. Once every owner has signed, each tab sends the party to its owner's node
+   when its account is selected in the wallet. The card shows the result of
+   your node and of the covalidators on your **Settings** page, with any error
+   text from the participant. Other owners' nodes show as not visible from
+   this browser.
+9. Once your node has received the party, approve for each covalidator with
+   its stand-in button.
 
-**Reset browser data** deletes every proposal and covalidator that the dApp
-keeps in this browser, for every tab. It does not touch the ledger.
+**Reset browser data** deletes the covalidators that the dApp keeps in this
+browser, for every tab. The proposals are contracts on the ledger and stay.
 
 ## Layout
 
@@ -176,12 +219,12 @@ keeps in this browser, for every tab. It does not touch the ledger.
 - `frontend/src/signingInfo.ts` reads and writes the signing info.
 - `frontend/src/ledger.ts` calls the JSON Ledger API, directly or through the
   wallet.
-- `frontend/src/proposalStore.ts` keeps the proposals until the coordination
-  contract replaces it. No other file touches that storage.
+- `frontend/src/proposalStore.ts` keeps the last read of the proposal
+  contracts, and what this tab saw each host do.
 - `frontend/src/settings.ts` keeps the covalidators.
 - `frontend/src/onboarding.ts` creates the party on the participants.
 - `frontend/src/pages/` holds one file per page.
 - `npm test` runs the frontend tests in `frontend/src/*.test.ts`. They load
   the WebAssembly module, so run `npm run build` first. A fake wallet
-  extension and fake participants in `frontend/src/test/` stand in for real
-  ones.
+  extension, fake participants and a fake ledger of proposal contracts in
+  `frontend/src/test/` stand in for real ones.
