@@ -14,6 +14,9 @@ const CALL_TIMEOUT_MS = 30_000
 
 export type ConnectedSynchronizer = { synchronizerAlias: string; synchronizerId: string }
 
+/** The most contracts that the wallet's gateway returns for one active-contracts read. */
+export const ACTIVE_CONTRACTS_LIMIT = 100
+
 /**
  * Whether an HTTP status shows that the participant refused the request. A
  * 5xx can come from a proxy or a gateway after the request reached the
@@ -147,4 +150,24 @@ export function allocateExternalParty(route: Route, request: object): Promise<un
 
 export function getParty(route: Route, partyId: string): Promise<unknown> {
   return route('GET', `/v2/parties/${encodeURIComponent(partyId)}`)
+}
+
+/** The offset of the ledger's end. */
+export async function ledgerEnd(route: Route): Promise<number> {
+  const response = (await route('GET', '/v2/state/ledger-end')) as { offset?: unknown }
+  if (typeof response.offset !== 'number') throw new Error('The participant did not return its ledger end.')
+  return response.offset
+}
+
+/**
+ * The active contracts that `request` selects. The dApp reads one page, so
+ * an answer at the gateway's limit may leave contracts out.
+ */
+export async function activeContracts(
+  route: Route,
+  request: object,
+): Promise<{ contracts: unknown[]; possiblyTruncated: boolean }> {
+  const response = await route('POST', '/v2/state/active-contracts', request)
+  if (!Array.isArray(response)) throw new Error('The participant did not return a list of active contracts.')
+  return { contracts: response, possiblyTruncated: response.length >= ACTIVE_CONTRACTS_LIMIT }
 }

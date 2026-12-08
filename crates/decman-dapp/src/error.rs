@@ -48,6 +48,12 @@ pub enum Error {
     MissingOwnerSignature { namespace: String },
     #[error("The synchronizer id is empty.")]
     MissingSynchronizer,
+    #[error("Party {0} is not an owner of this proposal.")]
+    NotAnOwner(String),
+    #[error("The contract id is empty.")]
+    MissingContractId,
+    #[error("The proposal on the ledger is refused: {0}.")]
+    InvalidProposalContract(String),
     #[error("The participant uses topology format {0}. The dApp supports formats 30 and 31.")]
     UnsupportedTopologyFormat(String),
     #[error("The participant's answer has no topology transactions to read the format from.")]

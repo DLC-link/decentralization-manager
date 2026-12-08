@@ -65,6 +65,9 @@ export class FakeParticipant {
   readonly requests: { method: string; path: string; body?: unknown }[] = []
   /** Error answers for the next allocations, used up in order. */
   readonly allocateRefusals: LedgerRefusal[] = []
+  ledgerEnd = 0
+  /** The answer to every active-contracts read. */
+  activeContracts: unknown[] = []
 
   constructor(network: FakeNetwork, participantId: string) {
     this.network = network
@@ -86,6 +89,8 @@ export class FakeParticipant {
       this.network.consent(this.participantId, hasSignatures(body))
       return { partyId: this.network.partyId }
     }
+    if (method === 'GET' && path === '/v2/state/ledger-end') return { offset: this.ledgerEnd }
+    if (method === 'POST' && path === '/v2/state/active-contracts') return this.activeContracts
     if (method === 'GET' && path.startsWith('/v2/parties/')) {
       const party = decodeURIComponent(path.slice('/v2/parties/'.length))
       return { partyDetails: this.network.isLocal(this.participantId, party) ? [{ party, isLocal: true }] : [] }

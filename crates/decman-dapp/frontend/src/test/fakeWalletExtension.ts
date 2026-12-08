@@ -107,6 +107,10 @@ export class FakeWalletExtension {
   /** The methods, in the order the extension answered them. */
   readonly answered: string[] = []
   readonly signatures: Uint8Array[] = []
+  /** Every command that the user approved, in order. */
+  readonly executed: { commandId: string; command: unknown }[] = []
+  /** An answer to prepareExecuteAndWait in place of the executed transaction, like a faulty wallet. */
+  executeAnswer: unknown
   private readonly win: FakeWindow
 
   constructor(win: FakeWindow, id: string, name: string, account: FakeAccount) {
@@ -171,6 +175,9 @@ export class FakeWalletExtension {
       case 'ledgerApi':
         this.checkConnected()
         return this.ledgerApi(params)
+      case 'prepareExecuteAndWait':
+        this.checkConnected()
+        return this.execute(params)
       default:
         throw new RpcError(-32601, 'Unknown method.')
     }
@@ -178,6 +185,24 @@ export class FakeWalletExtension {
 
   private checkConnected(): void {
     if (!this.connected) throw new RpcError(4100, 'Not connected.')
+  }
+
+  /** Checks the params as the wallet does, and records the one command as executed. */
+  private execute(params: unknown): unknown {
+    const p = (params ?? {}) as Record<string, unknown>
+    const { commandId, commands } = p
+    if (!Array.isArray(commands) || commands.length !== 1) throw new RpcError(-32602, 'Send exactly one command.')
+    const own = (parties: unknown) =>
+      parties === undefined || (Array.isArray(parties) && parties.every((x) => x === this.account.partyId))
+    if (!own(p.actAs) || !own(p.readAs)) throw new RpcError(-32602, 'The wallet acts as its own party only.')
+    if (typeof commandId !== 'string' || commandId.length === 0 || commandId.length > 255) {
+      throw new RpcError(-32602, 'The command id is not valid.')
+    }
+    this.executed.push({ commandId, command: commands[0] })
+    if (this.executeAnswer !== undefined) return this.executeAnswer
+    const completionOffset = this.executed.length
+    const payload = { updateId: `update-${completionOffset}`, completionOffset }
+    return { tx: { status: 'executed', commandId, payload } }
   }
 
   /** Checks the params as the wallet does, and passes the call to the node. */
@@ -192,6 +217,11 @@ export class FakeWalletExtension {
       throw new RpcError(-32602, 'The body is not an object.')
     }
     if (!LEDGER_API_METHODS.includes(requestMethod)) throw new RpcError(4100, 'The wallet does not allow this ledger read.')
+    // The gateway reads contracts only for the wallet's own party.
+    const filters = (body as { eventFormat?: { filtersByParty?: object } } | undefined)?.eventFormat?.filtersByParty
+    if (filters && Object.keys(filters).some((party) => party !== this.account.partyId)) {
+      throw new RpcError(4100, 'The wallet does not allow this ledger read.')
+    }
     if (!this.node) throw new RpcError(-32603, 'Something went wrong in the wallet.')
     try {
       return this.node.handle(requestMethod.toUpperCase(), resource, body)

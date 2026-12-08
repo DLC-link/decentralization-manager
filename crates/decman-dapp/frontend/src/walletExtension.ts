@@ -2,7 +2,7 @@
 // asks for wallets with a window event, and each wallet answers with an event
 // that names it. Requests and answers travel as window messages in JSON-RPC
 // 2.0. The dApp needs only discovery, connect, status, getPrimaryAccount,
-// signMessage and ledgerApi.
+// signMessage, ledgerApi and prepareExecuteAndWait.
 import { toHex } from './format'
 
 const REQUEST_PROVIDER = 'canton:requestProvider'
@@ -21,6 +21,9 @@ const INTERNAL_ERROR = -32603
 const DISCOVERY_MS = 500
 
 const BASE64 = /^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/u
+
+/** A transaction that the ledger executed, as the wallet reports it. */
+export type ExecutedTransaction = { commandId: string; updateId: string; completionOffset: number }
 
 /** A wallet extension that answered the discovery event. Requests go to `target`. */
 export type WalletExtension = { id: string; name: string; target: string }
@@ -161,6 +164,27 @@ export async function signTopologyTransactions(extension: WalletExtension, trans
     messageType: TOPOLOGY_MESSAGE_TYPE,
   })
   return base64ToHex(isRecord(result) ? result.signature : undefined, 64, 'a signature')
+}
+
+/**
+ * Asks the wallet to prepare one command as the selected account's party,
+ * have the user approve it, sign it and submit it. Waits until the ledger
+ * has executed it. Each call has a new command id, so the answer must name
+ * this command.
+ */
+export async function walletPrepareExecuteAndWait(
+  extension: WalletExtension,
+  command: object,
+): Promise<ExecutedTransaction> {
+  const commandId = `decman-dapp-${crypto.randomUUID()}`
+  const result = await walletRequest(extension, 'prepareExecuteAndWait', { commandId, commands: [command] })
+  const tx = isRecord(result) && isRecord(result.tx) ? result.tx : {}
+  const { updateId, completionOffset } = isRecord(tx.payload) ? tx.payload : {}
+  const executed = tx.status === 'executed' && tx.commandId === commandId
+  if (!executed || !nonEmpty(updateId) || typeof completionOffset !== 'number') {
+    throw new Error('The wallet did not confirm that the ledger executed the transaction.')
+  }
+  return { commandId, updateId, completionOffset }
 }
 
 /**
