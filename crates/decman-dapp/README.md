@@ -140,10 +140,11 @@ the next approval then fails with 403.
 ## Try the flow
 
 1. Open the dApp in two tabs. In each, log in with a different account of your
-   wallet extension, for example one on the app provider and one on the app
-   user.
+   wallet extension. Both accounts can be on the same node.
 2. In the second tab, open **Signing info** and copy it.
-3. Optionally, add the SV as a covalidator on **Settings**.
+3. Optionally, add a covalidator on **Settings**. Pick a participant that is
+   not an owner's node, for example the app provider when the wallet's
+   accounts are on the SV. A covalidator on an owner's node adds no host.
 4. In the first tab, open **New party**. Paste the second owner's signing info
    and pick the covalidators and the thresholds. The page shows the party id,
    or the reason the proposal is invalid.
