@@ -128,6 +128,16 @@ hyper-noise = { git = "https://github.com/DLC-link/hyper-noise", rev = "0121fa74
 # Pins the upstream fix for read bytes lost on Pending (conduition/tokio-noise#6, #441).
 tokio-noise = { git = "https://github.com/conduition/tokio-noise", rev = "05d49ebf58eb87e29c812396602bee3c850b34e3" }
 
+# Full debug info made a clean `cargo test` build about a third larger and
+# slower, with no gain in rebuild time. Line tables keep file:line in panics
+# and backtraces. For a debugger that shows variables, build with
+# CARGO_PROFILE_DEV_DEBUG=true.
+[profile.dev]
+debug = "line-tables-only"
+
+[profile.dev.package."*"]
+debug = false
+
 [profile.release]
 opt-level = 3
 strip = "debuginfo"
