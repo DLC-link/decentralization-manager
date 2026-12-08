@@ -6,7 +6,7 @@ import type { InvitationRecipient, WorkflowRun } from "../types";
 import { NotificationsView } from "./NotificationsView";
 
 // A DAR run that waits on a peer without a confirmed invitation warns the
-// operator and offers a resend of the same run's invitation (#682).
+// operator and offers a resend of the same run's invitation.
 const peerId = `peer::1220${"b".repeat(64)}`;
 
 const { authenticatedFetch } = vi.hoisted(() => ({ authenticatedFetch: vi.fn() }));
@@ -82,9 +82,11 @@ describe("DAR invitation delivery on the run card", () => {
       "1 peer has no confirmed invitation.",
     );
     openReview();
-    expect(screen.getByTestId("invitation-recipients").textContent).toContain(
+    const recipients = screen.getByTestId("invitation-recipients");
+    expect(recipients.textContent).toContain(
       "delivery failed · last error: connection refused",
     );
+    expect(recipients.querySelectorAll('[aria-label*="connection refused"]')).toHaveLength(0);
   });
 
   it("stays quiet while every invitation is delivered", () => {
@@ -108,6 +110,20 @@ describe("DAR invitation delivery on the run card", () => {
         { method: "POST" },
       ),
     );
+  });
+
+  it("shows progress on the resend button while the resend runs", async () => {
+    let finish: (value: unknown) => void = () => {};
+    authenticatedFetch.mockReturnValue(new Promise((resolve) => (finish = resolve)));
+    renderRun(darRun({ invitation_recipients: [recipient({ acceptance: "absent" })] }));
+
+    fireEvent.click(screen.getByRole("button", { name: "Resend invitation" }));
+
+    const button = await screen.findByRole("button", { name: "Resend invitation" });
+    await waitFor(() => expect(button.hasAttribute("disabled")).toBe(true));
+    expect(button.querySelector('[role="progressbar"]')).not.toBeNull();
+    finish({ ok: true, json: async () => ({ recipients: [], results: [] }) });
+    await waitFor(() => expect(button.querySelector('[role="progressbar"]')).toBeNull());
   });
 
   it("reports a resend that reached no peer as an error", async () => {

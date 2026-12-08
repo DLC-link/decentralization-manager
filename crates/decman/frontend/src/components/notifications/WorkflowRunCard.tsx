@@ -386,6 +386,7 @@ const WorkflowRunCard = ({
               size="small"
               onClick={resendInvitations}
               disabled={busy}
+              startIcon={busy ? <CircularProgress size={14} /> : undefined}
             >
               Resend invitation
             </Button>
@@ -589,24 +590,22 @@ const WorkflowRunCard = ({
                 data-testid="invitation-recipients"
               >
                 {recipients.map((recipient) => (
-                  <Tooltip
+                  <Typography
                     key={recipient.participant_id}
-                    title={recipient.last_error ?? ""}
+                    variant="caption"
                   >
-                    <Typography variant="caption">
-                      <Box
-                        component="span"
-                        sx={{ fontFamily: "var(--font-mono)" }}
-                      >
-                        {truncatePartyId(recipient.participant_id)}
-                      </Box>
-                      {" · "}
-                      {recipientStatusLabel(recipient)}
-                      {recipient.last_error
-                        ? ` · last error: ${recipient.last_error}`
-                        : ""}
-                    </Typography>
-                  </Tooltip>
+                    <Box
+                      component="span"
+                      sx={{ fontFamily: "var(--font-mono)" }}
+                    >
+                      {truncatePartyId(recipient.participant_id)}
+                    </Box>
+                    {" · "}
+                    {recipientStatusLabel(recipient)}
+                    {recipient.last_error
+                      ? ` · last error: ${recipient.last_error}`
+                      : ""}
+                  </Typography>
                 ))}
               </Box>
             </Box>
