@@ -1,0 +1,214 @@
+-- Copyright (c) 2026 DLC-Link, Inc. and/or its affiliates. All rights reserved.
+-- SPDX-License-Identifier: Apache-2.0
+
+-- | Tests for MultiSigProposal_Sign and MultiSigProposal_Reject.
+module DecMan.Test.SignTest where
+
+import DA.Action (foldlA)
+import DA.Optional (isSome)
+import Daml.Script
+
+import DecMan.MultiSigProposal
+import DecMan.TestUtils
+
+import TestHarness
+
+-- ============================================================================
+-- Fixtures
+-- ============================================================================
+
+data SignOutcome = SignOutcome
+  with
+    steps : [MultiSigProposal]
+      -- ^ The proposal after each Sign, in order.
+    active : [(ContractId MultiSigProposal, MultiSigProposal)]
+  deriving (Eq, Show)
+
+data RejectOutcome = RejectOutcome
+  with
+    results : [Optional (ContractId MultiSigProposal)]
+      -- ^ The result of each Reject, in order.
+    recreated : [MultiSigProposal]
+      -- ^ The proposals the rejections recreated, in order.
+  deriving (Eq, Show)
+
+-- | Each signer signs the latest proposal in turn.
+signInTurn : ProposalFixture -> [Signer] -> Script SignOutcome
+signInTurn f signers = do
+  (_, steps) <- foldlA
+    (\(cid, acc) s -> do
+      next <- signAs s cid
+      p <- refetch f next
+      pure (next, acc <> [p.proposal]))
+    (f.proposalCid, [])
+    signers
+  active <- query @MultiSigProposal f.parties.owner1
+  pure SignOutcome with ..
+
+-- | Each party rejects the latest proposal in turn.
+rejectInTurn : ProposalFixture -> [Party] -> Script RejectOutcome
+rejectInTurn f parties = do
+  (_, results, recreated) <- foldlA
+    (\(cid, rs, ps) party -> do
+      result <- rejectAs party cid
+      case result of
+        Some next -> do
+          p <- refetch f next
+          pure (next, rs <> [result], ps <> [p.proposal])
+        None -> pure (cid, rs <> [result], ps))
+    (f.proposalCid, [], [])
+    parties
+  pure RejectOutcome with ..
+
+-- ============================================================================
+-- When
+-- ============================================================================
+
+when_remaining_owners_sign_creation : ProposalFixture -> Script SignOutcome
+when_remaining_owners_sign_creation f =
+  signInTurn f [signer2 f.parties, signer3 f.parties]
+
+when_second_owner_signs_transaction : ProposalFixture -> Script SignOutcome
+when_second_owner_signs_transaction f = signInTurn f [signer2 f.parties]
+
+when_owner_rejects_creation : ProposalFixture -> Script RejectOutcome
+when_owner_rejects_creation f = rejectInTurn f [f.parties.owner2]
+
+when_owners_reject_transaction : ProposalFixture -> Script RejectOutcome
+when_owners_reject_transaction f = rejectInTurn f [f.parties.owner2, f.parties.owner3]
+
+-- | The outsider reads as the initiator, so the contract is visible and
+-- only the signer check can refuse it.
+when_outsider_signs : ProposalFixture -> Script ()
+when_outsider_signs f =
+  submitMustFail (actAs f.parties.outsider <> readAs f.parties.owner1) $
+    exerciseCmd f.proposalCid MultiSigProposal_Sign with
+      signer = f.parties.outsider
+      signature = "signature-by-outsider"
+
+when_initiator_signs_again : ProposalFixture -> Script ()
+when_initiator_signs_again f =
+  submitMustFail f.parties.owner1 $ exerciseCmd f.proposalCid MultiSigProposal_Sign with
+    signer = f.parties.owner1
+    signature = signatureText (signer1 f.parties)
+
+when_rejecting_owner_signs : ProposalFixture -> Script ()
+when_rejecting_owner_signs f =
+  submitMustFail f.parties.owner2 $ exerciseCmd f.proposalCid MultiSigProposal_Sign with
+    signer = f.parties.owner2
+    signature = signatureText (signer2 f.parties)
+
+when_owner_signs_completed : ProposalFixture -> Script ()
+when_owner_signs_completed f =
+  submitMustFail f.parties.owner3 $ exerciseCmd f.proposalCid MultiSigProposal_Sign with
+    signer = f.parties.owner3
+    signature = signatureText (signer3 f.parties)
+
+when_owner_rejects_completed : ProposalFixture -> Script ()
+when_owner_rejects_completed f =
+  submitMustFail f.parties.owner3 $ exerciseCmd f.proposalCid MultiSigProposal_Reject with
+    signer = f.parties.owner3
+
+when_initiator_rejects_after_signing : ProposalFixture -> Script ()
+when_initiator_rejects_after_signing f =
+  submitMustFail f.parties.owner1 $ exerciseCmd f.proposalCid MultiSigProposal_Reject with
+    signer = f.parties.owner1
+
+-- ============================================================================
+-- Then
+-- ============================================================================
+
+then_last_signer_completes_creation : ProposalFixture -> SignOutcome -> Script Failures
+then_last_signer_completes_creation f o = pure $
+  shouldBe "completed by, after each Sign" [None, Some f.parties.owner3] (map (.completedBy) o.steps) <>
+  shouldBe "signatures, after each Sign"
+    [ map signatureOf [signer1 f.parties, signer2 f.parties]
+    , map signatureOf (ownerSigners f.parties)
+    ]
+    (map (.signatures) o.steps) <>
+  shouldBe "active proposals" 1 (length o.active)
+
+then_second_signer_completes_transaction : ProposalFixture -> SignOutcome -> Script Failures
+then_second_signer_completes_transaction f o = pure $
+  shouldBe "completed by" [Some f.parties.owner2] (map (.completedBy) o.steps) <>
+  shouldBe "signatures"
+    [[signatureOf (signer1 f.parties), signatureOf (signer2 f.parties)]]
+    (map (.signatures) o.steps) <>
+  shouldBe "active proposals" 1 (length o.active)
+
+then_archived_at_first_rejection : ProposalFixture -> RejectOutcome -> Script Failures
+then_archived_at_first_rejection f o = do
+  left <- noProposalLeft f.parties
+  pure $ shouldBe "reject results" [None] o.results <> left
+
+then_kept_until_unreachable : ProposalFixture -> RejectOutcome -> Script Failures
+then_kept_until_unreachable f o = do
+  left <- noProposalLeft f.parties
+  pure $
+    shouldBe "recreated after each Reject" [True, False] (map isSome o.results) <>
+    shouldBe "rejections of each recreated proposal" [[f.parties.owner2]] (map (.rejections) o.recreated) <>
+    left
+
+-- ============================================================================
+-- Tests
+-- ============================================================================
+
+test_when_every_owner_signs_creation_then_last_signer_completes_it = script do
+  run Test with
+    given = given_open_creation
+    when = when_remaining_owners_sign_creation
+    then_ = then_last_signer_completes_creation
+
+test_when_second_of_three_signs_transaction_then_completed = script do
+  run Test with
+    given = given_open_transaction
+    when = when_second_owner_signs_transaction
+    then_ = then_second_signer_completes_transaction
+
+test_when_owner_rejects_creation_then_archived = script do
+  run Test with
+    given = given_open_creation
+    when = when_owner_rejects_creation
+    then_ = then_archived_at_first_rejection
+
+test_when_owners_reject_two_of_three_then_kept_until_unreachable = script do
+  run Test with
+    given = given_open_transaction
+    when = when_owners_reject_transaction
+    then_ = then_kept_until_unreachable
+
+test_when_outsider_signs_then_rejected = script do
+  run Test with
+    given = given_open_creation
+    when = when_outsider_signs
+    then_ = then_nothing
+
+test_when_owner_signs_twice_then_rejected = script do
+  run Test with
+    given = given_open_creation
+    when = when_initiator_signs_again
+    then_ = then_nothing
+
+test_when_owner_signs_after_rejecting_then_rejected = script do
+  run Test with
+    given = given_transaction_rejected_by_owner2
+    when = when_rejecting_owner_signs
+    then_ = then_nothing
+
+test_when_owner_signs_completed_proposal_then_rejected = script do
+  run Test with
+    given = given_completed_transaction
+    when = when_owner_signs_completed
+    then_ = then_nothing
+
+test_when_owner_rejects_completed_proposal_then_rejected = script do
+  run Test with
+    given = given_completed_transaction
+    when = when_owner_rejects_completed
+    then_ = then_nothing
+
+test_when_owner_rejects_after_signing_then_rejected = script do
+  run Test with
+    given = given_open_transaction
+    when = when_initiator_rejects_after_signing
+    then_ = then_nothing
