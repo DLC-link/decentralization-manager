@@ -1,4 +1,5 @@
 use anyhow::Context;
+use reqwest::header::{AUTHORIZATION, CONTENT_TYPE};
 use serde_json::{Value, json};
 
 use super::Fixture;
@@ -276,6 +277,41 @@ impl Fixture {
             .context("ledger-end response missing integer offset")
     }
 
+    /// Uploads a DAR through `POST /v2/packages`. The participant vets its
+    /// packages on its synchronizer before it answers.
+    pub async fn upload_dar(&self, port: u16, dar: Vec<u8>) -> anyhow::Result<()> {
+        let jwt = self.refresher.token().await.context("acquire bearer")?;
+        let url = self.url(port, "/v2/packages");
+        let res = self
+            .client
+            .post(&url)
+            .header(CONTENT_TYPE, "application/octet-stream")
+            .header(AUTHORIZATION, format!("Bearer {jwt}"))
+            .body(dar)
+            .send()
+            .await
+            .with_context(|| format!("POST {url}"))?;
+        let status = res.status();
+        if !status.is_success() {
+            let body = res.text().await.unwrap_or_default();
+            anyhow::bail!("POST {url} returned {status}: {body}");
+        }
+        Ok(())
+    }
+
+    /// The answer to a `POST /v2/state/active-contracts` with `body`, as one
+    /// JSON array.
+    pub async fn active_contracts_answer(&self, port: u16, body: &Value) -> anyhow::Result<Value> {
+        let (status, text) = self
+            .post_expect_status(port, "/v2/state/active-contracts", body)
+            .await
+            .context("POST /v2/state/active-contracts")?;
+        if !status.is_success() {
+            anyhow::bail!("POST /v2/state/active-contracts returned {status}: {text}");
+        }
+        normalize_acs_body(&text)
+    }
+
     /// Every active contract visible to `party`, whatever the template, as of
     /// the current ledger end.
     pub async fn active_contracts(
@@ -285,14 +321,9 @@ impl Fixture {
     ) -> anyhow::Result<Vec<ActiveContract>> {
         let offset = self.ledger_end(port).await?;
         let body = active_contracts_request_all(party, offset);
-        let (status, text) = self
-            .post_expect_status(port, "/v2/state/active-contracts", &body)
-            .await
-            .context("POST /v2/state/active-contracts")?;
-        if !status.is_success() {
-            anyhow::bail!("POST /v2/state/active-contracts returned {status}: {text}");
-        }
-        Ok(parse_active_contracts(&normalize_acs_body(&text)?))
+        Ok(parse_active_contracts(
+            &self.active_contracts_answer(port, &body).await?,
+        ))
     }
 
     /// `(contract_id, round)` of the active `RewardCouponV2` coupons visible to
@@ -304,14 +335,9 @@ impl Fixture {
     ) -> anyhow::Result<Vec<(String, i64)>> {
         let offset = self.ledger_end(port).await?;
         let body = active_contracts_request(party, REWARD_COUPON_V2_TEMPLATE, offset);
-        let (status, text) = self
-            .post_expect_status(port, "/v2/state/active-contracts", &body)
-            .await
-            .context("POST /v2/state/active-contracts")?;
-        if !status.is_success() {
-            anyhow::bail!("POST /v2/state/active-contracts returned {status}: {text}");
-        }
-        Ok(parse_coupon_ids(&normalize_acs_body(&text)?))
+        Ok(parse_coupon_ids(
+            &self.active_contracts_answer(port, &body).await?,
+        ))
     }
 
     /// Read the decoded active `RewardCouponV2` coupons visible to `party` as of
@@ -325,14 +351,9 @@ impl Fixture {
     ) -> anyhow::Result<Vec<ActiveCoupon>> {
         let offset = self.ledger_end(port).await?;
         let body = active_contracts_request(party, REWARD_COUPON_V2_TEMPLATE, offset);
-        let (status, text) = self
-            .post_expect_status(port, "/v2/state/active-contracts", &body)
-            .await
-            .context("POST /v2/state/active-contracts")?;
-        if !status.is_success() {
-            anyhow::bail!("POST /v2/state/active-contracts returned {status}: {text}");
-        }
-        Ok(parse_active_coupons(&normalize_acs_body(&text)?))
+        Ok(parse_active_coupons(
+            &self.active_contracts_answer(port, &body).await?,
+        ))
     }
 }
 
