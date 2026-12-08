@@ -153,6 +153,9 @@ pub mod artifact_kinds {
     pub const TENANT_ADD_HOSTS_ACS_IMPORTED: &str = "tenant_add_hosts_acs_imported";
     /// A verified import releases its participant-wide offline window once.
     pub const TENANT_ADD_HOSTS_IMPORT_COMPLETED: &str = "tenant_add_hosts_import_completed";
+    /// The import's own teardown reconnected the participant and verified its
+    /// health, so the tenant audit already has the copy's `(completed)` row.
+    pub const TENANT_ADD_HOSTS_IMPORT_RECONNECTED: &str = "tenant_add_hosts_import_reconnected";
     /// The assembled SyncAcs command payload (config + the package ids the
     /// target's preflight needs). The ACS itself is not in it: the target pulls
     /// the snapshot block by block straight into Canton's import.

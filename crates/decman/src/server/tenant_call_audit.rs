@@ -32,14 +32,24 @@ pub enum TenantEndpoint {
     /// Block 1, which opens an import on the staged participant, or
     /// block 0, which does not exist.
     AcsImportStart,
-    /// A final block that no open import took, so it was refused.
+    /// A request that carried a final block after block 1, with the status it
+    /// answered.
+    /// A `200` means the import is finished on this host. The marker clear
+    /// can still be pending, which only the response's `marker_cleared` says.
     AcsImportEnd,
-    /// The import took its final block and finished. Its teardown writes the
-    /// row, so the row has no HTTP status.
+    /// Canton accepted the ACS, and the participant reconnected and passed
+    /// its health check. The import's teardown writes the row, so the row has
+    /// no HTTP status.
     AcsImportCompleted,
     /// The import ended without finishing. Its teardown writes the row, with
-    /// the reason and no HTTP status.
+    /// the reason and no HTTP status. Canton may already have accepted the
+    /// ACS: then only the reconnect or its health check failed.
     AcsImportAbandoned,
+    /// A final-block retry reconnected the participant after Canton had
+    /// accepted the ACS. The first attempt was abandoned, or the node
+    /// restarted before it finished. The retry does not import again. The row
+    /// names the key that sent the retry and has no HTTP status.
+    AcsImportRecovered,
     ThresholdAuthorize,
     ThresholdExecute,
     LocalPartyAdoptExecute,
@@ -58,6 +68,7 @@ impl TenantEndpoint {
             Self::AcsImportEnd => "/v0/tenant/add-hosts/import (end)",
             Self::AcsImportCompleted => "/v0/tenant/add-hosts/import (completed)",
             Self::AcsImportAbandoned => "/v0/tenant/add-hosts/import (abandoned)",
+            Self::AcsImportRecovered => "/v0/tenant/add-hosts/import (recovered)",
             Self::ThresholdAuthorize => "/v0/tenant/threshold/authorize",
             Self::ThresholdExecute => "/v0/tenant/threshold/execute",
             Self::LocalPartyAdoptExecute => "/v0/tenant/local-party/adopt-key/execute",

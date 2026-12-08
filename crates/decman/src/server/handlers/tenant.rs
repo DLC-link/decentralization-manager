@@ -1056,7 +1056,7 @@ pub async fn tenant_acs_import(
             Err(_) => false,
         };
         if next && !body.end {
-            return tenant_acs_import_on_this_host(&data, &body, checked, None).await;
+            return tenant_acs_import_on_this_host(&data, &body, checked, None, key.as_ref()).await;
         }
         if !next && let Err(resp) = charge_tenant_key(&data, key.as_ref(), http_req.path()) {
             return resp;
@@ -1067,13 +1067,14 @@ pub async fn tenant_acs_import(
     } else if body.end {
         TenantEndpoint::AcsImportEnd
     } else {
-        return tenant_acs_import_on_this_host(&data, &body, checked, None).await;
+        return tenant_acs_import_on_this_host(&data, &body, checked, None, key.as_ref()).await;
     };
     let on_end = (body.seq == 1).then(|| record_import_end(&data, key.clone(), &body.party_id));
     let body = body.into_inner();
     let party_id = body.party_id.clone();
+    let caller = key.clone();
     audited_write(&data, key, endpoint, party_id, move |data| async move {
-        tenant_acs_import_on_this_host(&data, &body, checked, on_end).await
+        tenant_acs_import_on_this_host(&data, &body, checked, on_end, caller.as_ref()).await
     })
     .await
 }
@@ -1124,6 +1125,7 @@ async fn tenant_acs_import_on_this_host(
     body: &TenantAcsImportRequest,
     checked: std::result::Result<CheckedBlock, String>,
     on_end: Option<OnImportEnd>,
+    caller: Option<&TenantKey>,
 ) -> HttpResponse {
     let CheckedBlock { replication, block } = match checked {
         Ok(checked) => checked,
@@ -1190,16 +1192,18 @@ async fn tenant_acs_import_on_this_host(
                 error: "The imported ACS is still finishing its reconnect; retry the identical final block after that request finishes".into(),
             });
         }
-        if let Err(error) = async {
+        let released = async {
             anyhow::ensure!(
                 resume_tenant_import_window(&data.config, &data.db, &replication).await?,
                 "the imported ACS proof is missing"
             );
             release_import_window_owner(&data.db, &replication).await
         }
-        .await
-        {
-            return tenant_import_failure_response(data, &replication, error).await;
+        .await;
+        match released {
+            Ok(true) => record_import_recovered(data, &replication, caller, &body.party_id).await,
+            Ok(false) => {}
+            Err(error) => return tenant_import_failure_response(data, &replication, error).await,
         }
         return completed_tenant_import(data, body, &replication).await;
     }
@@ -1225,15 +1229,32 @@ async fn tenant_acs_import_on_this_host(
     let completed_target = replication.clone();
     let on_end: Option<OnImportEnd> = Some(Box::new(move |outcome| {
         Box::pin(async move {
-            if matches!(&outcome, ImportEnd::Completed)
-                && let Err(error) = release_import_window_owner(&db, &completed_target).await
-            {
-                tracing::error!(
-                    "tenant acs import: could not release completed import window: {error:#}"
-                );
-            }
+            let completed = matches!(&outcome, ImportEnd::Completed);
+            // The outcome row comes before the marker that says it exists. A
+            // crash in between can then add a `(recovered)` row, but it cannot
+            // leave the copy without a finished row.
             if let Some(previous) = on_end {
                 previous(outcome).await;
+            }
+            if completed {
+                if let Err(error) = completed_target
+                    .write_artifact_if_absent(
+                        &db,
+                        artifact_kinds::TENANT_ADD_HOSTS_IMPORT_RECONNECTED,
+                        None,
+                        b"1",
+                    )
+                    .await
+                {
+                    tracing::error!(
+                        "tenant acs import: could not record the completed reconnect: {error:#}"
+                    );
+                }
+                if let Err(error) = release_import_window_owner(&db, &completed_target).await {
+                    tracing::error!(
+                        "tenant acs import: could not release completed import window: {error:#}"
+                    );
+                }
             }
         })
     }));
@@ -1918,6 +1939,43 @@ fn record_import_end(data: &AppState, key: Option<TenantKey>, party_id: &str) ->
             record(&db, &call).await;
         })
     })
+}
+
+/// Record that a final-block retry finished the reconnect of an ACS that Canton
+/// had already accepted, against the key that sent the retry. Only the request
+/// that released the import window calls this, so a later retry adds no row.
+/// A copy whose own teardown reconnected adds none either: that teardown
+/// recorded `(completed)`, and only its window release failed.
+async fn record_import_recovered(
+    data: &AppState,
+    target: &ReplicationTarget,
+    caller: Option<&TenantKey>,
+    party_id: &str,
+) {
+    match target
+        .read_artifact(
+            &data.db,
+            artifact_kinds::TENANT_ADD_HOSTS_IMPORT_RECONNECTED,
+            None,
+        )
+        .await
+    {
+        Ok(Some(_)) => return,
+        Ok(None) => {}
+        Err(e) => {
+            tracing::error!("tenant acs import: could not read the completed reconnect: {e:#}");
+        }
+    }
+    let db = &data.db;
+    let call = NewTenantCall {
+        key_index: caller.map(|k| k.index),
+        key_id: caller.map(|k| k.id.as_str()),
+        endpoint: TenantEndpoint::AcsImportRecovered,
+        party_id: Some(party_id),
+        http_status: None,
+        error: None,
+    };
+    record(db, &call).await;
 }
 
 /// Insert an audit row. A failure is logged and goes no further, because the

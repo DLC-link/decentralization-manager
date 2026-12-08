@@ -321,13 +321,15 @@ async fn claim_import_window(
 
 /// Release ownership only after the tenant import reconnects and verifies health.
 /// The completed marker prevents a later stage retry from opening another window.
+/// Returns `true` when this call released the window, and `false` when the
+/// replication did not own it.
 ///
 /// # Errors
 /// Returns a database error without partially releasing ownership.
 pub async fn release_import_window_owner(
     db: &SqlitePool,
     target: &ReplicationTarget,
-) -> Result<()> {
+) -> Result<bool> {
     let mut transaction = db.begin().await?;
     let deleted = sqlx::query(
         "DELETE FROM tenant_import_window WHERE participant_id = ? AND instance_name = ?",
@@ -336,7 +338,8 @@ pub async fn release_import_window_owner(
     .bind(&target.instance_name)
     .execute(&mut *transaction)
     .await?;
-    if deleted.rows_affected() > 0 {
+    let released = deleted.rows_affected() > 0;
+    if released {
         sqlx::query(
             "INSERT INTO tenant_replication_artifacts \
              (instance_name, artifact_kind, attestor_id, payload, created_at) \
@@ -350,7 +353,7 @@ pub async fn release_import_window_owner(
         .await?;
     }
     transaction.commit().await?;
-    Ok(())
+    Ok(released)
 }
 
 async fn return_staged(

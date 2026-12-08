@@ -469,6 +469,24 @@ The host operator can read each tenant call that wrote on the host, with its
 status and error, at `GET /tenant-call-audit`. Each ACS copy also gets a row
 when it completes or stops, with the reason it stopped.
 
+An ACS copy has three separate results. Canton accepts the ACS, the joining
+host reconnects and passes its health check, and Canton clears the onboarding
+marker. The audit rows of a copy show them as follows:
+
+| Row | Meaning |
+|---|---|
+| `import (start)` | A request with block 1, and the status it answered. For a copy of one block, this row has the role of the `(end)` row |
+| `import (end)` | A request with the final block, and the status it answered. A `200` means the import and the reconnect are finished. The marker clear can still be pending. Only the response's `marker_cleared` says whether it is done |
+| `import (completed)` | Canton accepted the ACS, and the host reconnected and passed its health check. The row names the key that sent block 1 |
+| `import (abandoned)` | The copy stopped, and the error says why. If the error says that the ACS import itself completed, Canton accepted the ACS and only the reconnect failed |
+| `import (recovered)` | A final-block retry reconnected the host after Canton had accepted the ACS. The first attempt was abandoned, or the host restarted before it finished. The retry does not import again. The row names the key that sent the retry |
+
+A finished copy gets one `(completed)` row or one `(recovered)` row. A retry
+of the final block after that adds only a request row: `(end)`, or `(start)`
+for a copy of one block. A host crash at the moment the copy finishes can add a
+`(recovered)` row after the `(completed)` row. The audit
+does not record the marker clear. Poll `/state` until `onboarding_hosts` is 0.
+
 | Symptom | Cause | Do this |
 |---|---|---|
 | `401` | The key is not one of that host's keys, or the host has no keys set | Send that host its own key. Check `DECPM_TENANT_API_KEYS` on the host |
