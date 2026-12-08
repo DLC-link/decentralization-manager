@@ -9,6 +9,7 @@ The operator can resend an invitation for the same run instance.
 Startup reconciliation asks each receiver about its invitation before it sends anything.
 Reconciliation never revives a cancelled run and never duplicates accepted work.
 The run card warns when a waiting recipient lacks confirmed delivery.
+The run card shows a waiting run with a declined recipient as blocked, because only a new run can finish the distribution.
 
 A receiver without status support reports unknown status.
 Pruned receiver history without proof of the answer also gives unknown status.
@@ -53,6 +54,19 @@ The invitation keeps the run instance, so the receiver keys it with the same ID.
 The endpoint skips recipients that joined or answered for good.
 It accepts only an active DAR coordinator run that waits for its peers.
 
+The endpoint asks each remaining recipient about its invitation before it sends.
+A receiver acknowledges a resend that it ignores, so a send alone cannot show a lost decline.
+The coordinator records the answer.
+It sends nothing to a recipient that answered for good or still holds the invitation.
+It resends to a recipient that reports absence or unknown status, because the operator asked for the resend.
+A receiver that predates the query therefore gets the invitation again, and its acknowledgement reads as pending.
+
+The response lists an outcome for each recipient: delivered, failed, still pending, answered, joined, or not sent.
+The run card reports the resend from these outcomes.
+It reports an error when a resent invitation did not reach its recipient.
+It says that nothing was resent when no recipient needed the invitation.
+An internal error returns a generic message, and the node log holds the detail.
+
 The receiver stores a resent invitation with one conditional statement.
 The statement refuses the write when a peer run exists for the coordinator run.
 It keeps the status of a handled row with the same ID.
@@ -67,12 +81,24 @@ The coordinator queries each recipient that has not joined and has not answered 
 It resends only when the receiver confirms absence.
 It keeps unknown status and logs a warning otherwise.
 
+## Retry
+
+A retry of a failed DAR run sets each open record to unknown delivery and unknown acceptance.
+The coordinator told the other peers to drop their invitations when the run failed, so the old records no longer say what they hold.
+The run card therefore warns, and the operator can resend.
+A final answer stays.
+A declined recipient therefore shows that the retried run cannot finish.
+
 ## Cancellation ordering
 
 Each run instance holds an `invitation_send` lock.
 The initial send, a resend, and reconciliation hold the lock while they send.
-A cancel takes the lock before it records the cancellation.
-Every send re-reads the run status under the lock.
+An operator cancel takes the lock before it records the cancellation.
+A DAR decline takes the lock before it fails the run and sends `CancelInvite` to the other peers.
+The listener handles the decline in its own task, so the decline completes after the declining peer stops waiting for the reply.
+A resend and reconciliation re-read the run status under the lock before each send.
+The initial send does not re-read the status.
+A cancel stops the initial send because it aborts the run's task.
 An invitation therefore reaches a receiver before the `CancelInvite`, or is never sent.
 
 ## Considered approaches
@@ -84,9 +110,15 @@ Handled invitation history alone is rejected, because the database prunes that h
 ## Known limits
 
 A receiver keeps at most 16 pending invitations per coordinator and evicts the oldest.
-The receiver reports an evicted invitation as absent, which is accurate.
-A coordinator with more waiting runs than that cap can still strand runs after a resend.
-Retrying a failed DAR run does not resend its invitations; the operator can resend from the card.
+The receiver acknowledges the new invitation first, so the coordinator records the evicted one as delivered and pending.
+The run card therefore gives no warning for an evicted invitation.
+A status query reports an evicted invitation as absent, which is accurate.
+A resend or a reconciliation resend can evict the invitation of another waiting run.
+The warning is therefore not reliable when a coordinator has more than 16 waiting runs for one receiver.
+Issue #727 tracks this limit.
+
+Retrying a failed DAR run does not resend its invitations.
+The card warns instead, and the operator can resend.
 
 ## Verification
 
@@ -97,4 +129,7 @@ They cover a pending invitation that survives receiver and coordinator restarts 
 They cover an accepted run whose invitation history was pruned.
 They cover pruned history without proof, an unreachable receiver, and an older receiver reply.
 They cover repeated resends, a resend after acceptance, a declined invitation, and a resend behind a cancel.
-Frontend tests cover the warning, the recipient list, and the resend button.
+They cover a manual resend that finds a lost decline or a cancelled peer run, and a manual resend that fails.
+They cover a decline that waits for an invitation send.
+A store test covers the retry reset.
+Frontend tests cover the warning, the blocker, the recipient list, the resend button, and the resend message.
