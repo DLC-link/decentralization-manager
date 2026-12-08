@@ -25,6 +25,8 @@ const transferAction = (
   executable_confirmation_cids: [],
   can_execute: false,
   orphaned: false,
+  cannot_be_archived: false,
+  hidden: false,
   proposer: memberId,
   proposer_not_authorized: false,
   created_at: 1_700_000_000,
