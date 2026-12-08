@@ -1,0 +1,129 @@
+-- Copyright (c) 2026 DLC-Link, Inc. and/or its affiliates. All rights reserved.
+-- SPDX-License-Identifier: Apache-2.0
+
+-- | Tests for MultiSigProposal_Withdraw and MultiSigProposal_Close.
+module DecMan.Test.ArchiveTest where
+
+import Daml.Script
+
+import DecMan.MultiSigProposal
+import DecMan.TestUtils
+
+import TestHarness
+
+-- ============================================================================
+-- When
+-- ============================================================================
+
+withdraw : ProposalFixture -> Commands MultiSigProposal_Withdraw_Result
+withdraw f = exerciseCmd f.proposalCid MultiSigProposal_Withdraw
+
+closeAs : Party -> ProposalFixture -> Commands MultiSigProposal_Close_Result
+closeAs party f = exerciseCmd f.proposalCid MultiSigProposal_Close with signer = party
+
+when_initiator_withdraws : ProposalFixture -> Script ()
+when_initiator_withdraws f =
+  () <$ submit f.parties.owner1 (withdraw f)
+
+when_owner_closes_after_deadline : ProposalFixture -> Script ()
+when_owner_closes_after_deadline f = do
+  passDeadline f
+  () <$ submit f.parties.owner2 (closeAs f.parties.owner2 f)
+
+-- | Owner3 closes before the deadline; it did not sign the proposal.
+when_owner_closes_before_deadline : ProposalFixture -> Script ()
+when_owner_closes_before_deadline f =
+  () <$ submit f.parties.owner3 (closeAs f.parties.owner3 f)
+
+when_other_owner_withdraws : ProposalFixture -> Script ()
+when_other_owner_withdraws f =
+  submitMustFail f.parties.owner2 (withdraw f)
+
+when_initiator_withdraws_completed : ProposalFixture -> Script ()
+when_initiator_withdraws_completed f =
+  submitMustFail f.parties.owner1 (withdraw f)
+
+when_owner_closes_open_before_deadline : ProposalFixture -> Script ()
+when_owner_closes_open_before_deadline f =
+  submitMustFail f.parties.owner2 (closeAs f.parties.owner2 f)
+
+when_owner_closes_open_at_deadline : ProposalFixture -> Script ()
+when_owner_closes_open_at_deadline f = do
+  setTime f.proposal.deadline
+  submitMustFail f.parties.owner2 (closeAs f.parties.owner2 f)
+
+when_owner_closes_completed_creation_before_deadline : ProposalFixture -> Script ()
+when_owner_closes_completed_creation_before_deadline f =
+  submitMustFail f.parties.owner2 (closeAs f.parties.owner2 f)
+
+-- | After the deadline, and reading as the initiator, so that only the
+-- signer check can refuse it.
+when_outsider_closes_after_deadline : ProposalFixture -> Script ()
+when_outsider_closes_after_deadline f = do
+  passDeadline f
+  submitMustFail (actAs f.parties.outsider <> readAs f.parties.owner1) (closeAs f.parties.outsider f)
+
+-- ============================================================================
+-- Then
+-- ============================================================================
+
+then_no_proposal_left : ProposalFixture -> () -> Script Failures
+then_no_proposal_left f _ = noProposalLeft f.parties
+
+-- ============================================================================
+-- Tests
+-- ============================================================================
+
+test_when_initiator_withdraws_open_proposal_then_archived = script do
+  run Test with
+    given = given_open_transaction
+    when = when_initiator_withdraws
+    then_ = then_no_proposal_left
+
+test_when_owner_closes_after_deadline_then_archived = script do
+  run Test with
+    given = given_open_transaction
+    when = when_owner_closes_after_deadline
+    then_ = then_no_proposal_left
+
+test_when_owner_closes_completed_transaction_before_deadline_then_archived = script do
+  run Test with
+    given = given_completed_transaction
+    when = when_owner_closes_before_deadline
+    then_ = then_no_proposal_left
+
+test_when_other_owner_withdraws_then_rejected = script do
+  run Test with
+    given = given_open_transaction
+    when = when_other_owner_withdraws
+    then_ = then_nothing
+
+test_when_initiator_withdraws_completed_proposal_then_rejected = script do
+  run Test with
+    given = given_completed_transaction
+    when = when_initiator_withdraws_completed
+    then_ = then_nothing
+
+test_when_owner_closes_open_proposal_before_deadline_then_rejected = script do
+  run Test with
+    given = given_open_transaction
+    when = when_owner_closes_open_before_deadline
+    then_ = then_nothing
+
+test_when_owner_closes_open_proposal_at_deadline_then_rejected = script do
+  run Test with
+    given = given_open_transaction
+    when = when_owner_closes_open_at_deadline
+    then_ = then_nothing
+
+test_when_owner_closes_completed_creation_before_deadline_then_rejected = script do
+  run Test with
+    given = given_completed_creation
+    when = when_owner_closes_completed_creation_before_deadline
+    then_ = then_nothing
+
+test_when_outsider_closes_after_deadline_then_rejected = script do
+  run Test with
+    given = given_open_transaction
+    when = when_outsider_closes_after_deadline
+    then_ = then_nothing

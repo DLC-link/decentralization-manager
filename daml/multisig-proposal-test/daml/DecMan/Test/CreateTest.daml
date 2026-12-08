@@ -1,0 +1,260 @@
+-- Copyright (c) 2026 DLC-Link, Inc. and/or its affiliates. All rights reserved.
+-- SPDX-License-Identifier: Apache-2.0
+
+-- | Tests for creating a MultiSigProposal: who sees it, and each rule its
+-- `ensure` enforces. Every negative test breaks exactly one rule of a draft
+-- that is valid on its own.
+module DecMan.Test.CreateTest where
+
+import Daml.Script
+
+import DecMan.MultiSigProposal
+import DecMan.TestUtils
+
+import TestHarness
+
+-- ============================================================================
+-- Fixtures
+-- ============================================================================
+
+data DraftFixture = DraftFixture
+  with
+    parties : MultiSigTestParties
+    creation : MultiSigProposal
+      -- ^ A valid 3-of-3 PartyCreation, signed by the initiator.
+    transaction : MultiSigProposal
+      -- ^ A valid 2-of-3 LedgerTransaction, signed by the initiator.
+  deriving (Eq, Show)
+
+data Visibility = Visibility
+  with
+    proposalCid : ContractId MultiSigProposal
+    seenByOwners : [Optional MultiSigProposal]
+    seenByOutsider : [(ContractId MultiSigProposal, MultiSigProposal)]
+  deriving (Eq, Show)
+
+-- | Creates `draft` as its initiator; the creation must be refused.
+mustRefuse : MultiSigProposal -> Script ()
+mustRefuse draft = submitMustFail draft.initiator $ createCmd draft
+
+-- ============================================================================
+-- Given
+-- ============================================================================
+
+given_drafts : Script DraftFixture
+given_drafts = do
+  parties <- allocateMultiSigTestParties
+  deadline <- nextDeadline
+  pure DraftFixture with
+    parties
+    creation = creationDraft parties deadline
+    transaction = transactionDraft parties deadline
+
+-- ============================================================================
+-- When
+-- ============================================================================
+
+when_initiator_creates : (DraftFixture -> MultiSigProposal) -> DraftFixture -> Script Visibility
+when_initiator_creates draftOf f = do
+  let draft = draftOf f
+  proposalCid <- submit draft.initiator $ createCmd draft
+  seenByOwners <- mapA (`queryContractId` proposalCid) (owners f.parties)
+  seenByOutsider <- query @MultiSigProposal f.parties.outsider
+  pure Visibility with ..
+
+when_signer_party_repeats : DraftFixture -> Script ()
+when_signer_party_repeats f = mustRefuse f.creation with
+  signers = [signer1 f.parties, signer2 f.parties, (signer2 f.parties) with publicKey = "owner2-second-key"]
+
+when_signer_key_repeats : DraftFixture -> Script ()
+when_signer_key_repeats f = mustRefuse f.creation with
+  signers = [signer1 f.parties, signer2 f.parties, (signer3 f.parties) with publicKey = (signer2 f.parties).publicKey]
+
+-- | Completed by the initiator, so that only the threshold breaks a rule.
+when_threshold_is_zero : DraftFixture -> Script ()
+when_threshold_is_zero f = mustRefuse f.transaction with
+  threshold = 0
+  completedBy = Some f.parties.owner1
+
+when_threshold_exceeds_signers : DraftFixture -> Script ()
+when_threshold_exceeds_signers f = mustRefuse f.transaction with threshold = 4
+
+when_creation_threshold_is_below_signers : DraftFixture -> Script ()
+when_creation_threshold_is_below_signers f = mustRefuse f.creation with threshold = 2
+
+when_creation_has_no_params : DraftFixture -> Script ()
+when_creation_has_no_params f = mustRefuse f.creation with creation = None
+
+when_initiator_is_not_a_signer : DraftFixture -> Script ()
+when_initiator_is_not_a_signer f = mustRefuse f.transaction with
+  signers = [signer2 f.parties, signer3 f.parties]
+  signatures = []
+
+when_signature_is_from_non_signer : DraftFixture -> Script ()
+when_signature_is_from_non_signer f = mustRefuse f.creation with
+  signatures = [signatureOf (signer1 f.parties), signatureOf (signerFor "outsider" f.parties.outsider)]
+
+when_signature_key_differs_from_signer_key : DraftFixture -> Script ()
+when_signature_key_differs_from_signer_key f = mustRefuse f.creation with
+  signatures = [(signatureOf (signer1 f.parties)) with publicKey = (signer2 f.parties).publicKey]
+
+when_signer_signed_twice : DraftFixture -> Script ()
+when_signer_signed_twice f = mustRefuse f.creation with
+  signatures = [signatureOf (signer1 f.parties), signatureOf (signer1 f.parties)]
+
+when_signer_signed_and_rejected : DraftFixture -> Script ()
+when_signer_signed_and_rejected f = mustRefuse f.transaction with rejections = [f.parties.owner1]
+
+when_rejection_is_from_non_signer : DraftFixture -> Script ()
+when_rejection_is_from_non_signer f = mustRefuse f.transaction with rejections = [f.parties.outsider]
+
+-- | A 1-of-3, so that two rejections still leave the threshold reachable.
+when_signer_rejected_twice : DraftFixture -> Script ()
+when_signer_rejected_twice f = mustRefuse f.transaction with
+  threshold = 1
+  completedBy = Some f.parties.owner1
+  rejections = [f.parties.owner2, f.parties.owner2]
+
+when_threshold_is_unreachable : DraftFixture -> Script ()
+when_threshold_is_unreachable f = mustRefuse f.transaction with
+  rejections = [f.parties.owner2, f.parties.owner3]
+
+when_completed_before_threshold : DraftFixture -> Script ()
+when_completed_before_threshold f = mustRefuse f.transaction with
+  completedBy = Some f.parties.owner1
+
+when_not_completed_at_threshold : DraftFixture -> Script ()
+when_not_completed_at_threshold f = mustRefuse f.transaction with
+  signatures = [signatureOf (signer1 f.parties), signatureOf (signer2 f.parties)]
+
+when_completed_by_signer_who_did_not_sign : DraftFixture -> Script ()
+when_completed_by_signer_who_did_not_sign f = mustRefuse f.transaction with
+  signatures = [signatureOf (signer1 f.parties), signatureOf (signer2 f.parties)]
+  completedBy = Some f.parties.owner3
+
+-- ============================================================================
+-- Then
+-- ============================================================================
+
+then_every_owner_sees_it : (DraftFixture -> MultiSigProposal) -> DraftFixture -> Visibility -> Script Failures
+then_every_owner_sees_it draftOf f v = pure $
+  shouldBe "proposal seen by each owner" (map (const (Some (draftOf f))) (owners f.parties)) v.seenByOwners <>
+  shouldBe "proposals seen by the outsider" 0 (length v.seenByOutsider)
+
+-- ============================================================================
+-- Tests
+-- ============================================================================
+
+test_when_creation_proposal_created_then_every_owner_sees_it = script do
+  run Test with
+    given = given_drafts
+    when = when_initiator_creates (.creation)
+    then_ = then_every_owner_sees_it (.creation)
+
+test_when_transaction_proposal_created_then_every_owner_sees_it = script do
+  run Test with
+    given = given_drafts
+    when = when_initiator_creates (.transaction)
+    then_ = then_every_owner_sees_it (.transaction)
+
+test_when_signer_party_repeats_then_rejected = script do
+  run Test with
+    given = given_drafts
+    when = when_signer_party_repeats
+    then_ = then_nothing
+
+test_when_signer_key_repeats_then_rejected = script do
+  run Test with
+    given = given_drafts
+    when = when_signer_key_repeats
+    then_ = then_nothing
+
+test_when_threshold_is_zero_then_rejected = script do
+  run Test with
+    given = given_drafts
+    when = when_threshold_is_zero
+    then_ = then_nothing
+
+test_when_threshold_exceeds_signers_then_rejected = script do
+  run Test with
+    given = given_drafts
+    when = when_threshold_exceeds_signers
+    then_ = then_nothing
+
+test_when_creation_threshold_is_below_signers_then_rejected = script do
+  run Test with
+    given = given_drafts
+    when = when_creation_threshold_is_below_signers
+    then_ = then_nothing
+
+test_when_creation_has_no_params_then_rejected = script do
+  run Test with
+    given = given_drafts
+    when = when_creation_has_no_params
+    then_ = then_nothing
+
+test_when_initiator_is_not_a_signer_then_rejected = script do
+  run Test with
+    given = given_drafts
+    when = when_initiator_is_not_a_signer
+    then_ = then_nothing
+
+test_when_signature_is_from_non_signer_then_rejected = script do
+  run Test with
+    given = given_drafts
+    when = when_signature_is_from_non_signer
+    then_ = then_nothing
+
+test_when_signature_key_differs_from_signer_key_then_rejected = script do
+  run Test with
+    given = given_drafts
+    when = when_signature_key_differs_from_signer_key
+    then_ = then_nothing
+
+test_when_signer_signed_twice_then_rejected = script do
+  run Test with
+    given = given_drafts
+    when = when_signer_signed_twice
+    then_ = then_nothing
+
+test_when_signer_signed_and_rejected_then_rejected = script do
+  run Test with
+    given = given_drafts
+    when = when_signer_signed_and_rejected
+    then_ = then_nothing
+
+test_when_rejection_is_from_non_signer_then_rejected = script do
+  run Test with
+    given = given_drafts
+    when = when_rejection_is_from_non_signer
+    then_ = then_nothing
+
+test_when_signer_rejected_twice_then_rejected = script do
+  run Test with
+    given = given_drafts
+    when = when_signer_rejected_twice
+    then_ = then_nothing
+
+test_when_threshold_is_unreachable_then_rejected = script do
+  run Test with
+    given = given_drafts
+    when = when_threshold_is_unreachable
+    then_ = then_nothing
+
+test_when_completed_before_threshold_then_rejected = script do
+  run Test with
+    given = given_drafts
+    when = when_completed_before_threshold
+    then_ = then_nothing
+
+test_when_not_completed_at_threshold_then_rejected = script do
+  run Test with
+    given = given_drafts
+    when = when_not_completed_at_threshold
+    then_ = then_nothing
+
+test_when_completed_by_signer_who_did_not_sign_then_rejected = script do
+  run Test with
+    given = given_drafts
+    when = when_completed_by_signer_who_did_not_sign
+    then_ = then_nothing
