@@ -1,6 +1,6 @@
 # DAR invitation reconciliation
 
-This document records the design for issue #682 as implemented.
+This document records the design of DAR invitation reconciliation as implemented.
 
 ## Requirements
 
@@ -12,8 +12,9 @@ The run card warns when a waiting recipient lacks confirmed delivery.
 The run card shows a waiting run with a declined or cancelled recipient as blocked, because only a new run can finish the distribution.
 
 A receiver without status support reports unknown status.
-Pruned receiver history without proof of the answer also gives unknown status.
+Receiver history without proof of the answer also gives unknown status.
 The operator resends manually in both cases.
+Abel Kocsis, the PR author, approved this rule in the author's factory session ("recommended is good").
 
 ## Coordinator records
 
@@ -30,16 +31,21 @@ It records a decline when a peer declines the invitation.
 
 ## Receiver status query
 
-The coordinator sends `QueryInvitationStatus` with the run instance and the run creation time.
+The coordinator sends `QueryInvitationStatus` with the run kind, the run instance, and the run creation time.
 The receiver scopes the lookup to the authenticated sender and answers `InvitationStatus`.
+The receiver answers unknown to a query for any kind other than a DAR run, because only DAR runs record recipients.
 A peer run for the coordinator run proves acceptance, or cancellation when the peer run was cancelled.
 The peer run outlives the pruned invitation history.
 The receiver then checks its invitation rows and its in-memory pending cards.
 
 The receiver reports absence only when its history provably reaches back past the run's start.
-The handled history only loses rows when it holds `MAX_HANDLED_INVITATIONS` rows.
-A shorter history therefore lost nothing.
-A full history proves absence only when its oldest answer predates the run by more than one day.
+Migration `000037` adds `invitation_history_floor`, which holds one time, `complete_after`.
+The history may lack an answer that the receiver gave at or before that time.
+The migration sets the time to the upgrade time, because older builds deleted answered invitations.
+A prune sets it to the newest answer that the prune deletes.
+A write that replaces an answered invitation sets it to that answer's time.
+The value only moves forward.
+The receiver reports absence only for a run created more than one day after `complete_after`.
 The margin absorbs clock skew between the two nodes.
 Otherwise the receiver reports unknown.
 
@@ -72,6 +78,10 @@ The statement refuses the write when a peer run exists for the coordinator run.
 It keeps the status of a handled row with the same ID.
 An accepted or declined invitation therefore never becomes pending again.
 Invitations without a run instance keep the old upsert, because their ID repeats across runs.
+
+The statement keys a run by its name, so a coordinator never reuses a run name.
+A run name ends in the start time in seconds.
+A run that starts in the same second as a stored run takes the first later second that no stored run uses.
 
 ## Restart reconciliation
 
@@ -121,6 +131,22 @@ Issue #727 tracks this limit.
 Retrying a failed DAR run does not resend its invitations.
 The card warns instead, and the operator can resend.
 
+A receiver that predates the query refuses each `QueryInvitationStatus`.
+Its log then shows an "Unknown message type" warning for each query.
+This warning is expected until the receiver upgrades.
+
+A configured peer can send many declines for one run.
+The listener starts one task for each decline, and each task waits for the run's `invitation_send` lock.
+The security review accepted this, because only configured peers reach the listener.
+
+A resend can fail with an internal error after it reached some recipients.
+The endpoint then returns the generic error and no outcome for each recipient.
+The recipient records still show each delivery, and the run card shows them.
+
+An operator cancel waits while a resend or a reconciliation sends.
+A resend queries each recipient and then sends to it, one recipient at a time.
+Each unreachable recipient adds about 20 seconds.
+
 ## Verification
 
 Store tests cover delivery failure, retry that clears the error, and final answers that survive resends.
@@ -129,8 +155,12 @@ They cover a failed delivery resent after a coordinator restart.
 They cover a pending invitation that survives receiver and coordinator restarts without a resend.
 They cover an accepted run whose invitation history was pruned.
 They cover pruned history without proof, an unreachable receiver, and an older receiver reply.
+They cover the history floor after an upgrade, after a prune, and after a replaced answer.
+They cover a status query for a run kind other than DAR.
 They cover repeated resends, a resend after acceptance, a declined invitation, and a resend behind a cancel.
 They cover a manual resend that finds a lost decline or a cancelled peer run, and a manual resend that fails.
 They cover a decline that waits for an invitation send.
 A store test covers the retry reset.
+Handler tests cover a cancel that waits for an invitation send, and the resend endpoint's admin check and refusals.
+A handler test covers a new run that starts in the same second as a stored run.
 Frontend tests cover the warning, the blocker, the recipient list, the resend button, and the resend message.
