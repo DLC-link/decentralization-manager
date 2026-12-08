@@ -60,6 +60,9 @@ impl Principal {
     /// Gate an action on an admin role. The role name is configurable so
     /// deployments can map to whatever their IdP already issues.
     ///
+    /// Authorization is node-scoped: a principal that passes this check can
+    /// act for every party on this node.
+    ///
     /// # Errors
     ///
     /// Returns `ValidationError::MissingRole` if the principal does not
@@ -70,22 +73,6 @@ impl Principal {
         } else {
             Err(ValidationError::MissingRole(admin_role.to_string()))
         }
-    }
-
-    /// Placeholder for per-party authorization. v1 is node-scoped: every
-    /// authenticated caller can operate any party on this node. When that
-    /// assumption breaks (first shared-node deployment), fill this body in
-    /// against a `party_members` table — no handler changes required.
-    ///
-    /// # Errors
-    ///
-    /// Currently infallible. Declared fallible so call sites stay correct
-    /// when the body is filled in later.
-    pub fn require_party_access(
-        &self,
-        _party_id: &crate::canton_id::CantonId,
-    ) -> Result<(), ValidationError> {
-        Ok(())
     }
 }
 

@@ -119,6 +119,35 @@ pub enum Commands {
         #[arg(long, env = "DECPM_CANTON_ADMIN_TLS_DOMAIN")]
         canton_admin_tls_domain: Option<String>,
 
+        /// OIDC discovery URL of the IdP that issues Canton Admin API tokens,
+        /// `<authority>/.well-known/openid-configuration`. Set it together
+        /// with the client ID, secret and audience when the participant
+        /// requires a token on its Admin API.
+        #[arg(long, env = "DECPM_CANTON_ADMIN_AUTH_URL")]
+        canton_admin_auth_url: Option<String>,
+
+        /// OAuth2 client ID that DecMan logs in as for the Canton Admin API
+        #[arg(long, env = "DECPM_CANTON_ADMIN_AUTH_CLIENT_ID")]
+        canton_admin_auth_client_id: Option<String>,
+
+        /// OAuth2 client secret for the Canton Admin API client
+        #[arg(
+            long,
+            env = "DECPM_CANTON_ADMIN_AUTH_CLIENT_SECRET",
+            hide_env_values = true
+        )]
+        canton_admin_auth_client_secret: Option<String>,
+
+        /// Audience of the Canton Admin API token. Must match the
+        /// participant's `adminApi.auth.targetAudience`
+        #[arg(long, env = "DECPM_CANTON_ADMIN_AUTH_AUDIENCE")]
+        canton_admin_auth_audience: Option<String>,
+
+        /// Space-separated scopes for the Canton Admin API token, for an IdP
+        /// that needs them
+        #[arg(long, env = "DECPM_CANTON_ADMIN_AUTH_SCOPE")]
+        canton_admin_auth_scope: Option<String>,
+
         /// Speak TLS to the Canton Ledger API
         #[arg(long, env = "DECPM_CANTON_LEDGER_TLS")]
         canton_ledger_tls: Option<bool>,
@@ -243,6 +272,13 @@ pub enum Commands {
         #[arg(long, env = "DECPM_TENANT_API_KEYS")]
         tenant_api_keys: Option<String>,
 
+        /// Comma-separated bearer API keys for this node's own operator on the
+        /// `/v0/tenant/*` endpoints. Only these keys may act on a party whose
+        /// namespace is this node's own. They also work on every other tenant
+        /// call.
+        #[arg(long, env = "DECPM_OPERATOR_API_KEYS")]
+        operator_api_keys: Option<String>,
+
         /// Requests per minute that one tenant API key may make to the
         /// metered `/v0/tenant/*` endpoints. 0 disables the limit. Default 120.
         #[arg(long, env = "DECPM_TENANT_RATE_LIMIT_PER_MINUTE")]
@@ -316,5 +352,92 @@ pub enum Commands {
         /// 0 disables the endpoint. Defaults to 9464.
         #[arg(long, env = "DECPM_METRICS_PORT")]
         metrics_port: Option<u16>,
+        /// HTTP idle connection timeout in seconds (0 disables keep-alive). Defaults to 75.
+        #[arg(
+            long,
+            env = "DECPM_HTTP_KEEP_ALIVE_SECS",
+            value_parser = clap::value_parser!(u64).range(0..=u32::MAX as u64)
+        )]
+        http_keep_alive_secs: Option<u64>,
     },
+}
+
+#[cfg(test)]
+mod tests {
+    use clap::CommandFactory;
+
+    use super::*;
+
+    #[test]
+    fn http_keep_alive_accepts_proxy_timeout_override() {
+        let cli = Cli::try_parse_from([
+            "dec-party-manager",
+            "serve",
+            "--http-keep-alive-secs",
+            "3601",
+        ])
+        .unwrap();
+        let Commands::Serve {
+            http_keep_alive_secs,
+            ..
+        } = cli.command;
+        assert_eq!(http_keep_alive_secs, Some(3601));
+    }
+
+    #[test]
+    fn http_keep_alive_accepts_timeout_boundaries() {
+        for seconds in [0, u32::MAX as u64] {
+            let cli = Cli::try_parse_from([
+                "dec-party-manager",
+                "serve",
+                "--http-keep-alive-secs",
+                &seconds.to_string(),
+            ])
+            .unwrap();
+            let Commands::Serve {
+                http_keep_alive_secs,
+                ..
+            } = cli.command;
+            assert_eq!(http_keep_alive_secs, Some(seconds));
+        }
+    }
+
+    #[test]
+    fn http_keep_alive_rejects_invalid_seconds() {
+        for value in [
+            "-1",
+            "invalid",
+            "4294967296",
+            "18446744073709551615",
+            "18446744073709551616",
+        ] {
+            assert!(
+                Cli::try_parse_from([
+                    "dec-party-manager",
+                    "serve",
+                    "--http-keep-alive-secs",
+                    value,
+                ])
+                .is_err()
+            );
+        }
+    }
+
+    #[test]
+    fn http_keep_alive_exposes_operator_environment_variable() {
+        let command = Cli::command();
+        let serve = command.find_subcommand("serve").unwrap();
+        let argument = serve
+            .get_arguments()
+            .find(|argument| argument.get_id() == "http_keep_alive_secs")
+            .unwrap();
+        assert_eq!(
+            argument.get_env(),
+            Some(std::ffi::OsStr::new("DECPM_HTTP_KEEP_ALIVE_SECS"))
+        );
+        assert_eq!(
+            dec_party_manager::config::NodeConfig::default().http_keep_alive_secs,
+            75
+        );
+    }
 }

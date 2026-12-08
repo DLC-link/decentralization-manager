@@ -20,6 +20,7 @@ mod ledger_rejection;
 mod middleware;
 mod node_health;
 mod package_inventory;
+mod participant_repair;
 mod queries;
 mod record;
 mod reward_automation;
@@ -38,6 +39,7 @@ mod serde_snapshots;
 pub(crate) mod health;
 pub(crate) mod peer_status;
 
+use crate::workflow::storage::WorkflowStorage;
 pub(crate) use package_inventory::fetch_vetted_package_ids;
 pub(crate) use queries::compare_versions;
 
@@ -91,9 +93,9 @@ use crate::{
 // Reached externally as `dec_party_manager::server::NodeConfigResponse` by the
 // `gen-types` binary (a separate crate from this lib), so it must stay `pub`.
 pub use handlers::NodeConfigResponse;
-pub(crate) use handlers::mark_run_failed;
 #[cfg(test)]
 pub(crate) use handlers::tenant_acs_import as test_tenant_acs_import;
+pub(crate) use handlers::{mark_run_failed, refresh_cached_owner_keys};
 #[cfg(test)]
 pub(crate) use middleware::AuthMiddleware as TestAuthMiddleware;
 pub(crate) use types::*;
@@ -131,7 +133,6 @@ type PeerChunkCache = Arc<Mutex<HashMap<String, ChunkCacheEntry>>>;
 pub struct AppState {
     pub db: SqlitePool,
     pub config: NodeConfig,
-    pub peer_status: Arc<RwLock<HashMap<String, bool>>>,
     pub last_seen: LastSeen,
     /// Single peer-job queue. `accept_invitation` (and the `RetryWorkflow`
     /// listener arm) enqueue a [`PeerJob`] carrying the run's `kind`,
@@ -268,7 +269,6 @@ impl AppState {
         let state = Self {
             db,
             config: NodeConfig::default(),
-            peer_status: Arc::new(RwLock::new(HashMap::new())),
             last_seen: Arc::new(RwLock::new(HashMap::new())),
             peer_job_sender,
             workflows: WorkflowRegistry::new(),
@@ -1000,20 +1000,24 @@ impl WorkflowTriggers {
                     continue;
                 }
             };
-            if let Err(e) = tx
-                .set_workflow_run_status(
-                    &run.instance_name,
-                    WorkflowProgress::InProgress,
-                    None,
-                    now,
-                )
-                .await
-            {
-                tracing::warn!(
-                    "retry_peer_runs_from: status flip failed for {}: {e}",
-                    run.instance_name
-                );
-                continue;
+            // Conditional on Failed: a cancel that landed after the read above
+            // keeps its status, and so does a retry that another request won.
+            match tx.reopen_failed_workflow_run(&run.instance_name, now).await {
+                Ok(true) => {}
+                Ok(false) => {
+                    tracing::info!(
+                        "retry_peer_runs_from: {} is no longer Failed; not re-firing it",
+                        run.instance_name
+                    );
+                    continue;
+                }
+                Err(e) => {
+                    tracing::warn!(
+                        "retry_peer_runs_from: status flip failed for {}: {e}",
+                        run.instance_name
+                    );
+                    continue;
+                }
             }
             if let Err(e) = Commitable::commit(tx).await {
                 tracing::warn!(
@@ -1190,7 +1194,6 @@ pub async fn start_server(
     let app_state = web::Data::new(AppState {
         db: db.clone(),
         config: config.clone(),
-        peer_status: peer_status.clone(),
         last_seen: last_seen.clone(),
         peer_job_sender: peer_job_sender.clone(),
         pending_invitations: pending_invitations.clone(),
@@ -1511,6 +1514,7 @@ pub async fn start_server(
     tracing::info!("Starting HTTP server on {host}:{port}");
     tracing::info!("Frontend available at http://{host}:{port}/");
 
+    let http_keep_alive = Duration::from_secs(config.http_keep_alive_secs);
     HttpServer::new(move || {
         // Frontend is embedded and served from this same origin, so no
         // cross-origin access is required by default. `Cors::default()` is
@@ -1606,6 +1610,7 @@ pub async fn start_server(
             .service(handlers::retry_workflow)
             .service(handlers::cancel_workflow_instance)
             .service(handlers::get_key_status)
+            .service(handlers::check_kms_signing)
             .service(handlers::get_invitations)
             .service(handlers::list_handled_invitations)
             .service(handlers::get_invitation_dar)
@@ -1664,6 +1669,7 @@ pub async fn start_server(
         }
         app.service(assets::serve_frontend)
     })
+    .keep_alive(http_keep_alive)
     .bind((host, port))?
     .run()
     .await?;
@@ -1959,6 +1965,17 @@ async fn handle_incoming_connection(
                                 .status(StatusCode::OK)
                                 .body(Body::from(pong.to_bytes()))
                                 .unwrap());
+                        }
+                        MessageType::AddPartyReceipt => {
+                            let receipt = validate_add_party_receipt(&triggers.db, peer_id_str.as_deref(), &msg).await;
+                            let response = match receipt {
+                                Ok(()) => Message::new_empty(MessageType::Ack),
+                                Err(error) => {
+                                    tracing::warn!(%error, "AddParty receipt query refused");
+                                    Message::new_empty(MessageType::Error)
+                                }
+                            };
+                            return Ok(Response::new(Body::from(response.to_bytes())));
                         }
                         MessageType::Health => {
                             // Always answer health — even mid-workflow. Reports
@@ -2593,7 +2610,29 @@ async fn finalize_peer_run(
     } else {
         WorkflowProgress::Failed
     };
-    if let Err(e) = tx
+    // A task that ends well keeps a run that its coordinator cancelled as
+    // Cancelled: the first terminal status wins. A task that fails still
+    // records Failed. A coordinator retry reopens only Failed peer rows, so a
+    // peer that a decline's teardown cancelled can rejoin a retry that starts
+    // after its task failed.
+    if success {
+        match tx
+            .finish_workflow_run(instance_name, status, error_msg.as_deref(), now)
+            .await
+        {
+            Ok(true) => {}
+            Ok(false) => {
+                tracing::info!(
+                    "finalize_peer_run: {instance_name} already has a terminal status; keeping it"
+                );
+                return;
+            }
+            Err(e) => {
+                tracing::warn!("finalize_peer_run: update failed: {e}");
+                return;
+            }
+        }
+    } else if let Err(e) = tx
         .set_workflow_run_status(instance_name, status, error_msg.as_deref(), now)
         .await
     {
@@ -3061,6 +3100,45 @@ async fn peer_payload_response(
 mod tests {
     use super::{Network, ensure_insecure_allowed};
 
+    /// A peer run that its coordinator cancelled stays Cancelled when its task
+    /// ends well. A task that fails still records Failed, so a coordinator
+    /// retry can restart the peer. A run in progress takes the task's outcome.
+    #[sqlx::test(migrator = "crate::db::MIGRATOR")]
+    async fn a_peer_task_that_ends_well_keeps_a_cancelled_run_cancelled(
+        pool: sqlx::SqlitePool,
+    ) -> crate::error::Result {
+        use crate::server::WorkflowProgress;
+
+        for (start, success, expected) in [
+            ("cancelled", true, WorkflowProgress::Cancelled),
+            ("cancelled", false, WorkflowProgress::Failed),
+            ("inprogress", true, WorkflowProgress::Completed),
+            ("inprogress", false, WorkflowProgress::Failed),
+        ] {
+            sqlx::query("DELETE FROM workflow_runs")
+                .execute(&pool)
+                .await?;
+            sqlx::query(
+                "INSERT INTO workflow_runs
+                 (instance_name, kind, role, status, current_step, step_index, step_total,
+                  config_json, expected_peers_json, completed_peers_json, created_at, updated_at)
+                 VALUES ('peer-run', 'Kick', 'Peer', ?, 'Active', 0, 1, '{}', '[]', '[]', 0, 0)",
+            )
+            .bind(start)
+            .execute(&pool)
+            .await?;
+
+            super::finalize_peer_run(&pool, "peer-run", success, (!success).then(|| "x".into()))
+                .await;
+
+            let row = crate::db::schema::SchemaRead::get_workflow_run(&pool, "peer-run")
+                .await?
+                .ok_or_else(|| anyhow::anyhow!("row vanished"))?;
+            assert_eq!(row.status, expected, "{start} + success={success}");
+        }
+        Ok(())
+    }
+
     #[test]
     fn insecure_allowed_on_devnet() {
         assert!(ensure_insecure_allowed(true, Network::Devnet).is_ok());
@@ -3358,5 +3436,173 @@ mod tests {
             assert!(refused.is_err(), "there is no DAR at index 7");
             Ok(())
         }
+    }
+}
+
+pub(crate) async fn validate_add_party_receipt(
+    db: &SqlitePool,
+    peer_id: Option<&str>,
+    msg: &Message,
+) -> anyhow::Result<()> {
+    anyhow::ensure!(
+        !msg.instance.is_empty() && msg.payload.is_empty(),
+        "Invalid receipt query"
+    );
+    let peer = CantonId::parse(peer_id.ok_or_else(|| anyhow::anyhow!("Missing identity"))?)?;
+    let run = db
+        .get_workflow_run(&msg.instance)
+        .await?
+        .ok_or_else(|| anyhow::anyhow!("Unknown run"))?;
+    anyhow::ensure!(
+        run.kind == WorkflowKind::AddParty && run.role == WorkflowRole::Coordinator,
+        "Wrong workflow"
+    );
+    anyhow::ensure!(run.status != WorkflowProgress::Cancelled, "Cancelled run");
+    anyhow::ensure!(run.expected_peers.contains(&peer), "Unexpected peer");
+    let receipt = db
+        .read_artifact(
+            &msg.instance,
+            workflow::add_party::COMPLETION_ARTIFACT,
+            Some(&peer.to_string()),
+        )
+        .await?;
+    anyhow::ensure!(
+        receipt.as_deref() == Some(workflow::add_party::COMPLETION_STATUS),
+        "No receipt"
+    );
+    Ok(())
+}
+
+#[cfg(test)]
+mod receipt_tests {
+    use super::*;
+
+    #[sqlx::test(migrator = "crate::db::MIGRATOR")]
+    async fn encrypted_receipt_query_binds_authenticated_session(
+        db: SqlitePool,
+    ) -> anyhow::Result<()> {
+        let server_keys = Arc::new(NoiseKeypair::generate());
+        let self_id = CantonId::parse(&format!("server::1220{}", "c".repeat(64)))?;
+        let peer = format!("peer::1220{}", "a".repeat(64));
+        let other = format!("other::1220{}", "b".repeat(64));
+        let state = AppState::for_test_on(None, db.clone());
+        let (sender, _jobs) = tokio::sync::mpsc::unbounded_channel();
+        let triggers = WorkflowTriggers {
+            pending_invitations: state.pending_invitations.clone(),
+            config: state.config.clone(),
+            peer_chunk_cache: Default::default(),
+            db: db.clone(),
+            party_credentials: state.party_credentials.clone(),
+            workflows: state.workflows.clone(),
+            peer_job_sender: sender,
+        };
+        sqlx::query("INSERT INTO workflow_runs (instance_name, kind, role, status, current_step, step_index, step_total, config_json, expected_peers_json, completed_peers_json, created_at, updated_at) VALUES ('receipt', 'AddParty', 'Coordinator', 'completed', 'Complete', 13, 14, '{}', ?, '[]', 0, 0)")
+            .bind(serde_json::to_string(&vec![&peer])?).execute(&db).await?;
+        db.write_artifact(
+            "receipt",
+            workflow::add_party::COMPLETION_ARTIFACT,
+            Some(&peer),
+            workflow::add_party::COMPLETION_STATUS,
+        )
+        .await?;
+        for (identity, expected) in [(&peer, MessageType::Ack), (&other, MessageType::Error)] {
+            let keys = NoiseKeypair::generate();
+            sqlx::query("INSERT INTO peers (participant_id, name, address, port, public_key) VALUES (?, 'test', '127.0.0.1', 1, ?)").bind(identity).bind(keys.public_key_hex()).execute(&db).await?;
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+            let socket = tokio::net::TcpStream::connect(listener.local_addr()?).await?;
+            let (incoming, addr) = listener.accept().await?;
+            let task = tokio::spawn(handle_incoming_connection(
+                incoming,
+                addr,
+                server_keys.clone(),
+                db.clone(),
+                self_id.clone(),
+                triggers.clone(),
+                Default::default(),
+            ));
+            let psk = keys.derive_psk(&server_keys.public_key);
+            let request = hyper::Request::new(Body::from(
+                Message::new_empty(MessageType::AddPartyReceipt)
+                    .with_instance("receipt")
+                    .to_bytes(),
+            ));
+            let response = hyper_noise::client::send_request(
+                socket,
+                tokio_noise::handshakes::nn_psk2::Initiator {
+                    psk: &psk[..],
+                    identity: identity.as_bytes(),
+                },
+                request,
+                Some(Duration::from_secs(5)),
+            )
+            .await?;
+            let bytes = hyper::body::to_bytes(response.into_body()).await?;
+            assert_eq!(Message::from_bytes(&bytes)?.msg_type, expected);
+            task.await?;
+        }
+        Ok(())
+    }
+
+    #[sqlx::test(migrator = "crate::db::MIGRATOR")]
+    async fn receipt_requires_persisted_authenticated_evidence(
+        db: SqlitePool,
+    ) -> anyhow::Result<()> {
+        let peer = format!("peer::1220{}", "a".repeat(64));
+        let other = format!("other::1220{}", "b".repeat(64));
+        sqlx::query("INSERT INTO workflow_runs (instance_name, kind, role, status, current_step, step_index, step_total, config_json, expected_peers_json, completed_peers_json, created_at, updated_at) VALUES ('receipt', 'AddParty', 'Coordinator', 'completed', 'Complete', 13, 14, '{}', ?, '[]', 0, 0)")
+            .bind(serde_json::to_string(&vec![&peer])?).execute(&db).await?;
+        let msg = Message::new_empty(MessageType::AddPartyReceipt).with_instance("receipt");
+        assert!(
+            validate_add_party_receipt(&db, Some(&peer), &msg)
+                .await
+                .is_err()
+        );
+        for payload in [b"bad".as_slice(), workflow::add_party::COMPLETION_STATUS] {
+            db.write_artifact(
+                "receipt",
+                workflow::add_party::COMPLETION_ARTIFACT,
+                Some(&peer),
+                payload,
+            )
+            .await?;
+            assert_eq!(
+                validate_add_party_receipt(&db, Some(&peer), &msg)
+                    .await
+                    .is_ok(),
+                payload == workflow::add_party::COMPLETION_STATUS
+            );
+        }
+        assert!(
+            validate_add_party_receipt(&db, Some(&other), &msg)
+                .await
+                .is_err()
+        );
+        assert!(validate_add_party_receipt(&db, None, &msg).await.is_err());
+        for instance in ["", "unknown"] {
+            assert!(
+                validate_add_party_receipt(&db, Some(&peer), &msg.clone().with_instance(instance))
+                    .await
+                    .is_err()
+            );
+        }
+        for (field, value) in [("kind", "Kick"), ("role", "Peer"), ("status", "cancelled")] {
+            sqlx::query(&format!("UPDATE workflow_runs SET {field} = ?"))
+                .bind(value)
+                .execute(&db)
+                .await?;
+            assert!(
+                validate_add_party_receipt(&db, Some(&peer), &msg)
+                    .await
+                    .is_err()
+            );
+            sqlx::query("UPDATE workflow_runs SET kind = 'AddParty', role = 'Coordinator', status = 'completed'").execute(&db).await?;
+        }
+        db.close().await;
+        assert!(
+            validate_add_party_receipt(&db, Some(&peer), &msg)
+                .await
+                .is_err()
+        );
+        Ok(())
     }
 }

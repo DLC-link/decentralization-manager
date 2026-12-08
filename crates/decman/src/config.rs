@@ -1,12 +1,16 @@
-use std::path::{Path, PathBuf};
+use std::{
+    path::{Path, PathBuf},
+    sync::Arc,
+};
 
 use anyhow::Context;
 use serde::{Deserialize, Serialize};
 use tonic::transport::{Certificate, Channel, ClientTlsConfig, Endpoint, Identity};
 
 use crate::{
+    auth::admin_api::{AdminApiAuth, AdminChannel},
     canton_id::CantonId,
-    consts::{DARS_DIR, DATA_DIR, DB_FILENAME, NOISE_KEY_FILENAME},
+    consts::{DATA_DIR, DB_FILENAME, NOISE_KEY_FILENAME},
     error::Result,
 };
 
@@ -287,6 +291,8 @@ pub struct NodeConfig {
     /// Port serving Prometheus metrics at `/metrics`, on its own listener rather
     /// than the API port. 0 serves no metrics. Default 9464.
     pub metrics_port: u16,
+    /// HTTP idle connection timeout in seconds (0 disables keep-alive). Defaults to 75.
+    pub http_keep_alive_secs: u64,
     /// Top-level Keycloak config for frontend website gating
     pub keycloak: Option<KeycloakConfig>,
     /// Top-level Auth0 config for frontend website gating (mutually exclusive
@@ -308,6 +314,13 @@ pub struct NodeConfig {
     /// by its index without recording the key.
     #[serde(skip)]
     pub tenant_api_keys: Vec<String>,
+    /// Bearer API keys for this node's own operator on the `/v0/tenant/*`
+    /// endpoints. An operator key works on every tenant call. Only an operator
+    /// key may act on a party whose namespace is this node's participant
+    /// namespace, because the node signs for that party with its own key.
+    /// Ordered as configured, like `tenant_api_keys`. Not serialized.
+    #[serde(skip)]
+    pub operator_api_keys: Vec<String>,
     /// Requests per minute that one tenant API key may make to the metered
     /// `/v0/tenant/*` endpoints. 0 disables the limit. Default 120. Not
     /// serialized.
@@ -346,11 +359,13 @@ impl Default for NodeConfig {
             reward_max_creates: 100,
             reward_min_expiry_margin_secs: 120,
             metrics_port: 9464,
+            http_keep_alive_secs: 75,
             keycloak: None,
             auth0: None,
             insecure: false,
             insecure_auth: InsecureAuthConfig::default(),
             tenant_api_keys: Vec::new(),
+            operator_api_keys: Vec::new(),
             tenant_rate_limit_per_minute: 120,
             validator_operator_party: None,
             key_store_key_file: None,
@@ -529,6 +544,13 @@ pub struct CantonConfig {
     /// TLS for the Ledger API channel.
     #[serde(default)]
     pub ledger_api_tls: CantonTlsConfig,
+    /// The token source for a participant that requires a JWT on its Admin
+    /// API. `None` sends no token, as a participant without Admin API auth
+    /// expects.
+    ///
+    /// `skip`: it holds the client secret, and only the server reads it.
+    #[serde(skip)]
+    pub admin_api_auth: Option<Arc<AdminApiAuth>>,
     /// Base URL of a Splice scan API, up to and including `/api/scan`. A paid
     /// credential accept reads its open mining round and featured app right
     /// from it. Unset or empty turns that accept off.
@@ -550,6 +572,7 @@ impl Default for CantonConfig {
             network: Network::Devnet,
             admin_api_tls: CantonTlsConfig::default(),
             ledger_api_tls: CantonTlsConfig::default(),
+            admin_api_auth: None,
             scan_url: None,
         }
     }
@@ -587,7 +610,8 @@ impl NodeConfig {
     }
 
     /// Connect a gRPC channel to the participant's Admin API, applying the
-    /// configured TLS settings.
+    /// configured TLS settings. With Admin API credentials, every call on the
+    /// channel carries a bearer token.
     ///
     /// # Errors
     ///
@@ -595,8 +619,13 @@ impl NodeConfig {
     /// cannot be reached. A plaintext/TLS mismatch — the failure mode that
     /// otherwise shows up as a bare `transport error` — is annotated with
     /// what to change.
-    pub async fn admin_channel(&self) -> Result<Channel> {
-        connect_channel(&self.admin_api_url(), &self.canton.admin_api_tls, "admin").await
+    pub async fn admin_channel(&self) -> Result<AdminChannel> {
+        let channel =
+            connect_channel(&self.admin_api_url(), &self.canton.admin_api_tls, "admin").await?;
+        Ok(AdminChannel::new(
+            channel,
+            self.canton.admin_api_auth.clone(),
+        ))
     }
 
     /// Connect a gRPC channel to the participant's Ledger API, applying the
@@ -637,11 +666,6 @@ impl NodeConfig {
     /// Get the path to the noise key file
     pub fn key_file_path(&self) -> PathBuf {
         self.data_dir().join(NOISE_KEY_FILENAME)
-    }
-
-    /// Get the dars directory
-    pub fn dars_dir(&self) -> PathBuf {
-        self.data_dir().join(DARS_DIR)
     }
 
     /// Get the path to the SQLite database file

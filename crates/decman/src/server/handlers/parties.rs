@@ -30,6 +30,7 @@ use super::token_standard::fetch_dso_info;
 
 use crate::{
     auth::WorkflowAuth,
+    auth::admin_api::AdminChannel,
     canton_id::{CantonId, Fingerprint},
     config::{NetworkConfig, NodeConfig, PartyCredentials, Peer, default_package_config},
     db::{
@@ -858,6 +859,32 @@ pub(crate) async fn refresh_party_members(data: &web::Data<AppState>, party: &Ca
         return;
     }
     resolve_owner_keys_from_peers(&data.config, &data.db, &parties).await;
+}
+
+/// Ask the peers again for the owner keys of one party this node has
+/// cached, without a new discovery.
+///
+/// A peer run has no app state to run a discovery with, and the accept of
+/// its invitation already ran one through [`refresh_party_members`]. A peer
+/// that answers now fills in a key that was missing then. Failures are
+/// logged: the check that follows refuses the run if a key is still missing.
+pub(crate) async fn refresh_cached_owner_keys(
+    config: &NodeConfig,
+    db: &SqlitePool,
+    party: &CantonId,
+) {
+    let parties: Vec<DecentralizedParty> = cached_parties(db, &party.prefix)
+        .await
+        .into_iter()
+        .filter(|cached| cached.party_id == *party)
+        .collect();
+    if parties.is_empty() {
+        tracing::warn!(
+            "{party} is not in this node's party cache, so no owner keys were asked for"
+        );
+        return;
+    }
+    resolve_owner_keys_from_peers(config, db, &parties).await;
 }
 
 async fn cached_parties(db: &SqlitePool, prefix: &str) -> Vec<DecentralizedParty> {
@@ -1719,7 +1746,7 @@ const MAX_HOSTED_PARTIES: i32 = 5_000;
 /// participant filter, which is the question discovery actually asks, and
 /// answers with full party IDs the exact-filter path can use.
 async fn discover_hosted_party_ids(
-    aggregation_client: &mut TopologyAggregationServiceClient<tonic::transport::Channel>,
+    aggregation_client: &mut TopologyAggregationServiceClient<AdminChannel>,
     synchronizer_id: &str,
     participant_id: &str,
     prefix_filter: Option<&str>,
@@ -1835,7 +1862,7 @@ fn parties_in_namespaces(
 
 /// This node's namespace signing-key fingerprints, from the local vault.
 async fn my_namespace_fingerprints(
-    vault_client: &mut VaultServiceClient<tonic::transport::Channel>,
+    vault_client: &mut VaultServiceClient<AdminChannel>,
 ) -> Result<HashSet<String>> {
     let response = bounded_read(
         "list_my_keys",
@@ -1870,7 +1897,7 @@ async fn my_namespace_fingerprints(
 /// party is only selectable by an in-memory participant filter, while a
 /// namespace is a store-level predicate.
 async fn owned_decentralized_namespaces(
-    topology_client: &mut TopologyManagerReadServiceClient<tonic::transport::Channel>,
+    topology_client: &mut TopologyManagerReadServiceClient<AdminChannel>,
     synchronizer_id: &str,
     my_fingerprints: &HashSet<String>,
     namespace_serials: &mut HashMap<String, i64>,
@@ -4102,6 +4129,92 @@ mod tests {
         );
         assert_eq!(served("older"), Some(1));
         assert_eq!(served("denying"), Some(config.noise_retry.max_attempts));
+        Ok(())
+    }
+
+    /// The party of [`a_party`] at the given serials, hosted by `hosts`.
+    async fn cache_party(
+        pool: &SqlitePool,
+        owners: &[&str],
+        hosts: Vec<ParticipantInfo>,
+        serial: i64,
+    ) -> anyhow::Result<DecentralizedParty> {
+        let mut party = a_party()?;
+        party.owners = keys(owners);
+        party.participants = hosts;
+        let versions = HashMap::from([(
+            party.party_id.to_string(),
+            DecPartyTopologyVersion {
+                namespace_serial: serial,
+                p2p_serial: serial,
+            },
+        )]);
+        store_parties_to_db(pool, "cbtc", std::slice::from_ref(&party), &versions).await?;
+        Ok(party)
+    }
+
+    /// The peer's refresh before a second kick check. It asks the peers for
+    /// the owner keys of the one cached party and records the answer. A party
+    /// this node has not cached asks no peer.
+    #[sqlx::test(migrator = "MIGRATOR")]
+    async fn a_cached_owner_key_refresh_fills_a_missing_key(
+        pool: SqlitePool,
+    ) -> anyhow::Result<()> {
+        let root = tempfile::tempdir()?;
+        let mut config = closed_admin_api(Network::Devnet).with_root_dir(root.path());
+        config.node.participant_id = Some(uid(1)?);
+        let keys_here = NoiseKeypair::generate();
+        tokio::fs::create_dir_all(config.data_dir()).await?;
+        keys_here.save_to_file(config.key_file_path()).await?;
+
+        let party = cache_party(
+            &pool,
+            &["k1", "k2", "k3"],
+            vec![host(1, Some("k1"))?, host(2, Some("k2"))?, host(3, None)?],
+            1,
+        )
+        .await?;
+        let answer = serde_json::to_vec(&serde_json::json!([
+            { "party_id": party.party_id.to_string(), "owner_key": "k3" },
+        ]))?;
+        let peer_keys = NoiseKeypair::generate();
+        let psk = *peer_keys.derive_psk(&keys_here.public_key);
+        let (port, served, server) = stub_peer(
+            psk,
+            StatusCode::OK,
+            Message::new(MessageType::OwnerKeys, answer).to_bytes(),
+        )
+        .await?;
+        let mut tx = pool.begin_transaction().await?;
+        tx.insert_peer(&Peer {
+            participant_id: uid(3)?,
+            name: "p3".into(),
+            address: "127.0.0.1".into(),
+            port,
+            public_key: peer_keys.public_key_hex(),
+            party: None,
+        })
+        .await?;
+        Commitable::commit(tx).await?;
+
+        // Same prefix as the cached party, so only the party id tells them
+        // apart.
+        let uncached = CantonId::parse(&format!("cbtc::1220{}", "ef".repeat(32)))?;
+        refresh_cached_owner_keys(&config, &pool, &uncached).await;
+        assert_eq!(served.load(Ordering::SeqCst), 0);
+
+        refresh_cached_owner_keys(&config, &pool, &party.party_id).await;
+        server.abort();
+
+        assert_eq!(served.load(Ordering::SeqCst), 1);
+        let p3 = uid(3)?.to_string();
+        let new_member = pool
+            .get_dec_party_participants(&party.party_id)
+            .await?
+            .into_iter()
+            .find(|row| row.participant_uid == p3)
+            .ok_or_else(|| anyhow::anyhow!("no row for p3"))?;
+        assert_eq!(new_member.owner_key.as_deref(), Some("k3"));
         Ok(())
     }
 }

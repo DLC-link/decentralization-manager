@@ -367,10 +367,14 @@ impl NoiseClient {
         .await
     }
 
-    /// Poll coordinator for next command, returning just the command type
-    pub async fn get_next_command(&self) -> Result<MessageType, NoiseError> {
-        let msg = self.get_next_command_with_payload().await?;
-        Ok(msg.msg_type)
+    /// Verify this authenticated peer's durable terminal receipt.
+    pub async fn verify_add_party_receipt(&self) -> Result<(), NoiseError> {
+        self.send_and_verify_ack(
+            MessageType::AddPartyReceipt,
+            Vec::new(),
+            "Querying completion receipt",
+        )
+        .await
     }
 
     /// Poll coordinator for next command, returning full message with payload

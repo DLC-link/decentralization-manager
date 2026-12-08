@@ -52,6 +52,10 @@ use crate::{
 /// need to show movement in production logs.
 const ACS_PROGRESS_EVERY_BLOCKS: u64 = 64;
 
+#[derive(Debug, thiserror::Error)]
+#[error("Invalid signature protobuf")]
+struct InvalidSignatureProtobuf;
+
 /// How often a coordinator checks whether its peers can still finish the run.
 const PEER_CHECK_INTERVAL: Duration = Duration::from_secs(5);
 
@@ -916,7 +920,7 @@ impl<S: WorkflowStep + 'static> NoiseServer<S> {
                     utils::decode_length_prefixed(payload, 2)?;
                 } else if !payload.is_empty() {
                     let _: SignedTopologyTransaction =
-                        utils::read_first_message_from_bytes(payload)?;
+                        validate_uploaded_signature(payload).context(InvalidSignatureProtobuf)?;
                 }
                 if let Some(saved) = self
                     .db
@@ -935,7 +939,17 @@ impl<S: WorkflowStep + 'static> NoiseServer<S> {
                     | MessageType::SignAddParty
                     | MessageType::SignChangeThreshold
             ) {
-                split_signed_pair(payload)?;
+                let (dns, p2p) = split_signed_pair(payload)?;
+                let _: SignedTopologyTransaction =
+                    validate_uploaded_signature(&dns).context(InvalidSignatureProtobuf)?;
+                let _: SignedTopologyTransaction =
+                    validate_uploaded_signature(&p2p).context(InvalidSignatureProtobuf)?;
+            } else if matches!(
+                command,
+                MessageType::SignClearOnboarding | MessageType::SignRotateKey
+            ) {
+                let _: SignedTopologyTransaction =
+                    validate_uploaded_signature(payload).context(InvalidSignatureProtobuf)?;
             }
             Ok(())
         }
@@ -948,11 +962,13 @@ impl<S: WorkflowStep + 'static> NoiseServer<S> {
                     b"The coordinator could not store the upload".to_vec(),
                 ));
             }
-            tracing::warn!(%error, "Invalid {artifact_kind} from {peer_id}");
-            return Ok(Message::new(
-                MessageType::Error,
-                format!("Invalid upload: {error}").into_bytes(),
-            ));
+            tracing::warn!(error = %format_args!("{error:#}"), "Invalid {artifact_kind} from {peer_id}");
+            let response = if error.downcast_ref::<InvalidSignatureProtobuf>().is_some() {
+                b"Invalid upload".to_vec()
+            } else {
+                format!("Invalid upload: {error}").into_bytes()
+            };
+            return Ok(Message::new(MessageType::Error, response));
         }
         if let Err(e) = self
             .workflow_state
@@ -979,6 +995,27 @@ impl<S: WorkflowStep + 'static> NoiseServer<S> {
     ) -> Result<Message, NoiseError> {
         let status = String::from_utf8_lossy(&payload);
         tracing::info!("Handling status update from {peer_id}: {status}");
+
+        if S::kind() == WorkflowKind::AddParty
+            && payload == crate::workflow::add_party::COMPLETION_STATUS
+            && self.workflow_state.current_step().await.to_command()
+                == Some(MessageType::Disconnect)
+            && self.workflow_state.expected_peers().contains(&peer_id)
+            && let Err(error) = self
+                .workflow_state
+                .write_peer_artifact(
+                    crate::workflow::add_party::COMPLETION_ARTIFACT,
+                    &peer_id,
+                    &payload,
+                )
+                .await
+        {
+            tracing::error!("Failed to store completion acknowledgement from {peer_id}: {error:#}");
+            return Ok(Message::new(
+                MessageType::Error,
+                b"Could not store completion acknowledgement".to_vec(),
+            ));
+        }
 
         if !self
             .workflow_state
@@ -1100,6 +1137,21 @@ impl<S: WorkflowStep + 'static> NoiseServer<S> {
     }
 }
 
+fn validate_uploaded_signature(payload: &[u8]) -> anyhow::Result<SignedTopologyTransaction> {
+    let mut remaining = payload;
+    let signed =
+        <SignedTopologyTransaction as prost::Message>::decode_length_delimited(&mut remaining)?;
+    anyhow::ensure!(
+        remaining.is_empty(),
+        "Trailing data after signed transaction"
+    );
+    anyhow::ensure!(
+        !signed.transaction.is_empty(),
+        "Signed transaction has no transaction"
+    );
+    Ok(signed)
+}
+
 #[cfg(test)]
 mod recorded_upload_tests;
 
@@ -1119,6 +1171,98 @@ mod tests {
             schema::{Commitable, SchemaWrite},
         },
     };
+
+    #[sqlx::test(migrator = "MIGRATOR")]
+    async fn add_party_disconnect_ack_is_durable_and_expected(
+        db: SqlitePool,
+    ) -> anyhow::Result<()> {
+        let expected = CantonId::new("p1".into(), Namespace::new([1; NAMESPACE_LENGTH]));
+        let unexpected = CantonId::new("p2".into(), Namespace::new([2; NAMESPACE_LENGTH]));
+        sqlx::query(
+            "INSERT INTO workflow_runs (instance_name, kind, role, status,
+            current_step, step_index, step_total, config_json, expected_peers_json,
+            completed_peers_json, created_at, updated_at)
+            VALUES ('completion', 'AddParty', 'Coordinator', 'inprogress', 'Complete',
+            13, 14, '{}', ?, '[]', 0, 0)",
+        )
+        .bind(serde_json::to_string(&vec![expected.clone()])?)
+        .execute(&db)
+        .await?;
+        let root = tempfile::tempdir()?;
+        let node = NodeConfig::default().with_root_dir(root.path());
+        tokio::fs::create_dir_all(node.data_dir()).await?;
+        NoiseKeypair::generate()
+            .save_to_file(node.key_file_path())
+            .await?;
+        let server = NoiseServer::new(
+            node,
+            NetworkConfig::default(),
+            db.clone(),
+            "completion".into(),
+            AddPartyStep::WaitingForPeers,
+            None,
+            Arc::new(RwLock::new(HashMap::new())),
+        )
+        .await?;
+        let command = server
+            .handle_command(
+                expected.clone(),
+                Message::new_empty(MessageType::GetNextCommand),
+            )
+            .await?;
+        assert_eq!(command.msg_type, MessageType::Disconnect);
+        for (peer, status) in [
+            (&expected, b"late retirement".as_slice()),
+            (&unexpected, crate::workflow::add_party::COMPLETION_STATUS),
+        ] {
+            server
+                .handle_command(
+                    peer.clone(),
+                    Message::new(MessageType::StatusUpdate, status.to_vec()),
+                )
+                .await?;
+            assert!(
+                db.read_artifact(
+                    "completion",
+                    crate::workflow::add_party::COMPLETION_ARTIFACT,
+                    Some(&peer.to_string())
+                )
+                .await?
+                .is_none()
+            );
+        }
+        let reply = server
+            .handle_command(
+                expected.clone(),
+                Message::new(
+                    MessageType::StatusUpdate,
+                    crate::workflow::add_party::COMPLETION_STATUS.to_vec(),
+                ),
+            )
+            .await?;
+        assert_eq!(reply.msg_type, MessageType::Ack);
+        assert!(
+            db.read_artifact(
+                "completion",
+                crate::workflow::add_party::COMPLETION_ARTIFACT,
+                Some(&expected.to_string())
+            )
+            .await?
+            .is_some()
+        );
+        db.close().await;
+        let failed = server
+            .handle_command(
+                expected,
+                Message::new(
+                    MessageType::StatusUpdate,
+                    crate::workflow::add_party::COMPLETION_STATUS.to_vec(),
+                ),
+            )
+            .await?;
+        assert_eq!(failed.msg_type, MessageType::Error);
+        Ok(())
+    }
 
     #[test]
     fn disconnect_never_carries_a_payload() {
@@ -1519,7 +1663,7 @@ mod tests {
                 &before,
                 &peer(1),
                 MessageType::RotateKeySignatures,
-                b"signed by p1",
+                &[3, 10, 1, 1],
             )
             .await?;
             assert_eq!(reply, MessageType::Ack);
@@ -1537,7 +1681,7 @@ mod tests {
                 &after,
                 &peer(2),
                 MessageType::RotateKeySignatures,
-                b"signed by p2",
+                &[3, 10, 1, 2],
             )
             .await?;
             assert_eq!(state.current_step().await, RotateKeyStep::Submit);
@@ -1547,8 +1691,8 @@ mod tests {
                 .await?;
             stored.sort();
             let mut expected = vec![
-                (peer(1).to_string(), b"signed by p1".to_vec()),
-                (peer(2).to_string(), b"signed by p2".to_vec()),
+                (peer(1).to_string(), vec![3, 10, 1, 1]),
+                (peer(2).to_string(), vec![3, 10, 1, 2]),
             ];
             expected.sort();
             assert_eq!(stored, expected);

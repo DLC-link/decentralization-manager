@@ -3260,7 +3260,7 @@ mod tests {
 
     /// `core_domain` builds its choice from `proposal_cid` and never reads
     /// `action`, so both clients send `governance_set_threshold: 0` as a
-    /// deliberate placeholder (`NotificationsView.tsx`, `app.rs`). The inline
+    /// deliberate placeholder (`notifications/DomainActionCard.tsx`, `app.rs`). The inline
     /// guard must let it through untouched — validating it would 400 every
     /// domain confirm and execute.
     #[test]

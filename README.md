@@ -190,6 +190,7 @@ The database file path can be overridden with the `--db` CLI flag.
 | `DECPM_DIR` | Root directory for persistent data (`--dir`/`-d`) | `.` |
 | `DECPM_HOST` | Host address to bind the HTTP/UI server to | `0.0.0.0` |
 | `DECPM_PORT` | Port for the HTTP/UI server | `8080` |
+| `DECPM_HTTP_KEEP_ALIVE_SECS` | HTTP idle connection timeout in seconds (`0` disables keep-alive); set above the proxy upstream idle timeout | `75` |
 | `DECPM_METRICS_PORT` | Port serving Prometheus metrics at `/metrics`, separate from the HTTP/UI port (`0` disables it) | `9464` |
 | `DECPM_DB_PATH` | SQLite database path override (CLI flag `--db`) | _(defaults to `{dir}/data/decpm.db`)_ |
 | `DECPM_DB_ENCRYPTION_KEY` | Encryption key for secrets stored in the database | _(none)_ |
@@ -213,6 +214,11 @@ The database file path can be overridden with the `--db` CLI flag.
 | `DECPM_CANTON_ADMIN_TLS_CLIENT_CERT` | PEM client certificate, for an Admin API that requires mTLS | _(none)_ |
 | `DECPM_CANTON_ADMIN_TLS_CLIENT_KEY` | PEM client key matching `DECPM_CANTON_ADMIN_TLS_CLIENT_CERT` | _(none)_ |
 | `DECPM_CANTON_ADMIN_TLS_DOMAIN` | Name to validate the Admin API certificate against, when it differs from the host being dialed | _(the configured host)_ |
+| `DECPM_CANTON_ADMIN_AUTH_URL` | OIDC discovery URL of the IdP that issues Admin API tokens, `<authority>/.well-known/openid-configuration` (see [Admin API authentication](#admin-api-authentication)) | _(none: no token)_ |
+| `DECPM_CANTON_ADMIN_AUTH_CLIENT_ID` | OAuth2 client that DecMan logs in as for the Admin API | _(none)_ |
+| `DECPM_CANTON_ADMIN_AUTH_CLIENT_SECRET` | Secret of that client | _(none)_ |
+| `DECPM_CANTON_ADMIN_AUTH_AUDIENCE` | Token audience. Must match the participant's `adminApi.auth.targetAudience` | _(none)_ |
+| `DECPM_CANTON_ADMIN_AUTH_SCOPE` | Space-separated scopes, for an IdP that needs them | _(none)_ |
 | `DECPM_CANTON_LEDGER_TLS` | Speak TLS to the Canton Ledger API | `false` |
 | `DECPM_CANTON_LEDGER_TLS_CA_CERT` | Ledger API equivalent of `DECPM_CANTON_ADMIN_TLS_CA_CERT` | _(platform trust store)_ |
 | `DECPM_CANTON_LEDGER_TLS_CLIENT_CERT` | Ledger API equivalent of `DECPM_CANTON_ADMIN_TLS_CLIENT_CERT` | _(none)_ |
@@ -227,7 +233,8 @@ The database file path can be overridden with the `--db` CLI flag.
 | `DECPM_AUTH0_AUDIENCE` | Auth0 API audience the SPA's access tokens target | _(none)_ |
 | `DECPM_AUTH0_SCOPE` | Extra space-separated scopes the SPA requests. Needed only when the admin role arrives as an Auth0 RBAC scope | _(none)_ |
 | `DECPM_JWT_ROLE_CLAIM` | JWT claim that holds an array of role names. Needed only when the IdP puts roles in a namespaced custom claim | _(none)_ |
-| `DECPM_TENANT_API_KEYS` | Comma-separated bearer keys for the tenant API (`/v0/tenant/*`). Unset turns the tenant API off, except in insecure mode | _(none)_ |
+| `DECPM_TENANT_API_KEYS` | Comma-separated bearer keys for the tenant API (`/v0/tenant/*`). The tenant API is off when this and `DECPM_OPERATOR_API_KEYS` are both unset, except in insecure mode | _(none)_ |
+| `DECPM_OPERATOR_API_KEYS` | Comma-separated bearer keys for this node's own operator on the tenant API. Only these keys may act on a party in this node's own namespace. They also work on every other tenant call. Never give one to a wallet provider | _(none)_ |
 | `DECPM_TENANT_RATE_LIMIT_PER_MINUTE` | Calls per minute that one tenant API key may make. A call past the limit gets a 429. The ACS block read does not count. An ACS block import counts only when it opens a copy, or when no open copy takes it. `0` turns the limit off. Insecure mode has no limit | `120` |
 | `DECPM_VALIDATOR_OPERATOR_PARTY` | This node's Splice validator operator party. An unhost archives the Splice contracts this party holds for the external party that the node leaves. The party also needs a [party credential](#party-credentials-for-the-validator-operator). Unset means an unhost must send `"splice_cleanup": false` | _(none)_ |
 | `DECPM_INSECURE` | Run without an IdP: accept any inbound token and present an unsafe HS256 token to Canton (CLI flag `--insecure`). **Never use in production.** See [Insecure mode](#insecure-mode-local-development-without-an-idp) | `false` |
@@ -280,6 +287,82 @@ gets its connection closed on the first bytes. The connect error names the
 variable to change in either direction, so `transport error` /
 `BrokenPipe` on every Canton call is worth reading in full before digging
 further.
+
+### Admin API authentication
+
+A participant can require a JWT on its Admin API. Splice 0.10.3 adds the
+Helm values for this check, and Splice 0.11.0 turns it on by default. DecMan
+uses the Admin API for topology, party hosting, DAR uploads and keys. Once
+the check is on, every Admin API call without a token fails with
+`UNAUTHENTICATED`.
+
+DecMan gets its token with the OAuth2 client-credentials grant. It sends the
+token on every Admin API call and gets a new one before the old one expires.
+It takes the same kinds of value as the Splice validator app's
+`splice-app-validator-participant-admin-api-auth` secret: the same URL and
+audience, but its own client ID and secret.
+
+```bash
+DECPM_CANTON_ADMIN_AUTH_URL=https://<idp>/.well-known/openid-configuration
+DECPM_CANTON_ADMIN_AUTH_CLIENT_ID=<DecMan's client id>
+DECPM_CANTON_ADMIN_AUTH_CLIENT_SECRET=<DecMan's client secret>
+DECPM_CANTON_ADMIN_AUTH_AUDIENCE=<the participant's adminApi.auth.targetAudience>
+```
+
+Set all four or none. `DECPM_CANTON_ADMIN_AUTH_SCOPE` is optional and needs
+the other four. DecMan refuses to start when only some are set.
+
+DecMan sends the token request to the scheme, host and port of the discovery
+URL, whatever host the discovery document names. It follows no redirects.
+The client secret goes to the IdP, and the token goes to the participant on
+every call. Use `https` for the IdP and TLS on the Admin API (see
+[TLS to the participant](#tls-to-the-participant)), unless that traffic stays
+on a network you trust. Anyone who reads a token can use the Admin API until
+the token expires, so keep its lifetime short.
+
+The participant checks three things on each call. The IdP behind
+`adminApi.auth.jwksUrl` must have signed the token. The token's `aud` must
+include `adminApi.auth.targetAudience`. The token's `sub` must be
+`adminApi.auth.user` or one of `adminApi.auth.additionalUsers`.
+
+To set DecMan up:
+
+1. Create an OAuth2 client for DecMan in the IdP behind `adminApi.auth.jwksUrl`.
+   Do not reuse the validator app's client. With a shared client, the
+   participant cannot tell the two apps apart, and one secret rotation
+   breaks both.
+
+   | IdP | Steps |
+   |---|---|
+   | Auth0 | Create a Machine to Machine application. Authorize it for the API whose identifier is the participant's `targetAudience`. |
+   | Keycloak | Create a client with **Client authentication** on and **Service accounts roles** on. Add an **Audience** mapper with **Included Custom Audience** set to the participant's `targetAudience` and **Add to access token** on. |
+
+2. Add the client's user to `adminApi.auth.additionalUsers` in the
+   `splice-participant` Helm values. The user is the token's `sub` claim.
+   - For Auth0 it is `<client id>@clients`.
+   - For Keycloak it is the ID of the user `service-account-<client id>`,
+     under **Users** in the realm.
+
+   A participant run without the Helm chart lists the user in its Canton
+   config, under `canton.participants.<name>.admin-api.auth-services`. Each
+   entry of `users` takes a `user-id` and the `allowed-services` it may call.
+   Copy the list from Splice's `_default_admin_api_user_allowed_services`;
+   it holds every Admin API service DecMan calls.
+3. Set the four variables on DecMan and restart it. DecMan logs the `sub`
+   and `aud` of its first token. Check them against step 2.
+4. Turn the check on. Set `adminApi.disableAuth: false` in the
+   `splice-participant` values and `participantClient.adminApi.disableAuth:
+   false` in the `splice-validator` values. An upgrade to Splice 0.11.0 also
+   turns the check on.
+
+Do steps 1 to 3 before step 4, and before any upgrade to Splice 0.11.0. A
+DecMan without a token cannot use the Admin API once the check is on. When
+it reads its participant ID from Canton at startup, the error names these
+variables.
+
+Splice's own validator app needs a client too. The
+[Splice validator docs](https://docs.canton.network/global-synchronizer/deployment/validator-kubernetes#configuring-authentication)
+cover that client and the participant's Helm values.
 
 ### Insecure mode (local development without an IdP)
 
@@ -546,7 +629,7 @@ The table below is a curated subset. A complete, interactive API reference is av
 | `/external-parties/{party_id}/unhost/preview` | GET | Admin: what an unhost would do now. Reports the serial to pin, the hosts that remain, the Splice contracts to archive, and any blocker. Writes nothing |
 | `/external-parties/{party_id}/unhost` | POST | Admin: this node leaves the party. It archives its validator's Splice contracts for the party, then removes itself from the hosting mapping with its own key |
 | `/external-parties/{party_id}/unhost-audit` | GET | One row per unhost attempt on this node, newest first |
-| `/tenant-call-audit` | GET | Admin: one row per tenant call that wrote topology or state on this node, newest first. An ACS import gets a row at block 1, and a row when it completes or is abandoned. A final block that no open copy takes gets a row too. Each row has the time, the key index, the key id, the endpoint, the party, the HTTP status and the error. The key id is the first 16 hex characters of the key's SHA-256. The party id and the error are capped at 256 and 1024 characters. `?party_id=` filters by party. `?limit=` sets the row count (default 100, at most 500) |
+| `/tenant-call-audit` | GET | Admin: one row per tenant call that wrote topology or state on this node, newest first. An ACS import gets a row at block 1, and a row when it completes or is abandoned. A final block that no open copy takes gets a row too. So does a call refused with 403 because the party is in the node's own namespace. Each row has the time, the key index, the key id, the endpoint, the party, the HTTP status and the error. The key id is the first 16 hex characters of the key's SHA-256. The party id and the error are capped at 256 and 1024 characters. `?party_id=` filters by party. `?limit=` sets the row count (default 100, at most 500) |
 | `/v0/tenant/prepare` | POST | Wallet-facing: builds an external party's onboarding topology and returns the hash to sign |
 | `/v0/tenant/execute` | POST | Wallet-facing: validates the wallet's signed topology, co-signs, and submits it |
 | `/v0/tenant/{party}/status` | GET | Wallet-facing: reports whether this host has the party hosted yet |
@@ -563,12 +646,22 @@ The table below is a curated subset. A complete, interactive API reference is av
 | `/v0/tenant/local-party/adopt-key/execute` | POST | Wallet-facing: co-signs and submits the owner-signed conversion |
 | `/v0/tenant/unhost` | POST | Wallet-facing: asks this host to leave the party. The body names this host's own `participant_id`. The host removes only itself, with its own key |
 
+A workflow cancel (`/…/cancel`) answers 409 while the coordinator writes topology, for example at a kick submit. The run keeps going. Cancel again when the write ends.
+
 The `/v0/tenant/*` endpoints are the tenant API. They authenticate with a
 separate tenant API key rather than the operator JWT, and are driven by
 [`decman-wallet`](crates/decman-wallet/README.md). A caller sends the key as
 `Authorization: Bearer <key>`. The node reads its keys from
-`DECPM_TENANT_API_KEYS`. With no keys set, it refuses every tenant call
-outside insecure mode. The node checks the key before it reads the body.
+`DECPM_TENANT_API_KEYS` and `DECPM_OPERATOR_API_KEYS`. With no keys set, it
+refuses every tenant call outside insecure mode. The node checks the key
+before it reads the body.
+
+The node signs for a party in its own namespace with its own participant key.
+So a call that acts on such a party needs an operator key, from
+`DECPM_OPERATOR_API_KEYS`. A tenant key gets a 403 there. This covers the
+`authorize` calls, the `execute` calls, the add-hosts `stage` and `publish`
+calls, the key adoption, `unhost`, and both ACS relay calls.
+
 Each key may make `DECPM_TENANT_RATE_LIMIT_PER_MINUTE` calls per minute. A
 call past the limit gets a 429 with a `Retry-After` header that gives the
 seconds to wait. One ACS copy sends a call for each block, so the ACS block

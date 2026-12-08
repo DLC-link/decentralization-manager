@@ -28,6 +28,7 @@ use sha2::{Digest, Sha256};
 use sqlx::SqlitePool;
 
 use crate::{
+    auth::admin_api::AdminChannel,
     config::NodeConfig,
     consts::{
         ACS_BLOCK_FETCH_MAX_DELAY_SECS, acs_block_fetch_attempts, acs_import_attempts_in_window,
@@ -674,7 +675,7 @@ pub(crate) async fn manual_connect_enabled(config: &NodeConfig) -> Result<bool> 
 }
 
 async fn registered_connection(
-    connectivity: &mut SynchronizerConnectivityServiceClient<tonic::transport::Channel>,
+    connectivity: &mut SynchronizerConnectivityServiceClient<AdminChannel>,
     alias: &str,
 ) -> Result<SynchronizerConnectionConfig> {
     connectivity

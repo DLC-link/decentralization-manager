@@ -8,8 +8,8 @@ use crate::{
     config::{PartyCredentials, Peer},
     error::Result,
     server::{
-        HandledInvitation, InvitationOutcome, InvitationType, PendingInvitation, WorkflowKind,
-        WorkflowProgress, WorkflowRole, WorkflowRun,
+        HandledInvitation, InvitationOutcome, PendingInvitation, WorkflowKind, WorkflowProgress,
+        WorkflowRole, WorkflowRun,
     },
 };
 
@@ -18,12 +18,6 @@ use crate::{
 pub trait SchemaRead {
     /// Get all peers
     async fn get_all_peers(&self) -> Result<Vec<Peer>>;
-
-    /// Get a peer by participant ID
-    async fn get_peer(&self, participant_id: &str) -> Result<Option<Peer>>;
-
-    /// Get the number of peers
-    async fn get_peer_count(&self) -> Result<i64>;
 
     /// Get all party credentials
     async fn get_all_party_credentials(&self) -> Result<Vec<PartyCredentials>>;
@@ -75,12 +69,6 @@ pub trait SchemaRead {
         party_id: &CantonId,
         participant_uid: &str,
     ) -> Result<Option<String>>;
-
-    /// Get contracts for a decentralized party
-    async fn get_dec_party_contracts(
-        &self,
-        party_id: &CantonId,
-    ) -> Result<Vec<DecPartyContractRow>>;
 
     /// Get all owners for parties matching a prefix (bulk query)
     async fn get_all_dec_party_owners(&self, prefix: &str) -> Result<Vec<DecPartyOwnerRow>>;
@@ -450,15 +438,6 @@ pub trait Commitable {
         coordinator_pubkey: &str,
     ) -> Result;
 
-    /// Delete every pending invitation of one type from one coordinator —
-    /// used to replace a superseded invite when a fresh one arrives.
-    /// Handled invitations are history and stay.
-    async fn delete_pending_invitations_by_type_and_coordinator(
-        &mut self,
-        invitation_type: InvitationType,
-        coordinator_pubkey: &str,
-    ) -> Result;
-
     /// Insert or replace an invitation as answered with `outcome`. Used for a
     /// card that lived only in memory because persisting it on receipt
     /// failed, so its answer still reaches the history.
@@ -507,6 +486,16 @@ pub trait Commitable {
         error: Option<&str>,
         updated_at: i64,
     ) -> Result;
+
+    /// Flip a run from Failed back to InProgress and clear its error. Returns
+    /// whether this call moved it. `false` means the run is missing or no longer
+    /// Failed, so a cancel or another retry won and its status stays. Fails
+    /// while a purge of former-party contracts runs.
+    async fn reopen_failed_workflow_run(
+        &mut self,
+        instance_name: &str,
+        updated_at: i64,
+    ) -> Result<bool>;
 
     /// Move a run that is still Idle or InProgress to the terminal `status`.
     /// Returns whether this call moved it. `false` means a terminal status was

@@ -1068,8 +1068,9 @@ pub struct TenantCallAuditEntry {
     pub id: i64,
     /// Unix seconds.
     pub called_at: i64,
-    /// The index of the caller's key in `DECPM_TENANT_API_KEYS`. `None` in
-    /// insecure mode, where no key is checked.
+    /// The index of the caller's key in `DECPM_TENANT_API_KEYS`, or in
+    /// `DECPM_OPERATOR_API_KEYS` for an operator key. `key_id` tells the two
+    /// apart. `None` in insecure mode, where no key is checked.
     pub key_index: Option<u32>,
     /// The first 16 hex characters of the SHA-256 of the caller's key. It
     /// still names the key after `DECPM_TENANT_API_KEYS` is reordered. `None`
@@ -1104,6 +1105,46 @@ pub struct TenantCallAuditResponse {
 pub struct KeyStatusResponse {
     pub has_keys: bool,
     pub public_key: Option<String>,
+}
+
+/// What the KMS signing check found for one party.
+#[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+#[serde(rename_all = "snake_case")]
+#[cfg_attr(feature = "typegen", derive(ts_rs::TS), ts(optional_fields))]
+pub enum KmsSignOutcome {
+    /// KMS signed the test message, and the signature matches the party's key.
+    Signed,
+    /// KMS refused the test signature. A policy may deny DecMan's role `kms:Sign`.
+    Refused,
+    /// The key is not in KMS, so DecMan signs without KMS.
+    NotInKms,
+    /// DecMan could not finish the check, for example because it found no key.
+    Failed,
+}
+
+/// The KMS signing check of this node's Daml key for one party.
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+#[cfg_attr(feature = "typegen", derive(ts_rs::TS), ts(optional_fields))]
+pub struct KmsSignCheck {
+    pub party_id: CantonId,
+    /// Fingerprint of this node's Daml key for the party, when DecMan found it.
+    pub key_fingerprint: Option<String>,
+    /// The AWS KMS key id of a key that KMS holds.
+    pub kms_key_id: Option<String>,
+    pub outcome: KmsSignOutcome,
+    /// Why the check did not pass. It holds AWS's error code, never AWS's
+    /// message, because that message can name the AWS account and role.
+    pub detail: Option<String>,
+}
+
+/// Response for `POST /keys/kms-check`: one check per party this node hosts.
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+#[cfg_attr(feature = "typegen", derive(ts_rs::TS), ts(optional_fields))]
+pub struct KmsSignCheckResponse {
+    pub checks: Vec<KmsSignCheck>,
 }
 
 /// Payload sent inside an `InviteOnboarding` Noise message.
@@ -1375,16 +1416,6 @@ pub struct RightsStatus {
     pub dec_party_act_as: bool,
     /// Whether user can readAs the decentralized party
     pub dec_party_read_as: bool,
-}
-
-impl RightsStatus {
-    /// Check if all required rights are present
-    pub fn is_valid(&self) -> bool {
-        self.member_party_act_as
-            && self.member_party_read_as
-            && self.dec_party_act_as
-            && self.dec_party_read_as
-    }
 }
 
 /// Authentication status for a single party

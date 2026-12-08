@@ -58,7 +58,7 @@ pub(super) fn oidc_discovery_base_of(cfg: &KeycloakConfig) -> String {
 /// the discovery document, which — depending on Keycloak's hostname config —
 /// can be the public frontend host an in-cluster pod cannot reach. The token
 /// `iss` is validated separately and is unaffected.
-pub(super) fn rewrite_authority(url: &str, authority_source: &str) -> String {
+pub(in crate::auth) fn rewrite_authority(url: &str, authority_source: &str) -> String {
     let (Ok(mut target), Ok(src)) = (
         reqwest::Url::parse(url),
         reqwest::Url::parse(authority_source),

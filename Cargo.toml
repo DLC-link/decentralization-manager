@@ -116,7 +116,7 @@ zeroize = { version = "1.8", features = ["derive"] }
 canton-common = { package = "common", git = "https://github.com/DLC-link/canton-lib", rev = "849cf2430434e5a3b05d93ef5ffffe61124a9000", default-features = false }
 canton-proto-rs = { git = "https://github.com/DLC-link/canton-lib", rev = "849cf2430434e5a3b05d93ef5ffffe61124a9000", default-features = false }
 canton-registry = { package = "registry", git = "https://github.com/DLC-link/canton-lib", rev = "849cf2430434e5a3b05d93ef5ffffe61124a9000" }
-common = { path = "crates/common" }
+common = { package = "decman-common", path = "crates/common" }
 decman-lib = { path = "crates/decman-lib" }
 decman-wallet = { path = "crates/decman-wallet" }
 keycloak = { git = "https://github.com/DLC-link/canton-lib", rev = "849cf2430434e5a3b05d93ef5ffffe61124a9000" }
@@ -125,8 +125,8 @@ penelope = { git = "https://github.com/DLC-link/penelope", rev = "8f36b2dfda5932
 [patch.crates-io]
 # hyper-noise 0.0.3, changed only to require tokio-noise 0.0.6, so the pin below reaches it.
 hyper-noise = { git = "https://github.com/DLC-link/hyper-noise", rev = "0121fa74845383534249c35e4aaea20e963ac879" }
-# Carries conduition/tokio-noise#6 (read bytes lost on Pending, #441) until upstream merges it.
-tokio-noise = { git = "https://github.com/DLC-link/tokio-noise", rev = "ec951a06d1156981b54a05eeef92860ebec2b1df" }
+# Pins the upstream fix for read bytes lost on Pending (conduition/tokio-noise#6, #441).
+tokio-noise = { git = "https://github.com/conduition/tokio-noise", rev = "05d49ebf58eb87e29c812396602bee3c850b34e3" }
 
 [profile.release]
 opt-level = 3

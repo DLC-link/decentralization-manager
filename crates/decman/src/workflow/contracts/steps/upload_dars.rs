@@ -5,7 +5,9 @@ use canton_proto_rs::com::digitalasset::canton::admin::participant::v30::{
     upload_dar_request::UploadDarData,
 };
 
-use crate::{config::NodeConfig, error::Result, workflow::contracts::DarFile};
+use crate::{
+    auth::admin_api::AdminChannel, config::NodeConfig, error::Result, workflow::contracts::DarFile,
+};
 
 /// Upload DAR files to the participant
 ///
@@ -66,7 +68,7 @@ pub async fn upload_dars_from_bytes(
 
 /// Upload a single DAR file by bytes
 async fn upload_dar_bytes(
-    client: &mut PackageServiceClient<tonic::transport::Channel>,
+    client: &mut PackageServiceClient<AdminChannel>,
     filename: &str,
     dar_data: Vec<u8>,
 ) -> Result {

@@ -11,9 +11,9 @@
 use std::{collections::BTreeSet, time::Duration};
 
 use sqlx::SqlitePool;
-use tonic::transport::Channel;
 
 use crate::{
+    auth::admin_api::AdminChannel,
     canton_id::CantonId,
     config::NodeConfig,
     db::schema::SchemaRead,
@@ -129,7 +129,10 @@ pub async fn migrate_all(config: &NodeConfig, db: &SqlitePool) -> Result {
 /// The decentralized parties that DecMan's party cache lists
 /// `participant_uid` as a host of. The cache also holds parties that other
 /// members host, and this node has no key for those.
-async fn hosted_parties(db: &SqlitePool, participant_uid: &str) -> Result<Vec<CantonId>> {
+pub(crate) async fn hosted_parties(
+    db: &SqlitePool,
+    participant_uid: &str,
+) -> Result<Vec<CantonId>> {
     let party_ids: BTreeSet<String> = db
         .get_all_dec_party_participants("")
         .await?
@@ -142,7 +145,7 @@ async fn hosted_parties(db: &SqlitePool, participant_uid: &str) -> Result<Vec<Ca
         .filter_map(|party_id| match CantonId::parse(&party_id) {
             Ok(party) => Some(party),
             Err(e) => {
-                tracing::warn!("Skipping the key migration of {party_id}: {e:#}");
+                tracing::warn!("Skipping the cached party {party_id}: {e:#}");
                 None
             }
         })
@@ -153,7 +156,7 @@ async fn migrate_party(
     config: &NodeConfig,
     db: &SqlitePool,
     store: &KeyStore,
-    (channel, protocol_version): (&Channel, i32),
+    (channel, protocol_version): (&AdminChannel, i32),
     party: &CantonId,
 ) -> Result<Outcome> {
     let key = own_daml_key(config, db, party).await?;

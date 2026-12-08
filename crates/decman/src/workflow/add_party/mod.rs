@@ -93,7 +93,18 @@ pub enum AddPartyStep {
     Complete,
 }
 
+pub(crate) const COMPLETION_ARTIFACT: &str = "add_party_disconnect_ack";
+
+pub(crate) const COMPLETION_STATUS: &[u8] = b"AddParty disconnect received";
+
 impl WorkflowStep for AddPartyStep {
+    fn accepts_status(&self, status: &[u8]) -> bool {
+        match self {
+            Self::Complete => status == COMPLETION_STATUS,
+            _ => status != COMPLETION_STATUS,
+        }
+    }
+
     fn to_command(&self) -> Option<MessageType> {
         match self {
             Self::GenerateNewMemberKeys => Some(MessageType::GenerateAddPartyKeys),
