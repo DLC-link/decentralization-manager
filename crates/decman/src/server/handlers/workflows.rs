@@ -91,6 +91,34 @@ fn now_secs() -> i64 {
         .unwrap_or(0)
 }
 
+/// How many later seconds `fresh_instance_name` tries before it gives up.
+const INSTANCE_NAME_ATTEMPTS: i64 = 60;
+
+/// The run name `{base}-{seconds}` for a new run, with the current time or
+/// the first later second that no stored run uses.
+///
+/// A peer ignores an invitation for a run name that it already holds, so a
+/// reused name hides the new run from every peer. Two runs that start in the
+/// same second would otherwise get the same name.
+async fn fresh_instance_name(db: &SqlitePool, base: &str) -> Result<String> {
+    let now = now_secs();
+    for offset in 0..INSTANCE_NAME_ATTEMPTS {
+        let name = format!("{base}-{}", now + offset);
+        if SchemaRead::get_workflow_run(db, &name).await?.is_none() {
+            return Ok(name);
+        }
+    }
+    Err(anyhow::anyhow!("no free run name for {base}"))
+}
+
+/// The 500 response for a run name that `fresh_instance_name` cannot pick.
+fn instance_name_error(e: &impl std::fmt::Display) -> HttpResponse {
+    tracing::error!("Failed to pick a run name: {e}");
+    HttpResponse::InternalServerError().json(ErrorResponse {
+        error: "Failed to pick a run name".to_string(),
+    })
+}
+
 /// Insert the coordinator-side `workflow_runs` row for a freshly-started run.
 /// Duplicate-instance protection lives in the registry insert that precedes
 /// this call (migration 000013 dropped the one-InProgress-per-(kind, role)
@@ -1251,12 +1279,15 @@ pub async fn start_kick(
 
     // Compute instance name + config up-front so the persisted workflow_runs row
     // can carry the same identifier the coordinator task will use.
-    let timestamp = now_secs();
-    let instance_name = format!("{}-kick-{timestamp}", decentralized_party_id.prefix);
+    let base = format!("{}-kick", decentralized_party_id.prefix);
+    let instance_name = match fresh_instance_name(&data.db, &base).await {
+        Ok(name) => name,
+        Err(e) => return instance_name_error(&e),
+    };
 
     // Register this run in the shared registry. A duplicate `instance_name`
-    // (extremely unlikely given the timestamp) is the only rejection — multiple
-    // distinct kick runs may now proceed concurrently.
+    // is the only rejection — multiple distinct kick runs may now proceed
+    // concurrently.
     let instance = WorkflowInstance::new(
         instance_name.clone(),
         WorkflowKind::Kick,
@@ -1800,8 +1831,11 @@ pub async fn start_add_party(
         .collect();
     invitees.push(new_participant_id.clone());
 
-    let timestamp = now_secs();
-    let instance_name = format!("{}-add-party-{timestamp}", decentralized_party_id.prefix);
+    let base = format!("{}-add-party", decentralized_party_id.prefix);
+    let instance_name = match fresh_instance_name(&data.db, &base).await {
+        Ok(name) => name,
+        Err(e) => return instance_name_error(&e),
+    };
 
     let instance = WorkflowInstance::new(
         instance_name.clone(),
@@ -2214,11 +2248,11 @@ pub async fn start_change_threshold(
         }
     };
 
-    let timestamp = now_secs();
-    let instance_name = format!(
-        "{}-change-threshold-{timestamp}",
-        decentralized_party_id.prefix
-    );
+    let base = format!("{}-change-threshold", decentralized_party_id.prefix);
+    let instance_name = match fresh_instance_name(&data.db, &base).await {
+        Ok(name) => name,
+        Err(e) => return instance_name_error(&e),
+    };
 
     let instance = WorkflowInstance::new(
         instance_name.clone(),
@@ -3627,11 +3661,11 @@ pub async fn start_contracts(
     }
 
     // Create contracts config from request
-    let timestamp = now_secs();
-    let instance_name = format!(
-        "{}-contracts-{timestamp}",
-        body.decentralized_party_id.prefix
-    );
+    let base = format!("{}-contracts", body.decentralized_party_id.prefix);
+    let instance_name = match fresh_instance_name(&data.db, &base).await {
+        Ok(name) => name,
+        Err(e) => return instance_name_error(&e),
+    };
     let mut contracts_config = workflow::ContractsConfig::new(
         body.decentralized_party_id.clone(),
         body.participant_ids.clone(),
@@ -4291,7 +4325,10 @@ async fn launch_dars(
 
     // Create DARs config from request
     let timestamp = now_secs();
-    let instance_name = format!("dars-distribute-{timestamp}");
+    let instance_name = match fresh_instance_name(&data.db, "dars-distribute").await {
+        Ok(name) => name,
+        Err(e) => return instance_name_error(&e),
+    };
     let instance = WorkflowInstance::new(
         instance_name.clone(),
         WorkflowKind::Dars,
@@ -7839,6 +7876,45 @@ mod tests {
         let mut tx = pool.begin_transaction().await?;
         tx.upsert_workflow_run(run).await?;
         Commitable::commit(tx).await
+    }
+
+    /// A cancelled run keeps its name, so a run that starts in the same
+    /// second gets a later one. The peer guard depends on unique names.
+    #[sqlx::test(migrator = "MIGRATOR")]
+    async fn a_new_run_never_reuses_a_stored_run_name(pool: SqlitePool) -> Result {
+        let now = now_secs();
+        let mut taken = Vec::new();
+        for second in now..now + 3 {
+            let name = format!("p-add-party-{second}");
+            let run = WorkflowRun {
+                status: WorkflowProgress::Cancelled,
+                ..in_progress_run(&name, &pid(40)?)
+            };
+            insert_run(&pool, &run).await?;
+            taken.push(name);
+        }
+        let name = fresh_instance_name(&pool, "p-add-party").await?;
+        assert!(!taken.contains(&name), "{name} reuses a stored run name");
+        let second: i64 = name
+            .strip_prefix("p-add-party-")
+            .ok_or_else(|| anyhow::anyhow!("{name} lost its base"))?
+            .parse()?;
+        assert!(second >= now + 3, "{name} is not after the stored names");
+        Ok(())
+    }
+
+    #[sqlx::test(migrator = "MIGRATOR")]
+    async fn a_start_fails_when_no_run_name_is_free(pool: SqlitePool) -> Result {
+        let now = now_secs();
+        for second in now..now + INSTANCE_NAME_ATTEMPTS + 5 {
+            insert_run(
+                &pool,
+                &in_progress_run(&format!("p-kick-{second}"), &pid(41)?),
+            )
+            .await?;
+        }
+        assert!(fresh_instance_name(&pool, "p-kick").await.is_err());
+        Ok(())
     }
 
     /// `AppState::for_test` on a migrated database.
