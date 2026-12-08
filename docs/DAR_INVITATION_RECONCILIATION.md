@@ -73,15 +73,31 @@ It reports an error when a resent invitation did not reach its recipient.
 It says that nothing was resent when no recipient needed the invitation.
 An internal error returns a generic message, and the node log holds the detail.
 
-The receiver stores a resent invitation with one conditional statement.
-The statement refuses the write when a peer run exists for the coordinator run.
+The receiver stores a DAR invitation that carries a run instance with one conditional statement.
+The statement refuses the write when a DAR peer run exists for the coordinator run.
 It keeps the status of a handled row with the same ID.
-An accepted or declined invitation therefore never becomes pending again.
-Invitations without a run instance keep the old upsert, because their ID repeats across runs.
+An accepted or declined DAR invitation therefore never becomes pending again.
+Every other invitation keeps the plain upsert, as before this change.
+The coordinator resends only DAR invitations, so only DAR invitations need the guard.
 
-The statement keys a run by its name, so a coordinator never reuses a run name.
-A run name ends in the start time in seconds.
-A run that starts in the same second as a stored run takes the first later second that no stored run uses.
+The guard keys a run by its coordinator, its kind, and its run name.
+A coordinator never reuses the name of a DAR run.
+A timed run name ends in the start time in seconds.
+A new timed run takes the first second from now on that no stored run uses.
+
+| Run kind | Run name | Unique per run | Receiver guard |
+|---|---|---|---|
+| DAR distribution | `dars-distribute-{seconds}` | Yes | Yes |
+| Kick | `{prefix}-kick-{seconds}` | Yes | No |
+| Add party | `{prefix}-add-party-{seconds}` | Yes | No |
+| Change threshold | `{prefix}-change-threshold-{seconds}` | Yes | No |
+| Contracts | `{prefix}-contracts-{seconds}` | Yes | No |
+| Rotate key | `{prefix}-rotate-key-{seconds}` | Yes | No |
+| Party creation | `{prefix}-creation` | No | No |
+| Coordinator without run instances | none | No | No |
+
+A party creation reuses `{prefix}-creation` for each attempt with the same prefix.
+The upsert therefore shows a second attempt to a peer that answered the first one.
 
 ## Restart reconciliation
 
@@ -163,4 +179,7 @@ They cover a decline that waits for an invitation send.
 A store test covers the retry reset.
 Handler tests cover a cancel that waits for an invitation send, and the resend endpoint's admin check and refusals.
 A handler test covers a new run that starts in the same second as a stored run.
+Another handler test covers a rotate-key run that starts in the same second as a cancelled one.
+End-to-end tests cover a second party creation with the same prefix after the peer accepted or declined the first.
+They also cover a DAR peer run that blocks its invitation, and a peer run of another kind that does not.
 Frontend tests cover the warning, the blocker, the recipient list, the resend button, and the resend message.
