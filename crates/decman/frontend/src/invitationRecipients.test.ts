@@ -1,11 +1,17 @@
 import { describe, expect, it } from "vitest";
 
-import type { InvitationRecipient, WorkflowRun } from "./types";
+import type {
+  InvitationRecipient,
+  InvitationResendOutcome,
+  WorkflowRun,
+} from "./types";
 import {
   canResendInvitations,
   needsAttention,
   recipientStatusLabel,
+  recipientsBlockingRun,
   recipientsNeedingAttention,
+  resendSummary,
 } from "./invitationRecipients";
 
 const recipient = (
@@ -101,5 +107,66 @@ describe("recipientStatusLabel", () => {
     expect(
       recipientStatusLabel(recipient({ acceptance: "unknown" })),
     ).toBe("delivered, status unknown");
+  });
+});
+
+describe("recipientsBlockingRun", () => {
+  const declined = recipient({ acceptance: "declined" });
+
+  it("lists a decliner of a waiting run, which needs a new run", () => {
+    const run = darRun({ invitation_recipients: [recipient(), declined] });
+    expect(recipientsBlockingRun(run)).toEqual([declined]);
+    expect(recipientsNeedingAttention(run)).toEqual([]);
+  });
+
+  it("lists nothing once the run stops waiting", () => {
+    expect(
+      recipientsBlockingRun(
+        darRun({ status: "failed", invitation_recipients: [declined] }),
+      ),
+    ).toEqual([]);
+  });
+});
+
+describe("resendSummary", () => {
+  const summary = (...outcomes: InvitationResendOutcome[]) =>
+    resendSummary({
+      recipients: [],
+      results: outcomes.map((outcome, i) => ({
+        participant_id: `peer${i}::1220${"b".repeat(64)}`,
+        outcome,
+      })),
+    });
+
+  it("counts only acknowledged deliveries as resent", () => {
+    expect(summary("delivered", "still_pending", "answered")).toEqual({
+      message: "Resent the invitation to 1 peer.",
+      severity: "info",
+    });
+  });
+
+  it("reports an error when no delivery reached its peer", () => {
+    expect(summary("failed", "failed")).toEqual({
+      message:
+        "The invitation did not reach 2 peers; the run card shows the error.",
+      severity: "error",
+    });
+  });
+
+  it("reports an error for a partial resend", () => {
+    expect(summary("delivered", "failed").severity).toBe("error");
+    expect(summary("delivered", "failed").message).toContain(
+      "Resent the invitation to 1 peer. It did not reach 1 peer",
+    );
+  });
+
+  it("says that nothing was resent when no peer needed it", () => {
+    const { message, severity } = summary("still_pending", "answered", "joined");
+    expect(message).toMatch(/^Nothing was resent\./);
+    expect(severity).toBe("info");
+  });
+
+  it("reports a run that stopped waiting during the resend", () => {
+    expect(summary("not_sent").severity).toBe("error");
   });
 });

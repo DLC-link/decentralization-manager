@@ -12,9 +12,11 @@ import { currentStepLabel, stepsForRun, workflowKindLabel } from "../../workflow
 import {
   canResendInvitations,
   recipientStatusLabel,
+  recipientsBlockingRun,
   recipientsNeedingAttention,
+  resendSummary,
 } from "../../invitationRecipients";
-import type { WorkflowRun } from "../../types";
+import type { InvitationResendResponse, WorkflowRun } from "../../types";
 import { formatRelativeTime, truncatePartyId } from "./format";
 import { KickedOwnerKeyRow } from "./KeyRow";
 
@@ -73,7 +75,10 @@ const WorkflowRunCard = ({
         const data = await res.json().catch(() => ({}));
         throw new Error(data.error || "Failed to resend the invitation");
       }
-      showSnackbar("Invitation resent");
+      const { message, severity } = resendSummary(
+        (await res.json()) as InvitationResendResponse,
+      );
+      showSnackbar(message, severity);
       onAfter();
     } catch (err) {
       showSnackbar(
@@ -147,6 +152,7 @@ const WorkflowRunCard = ({
     : null;
 
   const unconfirmed = recipientsNeedingAttention(run);
+  const blockers = recipientsBlockingRun(run);
   const recipients = run.invitation_recipients ?? [];
 
   const fromLine = run.role === "Coordinator"
@@ -323,6 +329,19 @@ const WorkflowRunCard = ({
             <Box sx={{ mt: 1.25 }}>
               <AcsTransferMeter progress={run.acs_progress} />
             </Box>
+          )}
+          {blockers.length > 0 && (
+            <Alert
+              severity="error"
+              data-testid="invitation-blocker"
+              sx={{ mt: 1.25 }}
+            >
+              {blockers.length === 1
+                ? "1 peer declined this run."
+                : `${blockers.length} peers declined this run.`}{" "}
+              The run waits for every peer, so it cannot finish. Cancel it and
+              start a new distribution.
+            </Alert>
           )}
           {unconfirmed.length > 0 && (
             <Alert

@@ -14,7 +14,10 @@ vi.mock("../api", () => ({ authenticatedFetch }));
 
 beforeEach(() => {
   authenticatedFetch.mockReset();
-  authenticatedFetch.mockResolvedValue({ ok: true, json: async () => ({ recipients: [] }) });
+  authenticatedFetch.mockResolvedValue({
+    ok: true,
+    json: async () => ({ recipients: [], results: [] }),
+  });
 });
 
 const recipient = (over: Partial<InvitationRecipient> = {}): InvitationRecipient => ({
@@ -105,6 +108,50 @@ describe("DAR invitation delivery on the run card", () => {
         { method: "POST" },
       ),
     );
+  });
+
+  it("reports a resend that reached no peer as an error", async () => {
+    authenticatedFetch.mockResolvedValue({
+      ok: true,
+      json: async () => ({
+        recipients: [],
+        results: [{ participant_id: peerId, outcome: "failed" }],
+      }),
+    });
+    renderRun(darRun({ invitation_recipients: [recipient({ acceptance: "absent" })] }));
+
+    fireEvent.click(screen.getByRole("button", { name: "Resend invitation" }));
+
+    expect(
+      await screen.findByText(
+        "The invitation did not reach 1 peer; the run card shows the error.",
+      ),
+    ).toBeTruthy();
+    expect(screen.queryByText(/^Resent/)).toBeNull();
+  });
+
+  it("says that nothing was resent when every peer answered", async () => {
+    authenticatedFetch.mockResolvedValue({
+      ok: true,
+      json: async () => ({
+        recipients: [],
+        results: [{ participant_id: peerId, outcome: "answered" }],
+      }),
+    });
+    renderRun(darRun({ invitation_recipients: [recipient({ acceptance: "unknown" })] }));
+
+    fireEvent.click(screen.getByRole("button", { name: "Resend invitation" }));
+
+    expect(await screen.findByText(/^Nothing was resent\./)).toBeTruthy();
+  });
+
+  it("shows a declined peer as a blocker that needs a new run", () => {
+    renderRun(darRun({ invitation_recipients: [recipient({ acceptance: "declined" })] }));
+
+    expect(screen.getByTestId("invitation-blocker").textContent).toContain(
+      "1 peer declined this run.",
+    );
+    expect(screen.queryByTestId("invitation-warning")).toBeNull();
   });
 
   it("offers no resend once the run stops waiting", () => {

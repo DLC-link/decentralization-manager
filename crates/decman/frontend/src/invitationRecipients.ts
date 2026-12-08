@@ -1,7 +1,11 @@
 // Invitation delivery and acceptance per recipient of a DAR run. The
 // backend records them; these helpers decide what the run card shows.
 
-import type { InvitationRecipient, WorkflowRun } from "./types";
+import type {
+  InvitationRecipient,
+  InvitationResendResponse,
+  WorkflowRun,
+} from "./types";
 
 const FINAL: ReadonlyArray<InvitationRecipient["acceptance"]> = [
   "accepted",
@@ -36,6 +40,57 @@ export const recipientsNeedingAttention = (
   canResendInvitations(run)
     ? (run.invitation_recipients ?? []).filter(needsAttention)
     : [];
+
+/**
+ * The recipients of a waiting DAR run that declined. The run waits for every
+ * peer, so it cannot finish, and only a new run can distribute the DARs.
+ */
+export const recipientsBlockingRun = (run: WorkflowRun): InvitationRecipient[] =>
+  canResendInvitations(run)
+    ? (run.invitation_recipients ?? []).filter((r) => r.acceptance === "declined")
+    : [];
+
+const peers = (n: number): string => (n === 1 ? "1 peer" : `${n} peers`);
+
+/**
+ * The message for a resend, from what the resend did for each recipient. Only
+ * an acknowledged delivery counts as resent.
+ */
+export const resendSummary = (
+  response: InvitationResendResponse,
+): { message: string; severity: "info" | "error" } => {
+  const count = (outcome: string) =>
+    response.results.filter((r) => r.outcome === outcome).length;
+  const delivered = count("delivered");
+  const failed = count("failed");
+  const notSent = count("not_sent");
+  if (failed > 0) {
+    return {
+      message:
+        delivered > 0
+          ? `Resent the invitation to ${peers(delivered)}. It did not reach ${peers(failed)}; the run card shows the error.`
+          : `The invitation did not reach ${peers(failed)}; the run card shows the error.`,
+      severity: "error",
+    };
+  }
+  if (delivered > 0) {
+    return {
+      message: `Resent the invitation to ${peers(delivered)}.`,
+      severity: "info",
+    };
+  }
+  if (notSent > 0) {
+    return {
+      message: "The run no longer waits for its peers, so nothing was resent.",
+      severity: "error",
+    };
+  }
+  return {
+    message:
+      "Nothing was resent. Every peer still holds the invitation, has answered it, or has joined the run.",
+    severity: "info",
+  };
+};
 
 /** A short description of one recipient's invitation. */
 export const recipientStatusLabel = (
