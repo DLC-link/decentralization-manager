@@ -1,0 +1,15 @@
+sdk-version: 3.4.11
+name: multisig-proposal-test
+version: 0.1.0
+source: daml
+dependencies:
+  - daml-prim
+  - daml-stdlib
+  - daml-script
+data-dependencies:
+  - ../multisig-proposal/.daml/dist/decman-multisig-proposal-v1-0.1.0.dar
+  - ../dars/testlib-0.1.0.dar
+build-options:
+  - --target=2.2
+  - --ghc-option=-Wunused-binds
+  - --ghc-option=-Wunused-matches

@@ -1,0 +1,168 @@
+-- Copyright (c) 2026 DLC-Link, Inc. and/or its affiliates. All rights reserved.
+-- SPDX-License-Identifier: Apache-2.0
+
+-- | Parties, drafts and flow helpers for the MultiSigProposal tests.
+module DecMan.TestUtils where
+
+import DA.Time (addRelTime, hours, seconds)
+import Daml.Script
+
+import DecMan.MultiSigProposal
+
+import TestHarness
+
+-- | Three owners and one party outside every proposal.
+data MultiSigTestParties = MultiSigTestParties
+  with
+    owner1 : Party
+      -- ^ The initiator of every proposal.
+    owner2 : Party
+    owner3 : Party
+    outsider : Party
+  deriving (Eq, Show)
+
+allocateMultiSigTestParties : Script MultiSigTestParties
+allocateMultiSigTestParties = do
+  owner1 <- allocateParty "Owner1"
+  owner2 <- allocateParty "Owner2"
+  owner3 <- allocateParty "Owner3"
+  outsider <- allocateParty "Outsider"
+  pure MultiSigTestParties with ..
+
+owners : MultiSigTestParties -> [Party]
+owners p = [p.owner1, p.owner2, p.owner3]
+
+signerFor : Text -> Party -> Signer
+signerFor label party = Signer with
+  party
+  publicKey = label <> "-key"
+  participant = label <> "-participant"
+
+signer1, signer2, signer3 : MultiSigTestParties -> Signer
+signer1 p = signerFor "owner1" p.owner1
+signer2 p = signerFor "owner2" p.owner2
+signer3 p = signerFor "owner3" p.owner3
+
+ownerSigners : MultiSigTestParties -> [Signer]
+ownerSigners p = [signer1 p, signer2 p, signer3 p]
+
+signatureText : Signer -> Text
+signatureText s = "signature-by-" <> s.publicKey
+
+-- | The signature entry that a Sign by `s` records.
+signatureOf : Signer -> ProposalSignature
+signatureOf s = ProposalSignature with
+  signer = s.party
+  publicKey = s.publicKey
+  signature = signatureText s
+
+-- | A 3-of-3 PartyCreation, signed by the initiator.
+creationDraft : MultiSigTestParties -> Time -> MultiSigProposal
+creationDraft p deadline = MultiSigProposal with
+  initiator = p.owner1
+  kind = PartyCreation
+  payload = ["topology-transaction-1", "topology-transaction-2"]
+  synchronizerId = "test-synchronizer"
+  subjectParty = "shared-party::namespace"
+  signers = ownerSigners p
+  threshold = 3
+  creation = Some CreationParams with
+    signingThreshold = 2
+    namespaceThreshold = 2
+    confirmationThreshold = 1
+    covalidators = ["covalidator-participant"]
+  deadline
+  signatures = [signatureOf (signer1 p)]
+  rejections = []
+  completedBy = None
+
+-- | A 2-of-3 LedgerTransaction, signed by the initiator.
+transactionDraft : MultiSigTestParties -> Time -> MultiSigProposal
+transactionDraft p deadline = (creationDraft p deadline) with
+  kind = LedgerTransaction
+  payload = ["prepared-transaction"]
+  threshold = 2
+  creation = None
+
+-- | An hour from the current ledger time.
+nextDeadline : Script Time
+nextDeadline = (`addRelTime` hours 1) <$> getTime
+
+signAs : Signer -> ContractId MultiSigProposal -> Script (ContractId MultiSigProposal)
+signAs s cid = do
+  result <- submit s.party $ exerciseCmd cid MultiSigProposal_Sign with
+    signer = s.party
+    signature = signatureText s
+  pure result.proposalCid
+
+rejectAs : Party -> ContractId MultiSigProposal -> Script (Optional (ContractId MultiSigProposal))
+rejectAs party cid = do
+  result <- submit party $ exerciseCmd cid MultiSigProposal_Reject with signer = party
+  pure result.proposalCid
+
+-- | A proposal on the ledger, with the contents it was last created with.
+data ProposalFixture = ProposalFixture
+  with
+    parties : MultiSigTestParties
+    proposalCid : ContractId MultiSigProposal
+    proposal : MultiSigProposal
+  deriving (Eq, Show)
+
+createProposal : MultiSigTestParties -> MultiSigProposal -> Script ProposalFixture
+createProposal parties proposal = do
+  proposalCid <- submit proposal.initiator $ createCmd proposal
+  pure ProposalFixture with ..
+
+-- | Re-reads the proposal at `cid`, as the initiator sees it.
+refetch : ProposalFixture -> ContractId MultiSigProposal -> Script ProposalFixture
+refetch f cid = do
+  proposal <- queryContractId f.parties.owner1 cid
+  case proposal of
+    Some p -> pure f with proposalCid = cid; proposal = p
+    None -> fail "The proposal is not active"
+
+given_open_creation : Script ProposalFixture
+given_open_creation = do
+  parties <- allocateMultiSigTestParties
+  createProposal parties . creationDraft parties =<< nextDeadline
+
+given_open_transaction : Script ProposalFixture
+given_open_transaction = do
+  parties <- allocateMultiSigTestParties
+  createProposal parties . transactionDraft parties =<< nextDeadline
+
+-- | Every owner has signed the creation; owner3 completed it.
+given_completed_creation : Script ProposalFixture
+given_completed_creation = do
+  f <- given_open_creation
+  cid <- signAs (signer2 f.parties) f.proposalCid >>= signAs (signer3 f.parties)
+  refetch f cid
+
+-- | Owner2 completed the transaction with the second signature.
+given_completed_transaction : Script ProposalFixture
+given_completed_transaction = do
+  f <- given_open_transaction
+  refetch f =<< signAs (signer2 f.parties) f.proposalCid
+
+-- | Owner2 rejected the transaction; owner1 and owner3 can still complete it.
+given_transaction_rejected_by_owner2 : Script ProposalFixture
+given_transaction_rejected_by_owner2 = do
+  f <- given_open_transaction
+  result <- rejectAs f.parties.owner2 f.proposalCid
+  case result of
+    Some cid -> refetch f cid
+    None -> fail "A single rejection of a 2-of-3 proposal archived it"
+
+-- | Fails unless no owner sees any proposal.
+noProposalLeft : MultiSigTestParties -> Script Failures
+noProposalLeft parties = do
+  seen <- mapA (query @MultiSigProposal) (owners parties)
+  pure $ shouldBe "proposals seen by each owner" [0, 0, 0] (map length seen)
+
+-- | For a `when_` that asserts with `submitMustFail` itself.
+then_nothing : f -> () -> Script Failures
+then_nothing _ _ = pure []
+
+-- | Moves ledger time past the proposal's deadline.
+passDeadline : ProposalFixture -> Script ()
+passDeadline f = setTime (addRelTime f.proposal.deadline (seconds 1))
