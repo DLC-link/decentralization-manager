@@ -11,23 +11,30 @@ import {
   isValidSignature,
   parseProposalContract,
   planParty,
+  proposalChoiceCommand,
   publicKeyNamespace,
   type PartyProposal,
 } from './checks'
 import { shortHex, toHex } from './format'
 import {
   approveAsCovalidator,
+  closeProposal,
   createProposal,
-  hostOwnParties,
+  hostDetail,
   hostStep,
-  isUnconfirmed,
-  partyHosted,
+  hostedByOwnNode,
+  isComplete,
+  isExpired,
+  isInvalid,
+  pollLedger,
+  rejectProposal,
   selectAccountText,
   signProposal,
   submitToOwnNode,
   verifiedOwners,
+  withdrawProposal,
 } from './onboarding'
-import { clearProposals, getProposals, type Proposal } from './proposalStore'
+import { getSnapshot, type Proposal } from './proposalStore'
 import { loadOwner, logIn, type Owner } from './session'
 import { addCovalidator, clearCovalidators } from './settings'
 import { checkOtherOwner, parseSigningInfo, signingInfoText } from './signingInfo'
@@ -65,12 +72,12 @@ beforeEach(async () => {
   vi.stubGlobal('fetch', fakeFetch({ [SV_URL]: nodes.sv }))
   accounts = { alice: await newAccount('alice'), bob: await newAccount('bob') }
   wallet = new FakeWalletExtension(win, 'test-wallet', 'Test Wallet', accounts.alice)
-  clearProposals()
   clearCovalidators()
 })
 
 afterEach(() => {
   vi.unstubAllGlobals()
+  vi.restoreAllMocks()
 })
 
 /** Selects an account in the wallet. Each account's wallet reaches that owner's node. */
@@ -96,10 +103,10 @@ async function owners() {
   return { alice, bob }
 }
 
-/** `proposer` pastes the other owners' signing info and proposes a 2-of-2 party. */
-async function propose(proposer: Owner, others: Owner[], covalidators: string[] = []) {
+/** A 2-of-2 party of `proposer` and the owners whose signing info `proposer` pasted. */
+function partyOf(proposer: Owner, others: Owner[], covalidators: string[] = []): PartyProposal {
   const pasted = others.map((o) => parseSigningInfo(signingInfoText(o)))
-  const proposal: PartyProposal = {
+  return {
     partyHint: 'treasury',
     owners: [proposer, ...pasted].map((o) => ({
       partyId: o.partyId,
@@ -111,6 +118,11 @@ async function propose(proposer: Owner, others: Owner[], covalidators: string[] 
     confirmationThreshold: 1,
     covalidators,
   }
+}
+
+/** `proposer` proposes a 2-of-2 party with `others`. */
+async function propose(proposer: Owner, others: Owner[], covalidators: string[] = []) {
+  const proposal = partyOf(proposer, others, covalidators)
   const plan = planParty(proposal)
   network.expect(plan.partyId, plan.hosts)
   select(whoIs(proposer))
@@ -123,19 +135,25 @@ async function signedByBoth(covalidators: string[] = []) {
   const { alice, bob } = await owners()
   const plan = await propose(alice, [bob], covalidators)
   select('bob')
-  await signProposal(stored().proposal.id, bob)
-  return { alice, bob, plan, id: stored().proposal.id }
+  await signProposal(current(), bob)
+  return { alice, bob, plan }
 }
 
-/** The single stored proposal and the owners whose signature verifies. */
-function stored(): { proposal: Proposal; verified: Set<string> } {
-  const [proposal] = getProposals()
-  return { proposal, verified: verifiedOwners(proposal.plan, proposal.onboarding, proposal.signatures) }
+/** The one proposal that the last read found. */
+function current(): Proposal {
+  const { proposals } = getSnapshot()
+  expect(proposals).toHaveLength(1)
+  return proposals[0]
 }
+
+/** The owners whose signature on the current proposal verifies. */
+const verified = (p = current()) => verifiedOwners(p.plan, p.onboarding, p.signatures)
 
 /** The allocate bodies that `node` received. */
 const allocations = (node: FakeParticipant) =>
   node.requests.filter((r) => r.path === '/v2/parties/external/allocate').map((r) => r.body)
+
+const reads = (node: FakeParticipant) => node.requests.filter((r) => r.path === '/v2/state/active-contracts').length
 
 function expectedRequests(proposal: Proposal) {
   return allocationRequests(
@@ -197,37 +215,27 @@ describe('login and signing info', { timeout: 20_000 }, () => {
 })
 
 describe('owner signatures', { timeout: 20_000 }, () => {
-  test("a proposal reaches the other owner's tab, which signs it in the wallet", async () => {
+  test("the other owner reads the proposal from the ledger and signs it in the wallet", async () => {
     const { alice, bob } = await owners()
-    // Bob's tab holds its own copy of the store module. Only localStorage is shared.
-    vi.resetModules()
-    const bobsStore = await import('./proposalStore')
-    const seen = vi.fn()
-    const unsubscribe = bobsStore.subscribeProposals(seen)
-
     await propose(alice, [bob])
-    expect(seen).not.toHaveBeenCalled()
-    win.dispatchEvent(Object.assign(new Event('storage'), { key: 'decman-dapp-proposals-v2' }))
-
-    expect(seen).toHaveBeenCalled()
-    const [seenByBob] = bobsStore.getProposals()
-    expect(seenByBob.proposal.owners.map((o) => o.partyId)).toEqual([alice.partyId, bob.partyId])
-    unsubscribe()
-
     select('bob')
-    await signProposal(seenByBob.id, bob)
 
-    const { proposal, verified } = stored()
-    expect(wallet.requests.at(-1)).toEqual({
+    expect(await pollLedger(bob)).toBeNull()
+    await signProposal(current(), bob)
+
+    const proposal = current()
+    expect(wallet.requests.find((r) => r.method === 'signMessage')).toEqual({
       method: 'signMessage',
       params: {
         message: proposal.onboarding.transactions.map((t) => t.transaction),
         messageType: 'canton-topology-transactions',
       },
     })
-    const signature = proposal.signatures.find((s) => s.publicKey === bob.publicKey)?.signature ?? ''
+    const signature = proposal.signatures.find((s) => s.signer === bob.partyId)?.signature ?? ''
     expect(isValidSignature(bob.publicKey, proposal.onboarding.combinedHash, signature)).toBe(true)
-    expect(verified).toEqual(new Set([alice.publicKey, bob.publicKey]))
+    expect(verified()).toEqual(new Set([alice.publicKey, bob.publicKey]))
+    expect(proposal.completedBy).toBe(bob.partyId)
+    expect(isComplete(proposal)).toBe(true)
   })
 
   test('proposing reads the synchronizer and the topology format through the wallet', async () => {
@@ -235,12 +243,14 @@ describe('owner signatures', { timeout: 20_000 }, () => {
 
     await propose(alice, [bob])
 
-    expect(stored().verified).toEqual(new Set([alice.publicKey]))
-    expect(stored().proposal.synchronizerId).toBe(network.synchronizerId)
+    expect(verified()).toEqual(new Set([alice.publicKey]))
+    expect(current().synchronizerId).toBe(network.synchronizerId)
     expect(nodes.alice.requests.map((r) => `${r.method} ${r.path}`)).toEqual([
       'GET /v2/parties/participant-id',
       'GET /v2/state/connected-synchronizers',
       'POST /v2/parties/external/generate-topology',
+      'GET /v2/state/ledger-end',
+      'POST /v2/state/active-contracts',
     ])
   })
 
@@ -250,11 +260,11 @@ describe('owner signatures', { timeout: 20_000 }, () => {
     // Alice's account is still selected in the wallet.
     const before = wallet.requests.length
 
-    await expect(signProposal(stored().proposal.id, bob)).rejects.toThrow(
+    await expect(signProposal(current(), bob)).rejects.toThrow(
       `Test Wallet has another account selected. Select the account with key fingerprint ${shortHex(bob.namespace)} in Test Wallet and try again.`,
     )
     expect(wallet.requests.slice(before).map((r) => r.method)).not.toContain('signMessage')
-    expect(stored().proposal.signatures.map((s) => s.publicKey)).toEqual([alice.publicKey])
+    expect(current().signatures.map((s) => s.publicKey)).toEqual([alice.publicKey])
   })
 
   test("signing waits while the wallet's account has the owner's key but another party", async () => {
@@ -263,20 +273,21 @@ describe('owner signatures', { timeout: 20_000 }, () => {
     select('bob')
     wallet.account = { ...accounts.bob, partyId: `other::1220${'dd'.repeat(32)}` }
 
-    await expect(signProposal(stored().proposal.id, bob)).rejects.toThrow('Test Wallet has another account selected.')
-    expect(stored().proposal.signatures.map((s) => s.publicKey)).toEqual([alice.publicKey])
+    await expect(signProposal(current(), bob)).rejects.toThrow('Test Wallet has another account selected.')
+    expect(current().signatures.map((s) => s.publicKey)).toEqual([alice.publicKey])
   })
 
-  test('a signature by another key is refused and not stored', async () => {
+  test('a signature by another key is refused and not sent', async () => {
     const { alice, bob } = await owners()
     await propose(alice, [bob])
     select('bob')
     wallet.signingAccount = accounts.alice
 
-    await expect(signProposal(stored().proposal.id, bob)).rejects.toThrow(
+    await expect(signProposal(current(), bob)).rejects.toThrow(
       `Test Wallet signed with another key. ${selectAccountText(bob)}`,
     )
-    expect(stored().proposal.signatures.map((s) => s.publicKey)).toEqual([alice.publicKey])
+    expect(wallet.executed).toHaveLength(1)
+    expect(current().signatures.map((s) => s.publicKey)).toEqual([alice.publicKey])
   })
 
   test('a refusal in the wallet says the owner refused to sign', async () => {
@@ -285,8 +296,20 @@ describe('owner signatures', { timeout: 20_000 }, () => {
     select('bob')
     wallet.refuse.add('signMessage')
 
-    await expect(signProposal(stored().proposal.id, bob)).rejects.toThrow('You refused to sign in Test Wallet.')
-    expect(stored().verified).toEqual(new Set([alice.publicKey]))
+    await expect(signProposal(current(), bob)).rejects.toThrow('You refused to sign in Test Wallet.')
+    expect(verified()).toEqual(new Set([alice.publicKey]))
+  })
+
+  test('a refused transaction is not sent again', async () => {
+    const { alice, bob } = await owners()
+    await propose(alice, [bob])
+    select('bob')
+    wallet.refuse.add('prepareExecuteAndWait')
+    const before = wallet.requests.length
+
+    await expect(signProposal(current(), bob)).rejects.toThrow('You refused the transaction in Test Wallet.')
+    expect(wallet.requests.slice(before).filter((r) => r.method === 'prepareExecuteAndWait')).toHaveLength(1)
+    expect(verified()).toEqual(new Set([alice.publicKey]))
   })
 
   test('a wallet without the topology message type is refused before it signs', async () => {
@@ -296,7 +319,7 @@ describe('owner signatures', { timeout: 20_000 }, () => {
     wallet.supportedMessageTypes = []
     const before = wallet.requests.length
 
-    await expect(signProposal(stored().proposal.id, bob)).rejects.toThrow(
+    await expect(signProposal(current(), bob)).rejects.toThrow(
       'Test Wallet cannot sign topology transactions. It must support the canton-topology-transactions message type.',
     )
     expect(wallet.requests.slice(before).map((r) => r.method)).not.toContain('signMessage')
@@ -309,15 +332,37 @@ describe('owner signatures', { timeout: 20_000 }, () => {
     wallet.connected = false
     const before = wallet.requests.length
 
-    await signProposal(stored().proposal.id, bob)
+    await signProposal(current(), bob)
 
     expect(wallet.requests.slice(before).map((r) => r.method)).toEqual([
       'status',
       'connect',
       'getPrimaryAccount',
       'signMessage',
+      'status',
+      'getPrimaryAccount',
+      'prepareExecuteAndWait',
+      'ledgerApi',
+      'ledgerApi',
     ])
-    expect(stored().verified.has(bob.publicKey)).toBe(true)
+    expect(verified().has(bob.publicKey)).toBe(true)
+  })
+
+  test('a signature that meets a recreated contract goes to the new contract, with one prompt', async () => {
+    const { alice, bob } = await owners()
+    await propose(alice, [bob])
+    select('bob')
+    const seen = current()
+    network.ledger.recreate(seen.contractId)
+    const before = wallet.requests.length
+
+    await signProposal(seen, bob)
+
+    const methods = wallet.requests.slice(before).map((r) => r.method)
+    expect(methods.filter((m) => m === 'signMessage')).toHaveLength(1)
+    expect(methods.filter((m) => m === 'prepareExecuteAndWait')).toHaveLength(2)
+    expect(current().contractId).not.toBe(seen.contractId)
+    expect(verified()).toEqual(new Set([alice.publicKey, bob.publicKey]))
   })
 })
 
@@ -325,7 +370,7 @@ describe('proposal contract', { timeout: 20_000 }, () => {
   test("a signed proposal's create command reads back as the same party, closing in 7 days", async () => {
     const { alice, bob } = await owners()
     const plan = await propose(alice, [bob])
-    const { proposal, topologyVersion, synchronizerId, signatures } = stored().proposal
+    const { proposal, topologyVersion, synchronizerId, signatures } = current()
     const now = new Date('2026-12-08T12:00:00.000Z')
 
     const command = createProposalCommand(
@@ -343,40 +388,202 @@ describe('proposal contract', { timeout: 20_000 }, () => {
       eventFormat: { filtersByParty: { [bob.partyId]: {} }, verbose: true },
     })
   })
+
+  test('a poll reads the contracts again only when the ledger moved', async () => {
+    const { alice, bob } = await owners()
+    await propose(alice, [bob])
+    expect(reads(nodes.alice)).toBe(1)
+
+    await pollLedger(alice)
+    await pollLedger(alice)
+    expect(reads(nodes.alice)).toBe(1)
+
+    network.ledger.offset += 1
+    await pollLedger(alice)
+    expect(reads(nodes.alice)).toBe(2)
+  })
+
+  test('a contract that the browser cannot rebuild shows as invalid', async () => {
+    const { alice, bob } = await owners()
+    await propose(alice, [bob])
+    const [stored] = network.ledger.contracts
+    const argument = { ...stored.argument, payload: [] } as typeof stored.argument
+    network.ledger.contracts.push({ ...stored, contractId: '00bad', argument })
+    network.ledger.offset += 1
+
+    await pollLedger(alice)
+
+    expect(getSnapshot().invalid).toEqual([
+      {
+        contractId: '00bad',
+        reason: 'The proposal on the ledger is refused: its payload is not the transactions that its parameters describe.',
+      },
+    ])
+    expect(current().contractId).toBe(stored.contractId)
+  })
+
+  test('a contract that says every owner signed counts only when every signature verifies', async () => {
+    const { alice, bob } = await owners()
+    await propose(alice, [bob])
+    const signature = toHex(new Uint8Array(64))
+    network.ledger.submit(
+      bob.partyId,
+      proposalChoiceCommand(current().contractId, { choice: 'sign', signer: bob.partyId, signature }),
+    )
+
+    expect(await pollLedger(alice)).toBeNull()
+
+    expect(current().completedBy).toBe(bob.partyId)
+    expect(isComplete(current())).toBe(false)
+    expect(isInvalid(current())).toBe(true)
+    expect(allocations(nodes.alice)).toEqual([])
+  })
+
+  test('a rejected proposal vanishes for every owner', async () => {
+    const { alice, bob } = await owners()
+    await propose(alice, [bob])
+    select('bob')
+
+    await rejectProposal(current(), bob)
+
+    expect(getSnapshot().proposals).toEqual([])
+    select('alice')
+    await pollLedger(alice)
+    expect(getSnapshot().proposals).toEqual([])
+  })
+
+  test('a withdrawn proposal vanishes, and only the proposer can withdraw', async () => {
+    const { alice, bob } = await owners()
+    await propose(alice, [bob])
+
+    await expect(withdrawProposal(current(), bob)).rejects.toThrow('Only the proposer can withdraw the proposal.')
+    await withdrawProposal(current(), alice)
+
+    expect(getSnapshot().proposals).toEqual([])
+  })
+
+  test('after the deadline, the browser refuses Sign and Reject, and Close ends the proposal', async () => {
+    const { alice, bob } = await owners()
+    await propose(alice, [bob])
+    select('bob')
+    await expect(closeProposal(current(), bob)).rejects.toThrow('Only a proposal past its deadline can be closed.')
+    vi.spyOn(Date, 'now').mockReturnValue(Date.parse(current().deadline) + 1)
+    const before = wallet.requests.length
+
+    expect(isExpired(current())).toBe(true)
+    await expect(signProposal(current(), bob)).rejects.toThrow('The deadline has passed. Only Close is left.')
+    await expect(rejectProposal(current(), bob)).rejects.toThrow('The deadline has passed. Only Close is left.')
+    expect(wallet.requests.slice(before)).toEqual([])
+    await closeProposal(current(), bob)
+
+    expect(getSnapshot().proposals).toEqual([])
+  })
+
+  test('a complete party proposal cannot be closed, even after the deadline', async () => {
+    const { bob } = await signedByBoth()
+    vi.spyOn(Date, 'now').mockReturnValue(Date.parse(current().deadline) + 1)
+
+    await expect(closeProposal(current(), bob)).rejects.toThrow('Only a proposal past its deadline can be closed.')
+    expect(isExpired(current())).toBe(false)
+  })
+})
+
+describe('two computers', { timeout: 20_000 }, () => {
+  type Computer = {
+    win: FakeWindow
+    local: ReturnType<typeof memoryStorage>
+    session: ReturnType<typeof memoryStorage>
+    onboarding: typeof import('./onboarding')
+    store: typeof import('./proposalStore')
+    owner: Owner
+  }
+
+  function use(computer: Pick<Computer, 'win' | 'local' | 'session'>): void {
+    vi.stubGlobal('window', computer.win)
+    vi.stubGlobal('localStorage', computer.local)
+    vi.stubGlobal('sessionStorage', computer.session)
+  }
+
+  /** A browser with its own copy of every module, its own wallet and its owner's node. */
+  async function openComputer(who: Who): Promise<Computer> {
+    const browser = { win: new FakeWindow(), local: memoryStorage(), session: memoryStorage() }
+    use(browser)
+    vi.resetModules()
+    // The fake fetch answers only the participants, so the module comes from its bytes.
+    const bytes = Uint8Array.from(atob(wasm.slice(wasm.indexOf(',') + 1)), (c) => c.charCodeAt(0))
+    await (await import('./wasm/decman_dapp')).default({ module_or_path: bytes })
+    const onboarding = await import('./onboarding')
+    const store = await import('./proposalStore')
+    const own = new FakeWalletExtension(browser.win, 'test-wallet', 'Test Wallet', accounts[who])
+    own.node = nodes[who]
+    const extension = await (await import('./walletExtension')).findWalletExtension('test-wallet')
+    if (!extension) throw new Error('The fake wallet extension did not announce itself.')
+    const owner = await (await import('./session')).logIn(extension)
+    return { ...browser, onboarding, store, owner }
+  }
+
+  /** Runs `step` on `computer`. */
+  async function on<T>(computer: Computer, step: (c: Computer) => Promise<T>): Promise<T> {
+    use(computer)
+    return step(computer)
+  }
+
+  test('owners on two computers see one proposal through the ledger and each host the party', async () => {
+    const a = await openComputer('alice')
+    const b = await openComputer('bob')
+    const proposal = partyOf(a.owner, [b.owner])
+    const plan = planParty(proposal)
+    network.expect(plan.partyId, plan.hosts)
+
+    await on(a, (c) => c.onboarding.createProposal(c.owner, proposal))
+    expect(b.store.getSnapshot().proposals).toEqual([])
+    await on(b, (c) => c.onboarding.pollLedger(c.owner))
+    const [seen] = b.store.getSnapshot().proposals
+    expect(seen.plan).toEqual(plan)
+    await on(b, (c) => c.onboarding.signProposal(seen, c.owner))
+    for (const c of [a, b, a, b]) expect(await on(c, (x) => x.onboarding.pollLedger(x.owner))).toBeNull()
+
+    for (const [c, own, other] of [
+      [a, nodes.alice, nodes.bob],
+      [b, nodes.bob, nodes.alice],
+    ] as const) {
+      const [party] = c.store.getSnapshot().proposals
+      expect(c.onboarding.hostedByOwnNode(party, c.owner)).toBe(true)
+      expect(c.onboarding.hostStep(party, own.participantId, c.owner)).toBe('hosted')
+      expect(c.onboarding.hostStep(party, other.participantId, c.owner)).toBe('unknown')
+      expect(allocations(own)).toHaveLength(1)
+    }
+  })
 })
 
 describe('hosting', { timeout: 20_000 }, () => {
   test("each owner's tab submits the party to its own node, once", async () => {
     const { alice, bob } = await signedByBoth()
-    const { allocate } = expectedRequests(stored().proposal)
+    const { allocate } = expectedRequests(current())
 
     // Bob's account is selected, so Alice's tab waits for hers.
-    expect(await hostOwnParties(alice)).toBe(
-      `Your node cannot take its part in your new parties yet. Test Wallet has another account selected. ${selectAccountText(alice)}`,
+    expect(await pollLedger(alice)).toBe(
+      `This tab cannot read your proposals now. Test Wallet has another account selected. ${selectAccountText(alice)}`,
     )
     expect(allocations(nodes.alice)).toEqual([])
-    expect(await hostOwnParties(bob)).toBeNull()
+    expect(await pollLedger(bob)).toBeNull()
     expect(allocations(nodes.bob)).toEqual([allocate])
     expect(wallet.requests.at(-1)).toEqual({
       method: 'ledgerApi',
       params: { requestMethod: 'post', resource: '/v2/parties/external/allocate', body: allocate },
     })
-    expect(hostStep(stored().proposal, nodes.bob.participantId)).toBe('submitted')
-    await hostOwnParties(bob)
+    expect(hostStep(current(), nodes.bob.participantId, bob)).toBe('submitted')
+    await pollLedger(bob)
     expect(allocations(nodes.bob)).toHaveLength(1)
 
     select('alice')
-    expect(await hostOwnParties(alice)).toBeNull()
+    expect(await pollLedger(alice)).toBeNull()
     expect(allocations(nodes.alice)).toEqual([allocate])
     // Both nodes have consented, so each now reports the party.
-    await hostOwnParties(alice)
-    select('bob')
-    await hostOwnParties(bob)
+    await pollLedger(alice)
 
-    const { proposal } = stored()
-    expect(partyHosted(proposal)).toBe(true)
-    expect(isUnconfirmed(proposal)).toBe(false)
-    expect(proposal.hosts[nodes.alice.participantId]).toMatchObject({ step: 'hosted', reportedBy: alice.partyId })
+    expect(hostedByOwnNode(current(), alice)).toBe(true)
+    expect(hostStep(current(), nodes.bob.participantId, alice)).toBe('unknown')
   })
 
   test('a node that says the party already exists counts as a success', async () => {
@@ -388,58 +595,53 @@ describe('hosting', { timeout: 20_000 }, () => {
       }),
     )
 
-    expect(await hostOwnParties(bob)).toBeNull()
+    expect(await pollLedger(bob)).toBeNull()
 
-    const { proposal } = stored()
-    expect(proposal.hosts[nodes.bob.participantId]).toMatchObject({
-      step: 'submitted',
-      detail: 'Says the party already exists.',
-    })
-    expect(proposal.bundleAccepted).toBeUndefined()
+    expect(hostStep(current(), nodes.bob.participantId, bob)).toBe('submitted')
+    expect(hostDetail(current(), nodes.bob.participantId)).toBe('Says the party already exists.')
   })
 
   test('a refused submission waits for Try again', async () => {
-    const { bob, id } = await signedByBoth()
+    const { bob } = await signedByBoth()
     nodes.bob.allocateRefusals.push(new LedgerRefusal(400, { code: 'INVALID_ARGUMENT', cause: 'No.' }))
 
-    await hostOwnParties(bob)
-    await hostOwnParties(bob)
+    await pollLedger(bob)
+    await pollLedger(bob)
 
     expect(allocations(nodes.bob)).toHaveLength(1)
-    expect(stored().proposal.hosts[nodes.bob.participantId]).toMatchObject({ step: 'failed', refusedByParticipant: true })
-    await submitToOwnNode(id, bob)
+    expect(hostStep(current(), nodes.bob.participantId, bob)).toBe('failed')
+    await submitToOwnNode(current(), bob)
     expect(allocations(nodes.bob)).toHaveLength(2)
-    expect(hostStep(stored().proposal, nodes.bob.participantId)).toBe('submitted')
+    expect(hostStep(current(), nodes.bob.participantId, bob)).toBe('submitted')
   })
 
   test('a wallet that reaches another node than the proposal names submits nothing', async () => {
     const { bob } = await signedByBoth()
     wallet.node = nodes.sv
 
-    expect(await hostOwnParties(bob)).toBe(
+    expect(await pollLedger(bob)).toBe(
       `Your wallet's node is ${nodes.sv.participantId}, but the proposal names ${nodes.bob.participantId} as your node. Use the wallet account you signed with.`,
     )
     expect(allocations(nodes.sv)).toEqual([])
-    expect(hostStep(stored().proposal, nodes.bob.participantId)).toBe('waiting')
+    expect(hostStep(current(), nodes.bob.participantId, bob)).toBe('waiting')
   })
 
-  test("a covalidator's stand-in approval follows the owners' nodes", async () => {
+  test("a covalidator's stand-in approval waits for the owner's own node", async () => {
     await addCovalidator('SV', SV_URL, 'token')
     const sv = nodes.sv.participantId
-    const { alice, bob, id } = await signedByBoth([sv])
-    const { hostingApproval } = expectedRequests(stored().proposal)
-
-    await expect(approveAsCovalidator(id, sv, alice)).rejects.toThrow("Every owner's node must receive the party first.")
-    await hostOwnParties(bob)
+    const { alice, bob } = await signedByBoth([sv])
+    const { hostingApproval } = expectedRequests(current())
     select('alice')
-    await hostOwnParties(alice)
-    await approveAsCovalidator(id, sv, alice)
+    await pollLedger(alice)
+    expect(hostStep(current(), sv, alice)).toBe('waiting')
+
+    await expect(approveAsCovalidator(current(), sv, bob)).rejects.toThrow('Your node must receive the party first.')
+    await approveAsCovalidator(current(), sv, alice)
 
     expect(allocations(nodes.sv)).toEqual([hostingApproval])
-    expect(hostStep(stored().proposal, sv)).toBe('approved')
-    await hostOwnParties(alice)
+    expect(hostStep(current(), sv, alice)).toBe('approved')
     select('bob')
-    await hostOwnParties(bob)
-    expect(partyHosted(stored().proposal)).toBe(true)
+    await pollLedger(bob)
+    expect(hostStep(current(), sv, bob)).toBe('hosted')
   })
 })

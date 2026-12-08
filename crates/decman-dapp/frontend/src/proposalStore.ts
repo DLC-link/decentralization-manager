@@ -1,143 +1,140 @@
-// Proposals, owner signatures and host reports, kept in localStorage and
-// shared live between the tabs of this browser. The coordination contract on
-// the ledger replaces this module, and until then two computers cannot share
-// proposals.
+// The party proposals that the logged-in owner's party sees: the
+// MultiSigProposal contracts on the ledger, read through the owner's wallet.
+// The tab keeps the last read in memory. Nothing about the hosts goes on the
+// ledger, so the tab also keeps what it saw each host do.
 import { useSyncExternalStore } from 'react'
 
-import type { Onboarding, PartyPlan, PartyProposal } from './checks'
+import {
+  activeProposalsRequest,
+  onboardingTransactions,
+  parseProposalContract,
+  planParty,
+  type Onboarding,
+  type PartyPlan,
+  type PartyProposal,
+  type ProposalSignature,
+} from './checks'
+import * as ledger from './ledger'
 
-export type Signature = { publicKey: string; signature: string; signedAt: string }
-
-export type HostStep = 'approved' | 'submitted' | 'hosted' | 'failed'
-
-/** What one host did, as the tab that reached it saw it. A host without a report is waiting. */
-export type HostReport = {
-  step: HostStep
-  detail?: string
-  /** The participant itself refused with a 4xx, as opposed to a 5xx, a timeout or a network error. */
-  refusedByParticipant?: boolean
-  /** The party of the owner whose tab saw it. */
-  reportedBy: string
-  at: string
-}
-
+/** A proposal contract, rebuilt in the browser from its parameters. */
 export type Proposal = {
-  id: string
+  /** Each signature recreates the contract with a new id. */
+  contractId: string
   createdAt: string
-  /** The proposer's public key. Only the proposer may withdraw. */
-  proposerKey: string
+  /** The proposer's party. Only the proposer may withdraw. */
+  initiator: string
   proposal: PartyProposal
   plan: PartyPlan
   synchronizerId: string
   topologyVersion: number
   onboarding: Onboarding
-  signatures: Signature[]
-  status: 'open' | 'withdrawn' | 'rejected'
-  /** The party of the owner who withdrew or rejected the proposal. */
-  endedBy?: string
-  /** Each host's last report, by participant id. */
+  signatures: ProposalSignature[]
+  /** The signer whose signature met the threshold, as the contract says. */
+  completedBy: string | null
+  deadline: string
+}
+
+/** A proposal contract that the browser refused. */
+export type InvalidContract = { contractId: string; reason: string }
+
+export type HostStep = 'approved' | 'submitted' | 'hosted' | 'failed'
+
+/** What this tab saw one host do. A host without a report is waiting. */
+export type HostReport = { step: HostStep; detail?: string; at: string }
+
+export type Snapshot = {
+  /** The party whose contracts these are, and the ledger offset of the read. */
+  party: string | null
+  offset: number | null
+  proposals: Proposal[]
+  invalid: InvalidContract[]
+  /** The read returned the gateway's limit, so some proposals may be missing. */
+  possiblyTruncated: boolean
+  /** By party id and host. */
   hosts: Record<string, HostReport>
-  /**
-   * Whether an owner's participant answered 2xx to the full bundle while it
-   * did not host the party yet. That shows only that the participant
-   * accepted the bundle at that moment.
-   */
-  bundleAccepted?: boolean
-  /**
-   * Whether an owner's call ended without a definite answer: a timeout, a
-   * network error or a 5xx. The bundle may then sit at that participant.
-   */
-  ownerAnswerUncertain?: boolean
 }
 
-const STORAGE_KEY = 'decman-dapp-proposals-v2'
-
-// Storage can be blocked, for example in a private window. The proposals then
-// stay in this tab until it reloads.
-let memory: string | null = null
-let snapshot: { raw: string | null; proposals: Proposal[] } = { raw: null, proposals: [] }
-
-function readRaw(): string | null {
-  try {
-    return localStorage.getItem(STORAGE_KEY)
-  } catch {
-    return memory
-  }
-}
-
-function parse(raw: string | null): Proposal[] {
-  if (!raw) return []
-  try {
-    const value: unknown = JSON.parse(raw)
-    return Array.isArray(value) ? (value as Proposal[]) : []
-  } catch {
-    return []
-  }
-}
-
-/** The stored proposals, read again from storage, so another tab's change shows at once. */
-export function getProposals(): Proposal[] {
-  const raw = readRaw()
-  if (raw !== snapshot.raw) snapshot = { raw, proposals: parse(raw) }
-  return snapshot.proposals
-}
-
+let snapshot: Snapshot = { party: null, offset: null, proposals: [], invalid: [], possiblyTruncated: false, hosts: {} }
 const listeners = new Set<() => void>()
-let listening: EventTarget | null = null
 
-const notify = () => listeners.forEach((listener) => listener())
-
-/** The browser fires `storage` in every other tab of this origin after a change. */
-function onStorage(event: Event): void {
-  const { key } = event as StorageEvent
-  if (key === STORAGE_KEY || key === null) notify()
+function change(next: Snapshot): void {
+  snapshot = next
+  listeners.forEach((listener) => listener())
 }
 
-export function subscribeProposals(listener: () => void): () => void {
-  if (!listening) {
-    listening = window
-    listening.addEventListener('storage', onStorage)
-  }
+export function getSnapshot(): Snapshot {
+  return snapshot
+}
+
+function subscribe(listener: () => void): () => void {
   listeners.add(listener)
-  return () => {
-    listeners.delete(listener)
-    if (listeners.size === 0 && listening) {
-      listening.removeEventListener('storage', onStorage)
-      listening = null
+  return () => listeners.delete(listener)
+}
+
+export function useSnapshot(): Snapshot {
+  return useSyncExternalStore(subscribe, getSnapshot)
+}
+
+type CreatedEvent = { contractId: string; createdAt: string; createArgument: unknown }
+
+/** The created event of an active contract, or null for any other entry of an active-contracts answer. */
+function createdEvent(entry: unknown): CreatedEvent | null {
+  type Entry = { contractEntry?: { JsActiveContract?: { createdEvent?: Partial<CreatedEvent> } } }
+  const event = (entry as Entry | null)?.contractEntry?.JsActiveContract?.createdEvent
+  if (typeof event?.contractId !== 'string') return null
+  return { contractId: event.contractId, createdAt: String(event.createdAt ?? ''), createArgument: event.createArgument }
+}
+
+function proposalOf({ contractId, createdAt, createArgument }: CreatedEvent): Proposal {
+  const contract = parseProposalContract(createArgument)
+  return {
+    contractId,
+    createdAt,
+    initiator: contract.initiator,
+    proposal: contract.proposal,
+    plan: planParty(contract.proposal),
+    synchronizerId: contract.synchronizerId,
+    topologyVersion: contract.topologyVersion,
+    onboarding: onboardingTransactions(contract.proposal, contract.topologyVersion),
+    signatures: contract.signatures,
+    completedBy: contract.completedBy,
+    deadline: contract.deadline,
+  }
+}
+
+/**
+ * Reads the proposal contracts that `party` sees, through `route` to the
+ * party's node, unless the ledger has not moved since the last read.
+ */
+export async function refreshProposals(route: ledger.Route, party: string): Promise<void> {
+  const offset = await ledger.ledgerEnd(route)
+  if (snapshot.party === party && snapshot.offset !== null && offset <= snapshot.offset) return
+  const { contracts, possiblyTruncated } = await ledger.activeContracts(route, activeProposalsRequest(party, offset))
+  const proposals: Proposal[] = []
+  const invalid: InvalidContract[] = []
+  for (const event of contracts.map(createdEvent)) {
+    if (!event) continue
+    try {
+      proposals.push(proposalOf(event))
+    } catch (error) {
+      invalid.push({ contractId: event.contractId, reason: error instanceof Error ? error.message : String(error) })
     }
   }
+  // A read that started earlier may end later. The newest offset wins.
+  if (snapshot.party === party && snapshot.offset !== null && offset < snapshot.offset) return
+  change({ ...snapshot, party, offset, proposals, invalid, possiblyTruncated })
 }
 
-export function useProposals(): Proposal[] {
-  return useSyncExternalStore(subscribeProposals, getProposals)
+const hostKey = (partyId: string, participant: string) => `${partyId} ${participant}`
+
+export function hostReport(partyId: string, participant: string): HostReport | undefined {
+  return snapshot.hosts[hostKey(partyId, participant)]
 }
 
-/** Changes the proposals, starting from the latest stored copy, so another tab's change stays. */
-function changeProposals(change: (proposals: Proposal[]) => Proposal[]): void {
-  const raw = JSON.stringify(change(getProposals()))
-  memory = raw
-  try {
-    localStorage.setItem(STORAGE_KEY, raw)
-  } catch {
-    // Blocked storage. See `memory`.
-  }
-  notify()
-}
-
-export function addProposal(proposal: Proposal): void {
-  changeProposals((proposals) => [proposal, ...proposals])
-}
-
-export function changeProposal(id: string, change: (proposal: Proposal) => Proposal): void {
-  changeProposals((proposals) => proposals.map((p) => (p.id === id ? change(p) : p)))
-}
-
-export function clearProposals(): void {
-  memory = null
-  try {
-    localStorage.removeItem(STORAGE_KEY)
-  } catch {
-    // Blocked storage. See `memory`.
-  }
-  notify()
+/** Keeps a host's new report. An unchanged report changes nothing. */
+export function setHostReport(partyId: string, participant: string, next: Omit<HostReport, 'at'>): void {
+  const current = hostReport(partyId, participant)
+  if (current?.step === next.step && current.detail === next.detail) return
+  const report = { ...next, at: new Date().toISOString() }
+  change({ ...snapshot, hosts: { ...snapshot.hosts, [hostKey(partyId, participant)]: report } })
 }
