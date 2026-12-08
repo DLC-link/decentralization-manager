@@ -36,6 +36,8 @@ pub(crate) use governance::{
 pub(crate) use governance::{get_party_credentials, packages};
 // Server startup forces the governance action counter through this.
 pub(crate) use governance::register_metrics as register_governance_metrics;
+#[cfg(test)]
+pub(crate) use invitations::MAX_HANDLED_INVITATIONS;
 pub(crate) use invitations::{
     accept_invitation, decline_invitation, get_invitation_dar, get_invitations,
     list_handled_invitations,
@@ -72,7 +74,8 @@ pub(crate) use workflows::{
     cancel_onboarding, cancel_rotate_key, cancel_workflow_instance, dismiss_workflow,
     get_add_party_status, get_change_threshold_status, get_contracts_status, get_dars_status,
     get_kick_status, get_onboarding_status, get_rotate_key_status, list_external_parties,
-    list_workflows, mark_run_completed, mark_run_failed, register_run_metrics, retry_workflow,
-    start_add_party, start_change_threshold, start_contracts, start_dars, start_dars_for_package,
-    start_kick, start_onboarding, start_rotate_key, upload_dars_local,
+    list_workflows, mark_run_completed, mark_run_failed, register_run_metrics,
+    resend_workflow_invitations, retry_workflow, start_add_party, start_change_threshold,
+    start_contracts, start_dars, start_dars_for_package, start_kick, start_onboarding,
+    start_rotate_key, upload_dars_local,
 };

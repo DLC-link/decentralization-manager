@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { Box, Button, Chip, CircularProgress, IconButton, Tooltip, Typography } from "@mui/material";
+import { Alert, Box, Button, Chip, CircularProgress, IconButton, Tooltip, Typography } from "@mui/material";
 import ContentCopyIcon from "@mui/icons-material/ContentCopy";
 import { API_BASE } from "../../constants";
 import { authenticatedFetch } from "../../api";
@@ -9,7 +9,14 @@ import { RowCard } from "../RowCard";
 import { ApprovalCard, StatusPill } from "../viz/ApprovalCard";
 import { AcsTransferMeter, WorkflowPipeline } from "../viz/WorkflowPipeline";
 import { currentStepLabel, stepsForRun, workflowKindLabel } from "../../workflowSteps";
-import type { WorkflowRun } from "../../types";
+import {
+  canResendInvitations,
+  recipientStatusLabel,
+  recipientsBlockingRun,
+  recipientsNeedingAttention,
+  resendSummary,
+} from "../../invitationRecipients";
+import type { InvitationResendResponse, WorkflowRun } from "../../types";
 import { formatRelativeTime, truncatePartyId } from "./format";
 import { KickedOwnerKeyRow } from "./KeyRow";
 
@@ -50,6 +57,32 @@ const WorkflowRunCard = ({
     } catch (err) {
       showSnackbar(
         err instanceof Error ? err.message : "Failed to cancel",
+        "error",
+      );
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const resendInvitations = async () => {
+    setBusy(true);
+    try {
+      const res = await authenticatedFetch(
+        `${API_BASE}/workflows/${encodeURIComponent(run.instance_name)}/invitations/resend`,
+        { method: "POST" },
+      );
+      if (!res.ok) {
+        const data = await res.json().catch(() => ({}));
+        throw new Error(data.error || "Failed to resend the invitation");
+      }
+      const { message, severity } = resendSummary(
+        (await res.json()) as InvitationResendResponse,
+      );
+      showSnackbar(message, severity);
+      onAfter();
+    } catch (err) {
+      showSnackbar(
+        err instanceof Error ? err.message : "Failed to resend the invitation",
         "error",
       );
     } finally {
@@ -117,6 +150,10 @@ const WorkflowRunCard = ({
       ? `${run.connected_peers?.length ?? 0} of ${run.expected_peers.length} peers joined`
       : `${run.completed_peers?.length ?? 0} of ${run.expected_peers.length} peers responded`
     : null;
+
+  const unconfirmed = recipientsNeedingAttention(run);
+  const blockers = recipientsBlockingRun(run);
+  const recipients = run.invitation_recipients ?? [];
 
   const fromLine = run.role === "Coordinator"
     ? "started by you"
@@ -293,6 +330,32 @@ const WorkflowRunCard = ({
               <AcsTransferMeter progress={run.acs_progress} />
             </Box>
           )}
+          {blockers.length > 0 && (
+            <Alert
+              severity="error"
+              data-testid="invitation-blocker"
+              sx={{ mt: 1.25 }}
+            >
+              {blockers.length === 1
+                ? "1 peer declined or cancelled this run."
+                : `${blockers.length} peers declined or cancelled this run.`}{" "}
+              The run waits for every peer, so it cannot finish. Cancel it and
+              start a new distribution.
+            </Alert>
+          )}
+          {unconfirmed.length > 0 && (
+            <Alert
+              severity="warning"
+              data-testid="invitation-warning"
+              sx={{ mt: 1.25 }}
+            >
+              {unconfirmed.length === 1
+                ? "1 peer has no confirmed invitation."
+                : `${unconfirmed.length} peers have no confirmed invitation.`}{" "}
+              The run waits for them. Resend the invitation, or ask the peer
+              to check its invitations.
+            </Alert>
+          )}
         </>
       }
       footerLeft={
@@ -314,6 +377,18 @@ const WorkflowRunCard = ({
               startIcon={busy ? <CircularProgress size={14} /> : undefined}
             >
               Cancel workflow
+            </Button>
+          )}
+          {canResendInvitations(run) && (
+            <Button
+              variant="outlined"
+              color="primary"
+              size="small"
+              onClick={resendInvitations}
+              disabled={busy}
+              startIcon={busy ? <CircularProgress size={14} /> : undefined}
+            >
+              Resend invitation
             </Button>
           )}
           {run.status === "failed" && run.role === "Coordinator" && (
@@ -350,7 +425,8 @@ const WorkflowRunCard = ({
         run.added_participant ||
         (run.participants && run.participants.length > 0) ||
         (run.package_names && run.package_names.length > 0) ||
-        (run.dar_filenames && run.dar_filenames.length > 0) ? (
+        (run.dar_filenames && run.dar_filenames.length > 0) ||
+        recipients.length > 0 ? (
           <Box sx={{ display: "flex", flexDirection: "column", gap: 0.75 }}>
           {run.dec_party_id && (
             <Box sx={{ display: "flex", alignItems: "baseline", gap: 1 }}>
@@ -496,6 +572,40 @@ const WorkflowRunCard = ({
                     variant="outlined"
                     label={name}
                   />
+                ))}
+              </Box>
+            </Box>
+          )}
+          {recipients.length > 0 && (
+            <Box sx={{ display: "flex", alignItems: "baseline", gap: 1 }}>
+              <Typography
+                variant="caption"
+                color="text.secondary"
+                sx={{ minWidth: 96 }}
+              >
+                Invitations
+              </Typography>
+              <Box
+                sx={{ display: "flex", flexDirection: "column", gap: 0.25 }}
+                data-testid="invitation-recipients"
+              >
+                {recipients.map((recipient) => (
+                  <Typography
+                    key={recipient.participant_id}
+                    variant="caption"
+                  >
+                    <Box
+                      component="span"
+                      sx={{ fontFamily: "var(--font-mono)" }}
+                    >
+                      {truncatePartyId(recipient.participant_id)}
+                    </Box>
+                    {" · "}
+                    {recipientStatusLabel(recipient)}
+                    {recipient.last_error
+                      ? ` · last error: ${recipient.last_error}`
+                      : ""}
+                  </Typography>
                 ))}
               </Box>
             </Box>

@@ -32,7 +32,7 @@ use crate::{
         send_noise_message, send_noise_message_with_retry,
     },
     server::{
-        AppState, external_parties,
+        AppState, dar_invitations, external_parties,
         health::{HealthReply, classify_health_reply},
         middleware::require_admin,
         package_inventory::fetch_dar_for_package,
@@ -40,14 +40,14 @@ use crate::{
         types::{
             AcsTransferProgress, AddPartyInvitePayload, AddPartyRequest,
             ChangeThresholdInvitePayload, ChangeThresholdRequest, ContractsInvitePayload,
-            ContractsRequest, DarsInvitePayload, DarsRequest, DistributePackageRequest,
-            ErrorResponse, ExternalPartiesResponse, ExternalPartyHost, ExternalPartyInfo,
-            KickInvitePayload, KickRequest, KickResponse, KickStatus, MessageResponse,
-            MissingEdgeKind, MissingPeerEdge, OnboardingInvitePayload, OnboardingMeshErrorResponse,
-            OnboardingRequest, OnboardingResponse, OnboardingStatus, RotateKeyInvitePayload,
-            RotateKeyRequest, StartClaim, SuccessResponse, WorkflowGuard, WorkflowInstance,
-            WorkflowKind, WorkflowProgress, WorkflowResponse, WorkflowRole, WorkflowRun,
-            WorkflowRunsResponse, WorkflowStatusResponse, permission_from_proto,
+            ContractsRequest, DarsRequest, DistributePackageRequest, ErrorResponse,
+            ExternalPartiesResponse, ExternalPartyHost, ExternalPartyInfo, InvitationDelivery,
+            InvitationResendResponse, KickInvitePayload, KickRequest, KickResponse, KickStatus,
+            MessageResponse, MissingEdgeKind, MissingPeerEdge, OnboardingInvitePayload,
+            OnboardingMeshErrorResponse, OnboardingRequest, OnboardingResponse, OnboardingStatus,
+            RotateKeyInvitePayload, RotateKeyRequest, StartClaim, SuccessResponse, WorkflowGuard,
+            WorkflowInstance, WorkflowKind, WorkflowProgress, WorkflowResponse, WorkflowRole,
+            WorkflowRun, WorkflowRunsResponse, WorkflowStatusResponse, permission_from_proto,
         },
         workflow_exclusion::{PartyStartRefusal, claim_party_for_workflow},
     },
@@ -57,7 +57,7 @@ use crate::{
         self, AddPartyStep, ChangeThresholdStep, ContractsStep, DarsStep, KickStep, OnboardingStep,
         RotateKeyStep,
         contracts::DarFile,
-        dars::DarListing,
+        dars::{DarListing, recipients},
         signing_keys::{
             KeyClaimError, ensure_survivor_keys_preserved, kick_key_claims,
             known_signing_keys_by_member, members_requiring_key_adoption,
@@ -89,6 +89,39 @@ fn now_secs() -> i64 {
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_secs() as i64)
         .unwrap_or(0)
+}
+
+/// How many later seconds `fresh_instance_name` tries before it gives up.
+const INSTANCE_NAME_ATTEMPTS: i64 = 60;
+
+/// The run name `{base}-{seconds}` for a new run, with the current time or
+/// the first later second that no stored run uses.
+///
+/// A peer ignores a DAR invitation for a run name that it already holds, so a
+/// reused DAR run name hides the new run from every peer. Two runs that start
+/// in the same second would otherwise get the same name.
+async fn fresh_instance_name(db: &SqlitePool, base: &str) -> Result<String> {
+    let now = now_secs();
+    for offset in 0..INSTANCE_NAME_ATTEMPTS {
+        let name = format!("{base}-{}", now + offset);
+        if SchemaRead::get_workflow_run(db, &name).await?.is_none() {
+            return Ok(name);
+        }
+    }
+    Err(anyhow::anyhow!("no free run name for {base}"))
+}
+
+/// The name of a new rotate-key run of the party with `prefix`.
+async fn rotate_key_instance_name(db: &SqlitePool, prefix: &str) -> Result<String> {
+    fresh_instance_name(db, &format!("{prefix}-rotate-key")).await
+}
+
+/// The 500 response for a run name that `fresh_instance_name` cannot pick.
+fn instance_name_error(e: &impl std::fmt::Display) -> HttpResponse {
+    tracing::error!("Failed to pick a run name: {e}");
+    HttpResponse::InternalServerError().json(ErrorResponse {
+        error: "Failed to pick a run name".to_string(),
+    })
 }
 
 /// Insert the coordinator-side `workflow_runs` row for a freshly-started run.
@@ -132,6 +165,7 @@ where
         completed_peers: Vec::new(),
         connected_peers: Vec::new(),
         acs_progress: None,
+        invitation_recipients: Vec::new(),
         dec_party_id,
         prefix: None,
         participants: Vec::new(),
@@ -1250,12 +1284,15 @@ pub async fn start_kick(
 
     // Compute instance name + config up-front so the persisted workflow_runs row
     // can carry the same identifier the coordinator task will use.
-    let timestamp = now_secs();
-    let instance_name = format!("{}-kick-{timestamp}", decentralized_party_id.prefix);
+    let base = format!("{}-kick", decentralized_party_id.prefix);
+    let instance_name = match fresh_instance_name(&data.db, &base).await {
+        Ok(name) => name,
+        Err(e) => return instance_name_error(&e),
+    };
 
     // Register this run in the shared registry. A duplicate `instance_name`
-    // (extremely unlikely given the timestamp) is the only rejection — multiple
-    // distinct kick runs may now proceed concurrently.
+    // is the only rejection — multiple distinct kick runs may now proceed
+    // concurrently.
     let instance = WorkflowInstance::new(
         instance_name.clone(),
         WorkflowKind::Kick,
@@ -1799,8 +1836,11 @@ pub async fn start_add_party(
         .collect();
     invitees.push(new_participant_id.clone());
 
-    let timestamp = now_secs();
-    let instance_name = format!("{}-add-party-{timestamp}", decentralized_party_id.prefix);
+    let base = format!("{}-add-party", decentralized_party_id.prefix);
+    let instance_name = match fresh_instance_name(&data.db, &base).await {
+        Ok(name) => name,
+        Err(e) => return instance_name_error(&e),
+    };
 
     let instance = WorkflowInstance::new(
         instance_name.clone(),
@@ -2213,11 +2253,11 @@ pub async fn start_change_threshold(
         }
     };
 
-    let timestamp = now_secs();
-    let instance_name = format!(
-        "{}-change-threshold-{timestamp}",
-        decentralized_party_id.prefix
-    );
+    let base = format!("{}-change-threshold", decentralized_party_id.prefix);
+    let instance_name = match fresh_instance_name(&data.db, &base).await {
+        Ok(name) => name,
+        Err(e) => return instance_name_error(&e),
+    };
 
     let instance = WorkflowInstance::new(
         instance_name.clone(),
@@ -2601,7 +2641,10 @@ pub async fn start_rotate_key(
         });
     }
 
-    let instance_name = format!("{}-rotate-key-{}", party.prefix, now_secs());
+    let instance_name = match rotate_key_instance_name(&data.db, &party.prefix).await {
+        Ok(name) => name,
+        Err(e) => return instance_name_error(&e),
+    };
     let instance = WorkflowInstance::new(
         instance_name.clone(),
         WorkflowKind::RotateKey,
@@ -3626,11 +3669,11 @@ pub async fn start_contracts(
     }
 
     // Create contracts config from request
-    let timestamp = now_secs();
-    let instance_name = format!(
-        "{}-contracts-{timestamp}",
-        body.decentralized_party_id.prefix
-    );
+    let base = format!("{}-contracts", body.decentralized_party_id.prefix);
+    let instance_name = match fresh_instance_name(&data.db, &base).await {
+        Ok(name) => name,
+        Err(e) => return instance_name_error(&e),
+    };
     let mut contracts_config = workflow::ContractsConfig::new(
         body.decentralized_party_id.clone(),
         body.participant_ids.clone(),
@@ -4290,7 +4333,10 @@ async fn launch_dars(
 
     // Create DARs config from request
     let timestamp = now_secs();
-    let instance_name = format!("dars-distribute-{timestamp}");
+    let instance_name = match fresh_instance_name(&data.db, "dars-distribute").await {
+        Ok(name) => name,
+        Err(e) => return instance_name_error(&e),
+    };
     let instance = WorkflowInstance::new(
         instance_name.clone(),
         WorkflowKind::Dars,
@@ -4374,6 +4420,17 @@ async fn launch_dars(
     drop(launching);
     // The run reads its DARs back from the database once a peer joins.
     drop(bundle);
+    if let Err(e) = recipients::seed(
+        &data.db,
+        &instance_name,
+        &peer_ids,
+        InvitationDelivery::NotSent,
+        timestamp,
+    )
+    .await
+    {
+        tracing::warn!("Could not record the invitation recipients of {instance_name}: {e}");
+    }
 
     let config = data.config.clone();
     let db = data.db.clone();
@@ -4405,29 +4462,12 @@ async fn launch_dars(
     let join_handle = tokio::spawn(async move {
         let _workflow_guard = WorkflowGuard::new(workflows, instance_for_task.clone());
 
-        // Send invites to selected peers before starting coordinator workflow
-        let dar_filenames: Vec<String> = dars_config
-            .dar_files
-            .iter()
-            .map(|f| f.filename.clone())
-            .collect();
-        // Pin the content, not just the name: the invitation the operator sees
-        // carries the hash of the exact bytes the peers will be asked to upload
-        // and vet.
-        let dar_hashes: Vec<String> = dars_config
-            .dar_files
-            .iter()
-            .map(|f| f.hash.clone())
-            .collect();
-        let invite_result = send_dars_invites(
-            &config,
-            &db,
-            &peer_ids,
-            &dar_filenames,
-            &dar_hashes,
-            &dars_config.instance_name,
-        )
-        .await;
+        // Send invites to selected peers before starting coordinator workflow.
+        // A cancel waits for the sends, so its CancelInvite follows them.
+        let invite_result = {
+            let _sending = instance_for_coord.invitation_send.lock().await;
+            send_dars_invites(&config, &db, &peer_ids, &dars_config).await
+        };
         if let Err(e) = invite_result {
             tracing::error!("Failed to send DARs invites: {e}");
             let mut status = dars_state_clone.status.write().await;
@@ -4527,82 +4567,28 @@ pub async fn get_dars_status(data: web::Data<AppState>) -> impl Responder {
     HttpResponse::Ok().json(kind_status(&data, WorkflowKind::Dars).await)
 }
 
-/// Send DARs invites to selected peers using Noise protocol
+/// Send DARs invites to selected peers using Noise protocol, and record each
+/// outcome on the run. A failed delivery leaves the run waiting, and its card
+/// warns the operator. A busy peer aborts the run before it starts.
 async fn send_dars_invites(
     config: &NodeConfig,
     db: &SqlitePool,
     peer_ids: &[CantonId],
-    dar_filenames: &[String],
-    dar_hashes: &[String],
-    instance_name: &str,
+    dars_config: &workflow::DarsConfig,
 ) -> Result {
-    let network_config = NetworkConfig::from_peers(db.get_all_peers().await?);
-    let keypair = NoiseKeypair::from_file(&config.key_file_path()).await?;
-
-    let payload = DarsInvitePayload {
-        dar_filenames: dar_filenames.to_vec(),
-        dar_hashes: dar_hashes.to_vec(),
-        // Carry the member set so the peer card shows the same participant
-        // list the coordinator shows.
-        participants: peer_ids.to_vec(),
-        workflow_instance: Some(instance_name.to_string()),
-    };
-    let payload_bytes = serde_json::to_vec(&payload)?;
-    let invite_message = Message::new(MessageType::InviteDars, payload_bytes);
-
+    let instance_name = &dars_config.instance_name;
+    let sender = dar_invitations::Sender::load(config, db).await?;
+    let invite = dar_invitations::dars_invite_message(dars_config)?;
     for peer_id in peer_ids {
-        let peer = match network_config
-            .peers
-            .iter()
-            .find(|p| &p.participant_id == peer_id)
+        if sender.deliver(db, instance_name, peer_id, &invite).await
+            == dar_invitations::Delivery::Busy
         {
-            Some(p) => p,
-            None => {
-                tracing::warn!("Skipping invite to {peer_id} - peer not found in network config");
-                continue;
-            }
-        };
-
-        if peer.public_key.is_empty() {
-            tracing::warn!("Skipping invite to {peer_id} - no public key configured");
-            continue;
-        }
-
-        let peer_pub_key = match parse_public_key(&peer.public_key) {
-            Ok(pk) => pk,
-            Err(e) => {
-                tracing::warn!("Skipping invite to {peer_id} - invalid public key: {e}");
-                continue;
-            }
-        };
-
-        let psk = keypair.derive_psk(&peer_pub_key);
-        let identity = config.participant_id().to_string();
-
-        tracing::info!(
-            "Sending DARs invite to {peer_id} at {addr}:{port}",
-            addr = peer.address,
-            port = peer.port
-        );
-
-        match send_noise_message(
-            &peer.address,
-            peer.port,
-            &psk,
-            identity.as_bytes(),
-            &invite_message,
-        )
-        .await
-        {
-            Ok(response) => {
-                interpret_invite_reply(peer_id, "DARs", &response)?;
-            }
-            Err(e) => {
-                tracing::error!("Failed to send DARs invite to {peer_id}: {e}");
-            }
+            anyhow::bail!(
+                "Peer {peer_id} is already participating in another workflow; aborting DARs \
+                 before it starts"
+            );
         }
     }
-
     Ok(())
 }
 
@@ -4731,6 +4717,10 @@ async fn cancel_instance(
             ),
         });
     };
+
+    // An invitation send or reconciliation for this run finishes first, so
+    // the CancelInvite below follows every invitation and none is sent after.
+    let _invitation_send = instance.invitation_send.lock().await;
 
     // Take the abort handle FIRST. If it's None we're racing with a start path that
     // hasn't finished setting itself up yet; refuse the cancel rather than mark the
@@ -4915,6 +4905,54 @@ pub async fn cancel_workflow_instance(
     cancel_instance(&data, &instance, label).await
 }
 
+/// Resend the invitation of a DAR run that waits for its peers
+///
+/// The coordinator first asks each recipient that has not joined and has not
+/// answered for good about the invitation. It resends only to a recipient
+/// that reports absence or unknown status. The response says what happened
+/// for each recipient. Repeating the call is safe.
+#[utoipa::path(
+    tag = "Workflows",
+    params(
+        ("instance_name" = String, Path, description = "Workflow run identifier")
+    ),
+    responses(
+        (status = 200, description = "The outcome for each recipient, and the recipient records after the resend", body = InvitationResendResponse),
+        (status = 401, description = "Unauthorized", body = ErrorResponse),
+        (status = 403, description = "Forbidden: admin role required", body = ErrorResponse),
+        (status = 404, description = "Run not found", body = ErrorResponse),
+        (status = 409, description = "The run is not an active DAR run that waits for its peers", body = ErrorResponse),
+        (status = 500, description = "Internal server error", body = ErrorResponse)
+    )
+)]
+#[post("/workflows/{instance_name}/invitations/resend")]
+pub async fn resend_workflow_invitations(
+    http_req: HttpRequest,
+    data: web::Data<AppState>,
+    path: web::Path<String>,
+) -> impl Responder {
+    if let Err(resp) = require_admin(&http_req, data.admin_role.as_deref()) {
+        return resp;
+    }
+    let instance_name = path.into_inner();
+    match dar_invitations::resend(&data.db, &data.config, &data.workflows, &instance_name).await {
+        Ok(response) => HttpResponse::Ok().json(response),
+        Err(dar_invitations::ResendRefusal::NotFound(error)) => {
+            HttpResponse::NotFound().json(ErrorResponse { error })
+        }
+        Err(dar_invitations::ResendRefusal::Conflict(error)) => {
+            HttpResponse::Conflict().json(ErrorResponse { error })
+        }
+        Err(dar_invitations::ResendRefusal::Internal(error)) => {
+            tracing::error!("Failed to resend the invitations of {instance_name}: {error}");
+            HttpResponse::InternalServerError().json(ErrorResponse {
+                error: "Failed to resend the invitations. The node log has the details."
+                    .to_string(),
+            })
+        }
+    }
+}
+
 // ============================================================================
 // Generic workflow_runs endpoints (used by the unified notifications feed)
 // ============================================================================
@@ -4964,6 +5002,25 @@ pub async fn list_workflows(data: web::Data<AppState>) -> impl Responder {
             // The source's progress is live in the open export session, so read
             // it straight from memory rather than from a sampled artefact.
             r.acs_progress = active.acs_export_progress().await;
+        }
+        if r.kind == WorkflowKind::Dars && r.role == WorkflowRole::Coordinator {
+            match recipients::list(&data.db, &r.instance_name).await {
+                Ok(mut records) => {
+                    // A peer that joined accepted, even before its record says so.
+                    for record in &mut records {
+                        if r.connected_peers.contains(&record.participant_id)
+                            && !record.acceptance.is_final()
+                        {
+                            record.acceptance = crate::server::InvitationAcceptance::Accepted;
+                        }
+                    }
+                    r.invitation_recipients = records;
+                }
+                Err(e) => tracing::warn!(
+                    "Could not read the invitation recipients of {}: {e}",
+                    r.instance_name
+                ),
+            }
         }
         if r.acs_progress.is_none() {
             // The target has no registry entry — its side of the transfer runs
@@ -5371,6 +5428,11 @@ pub async fn retry_workflow(
     }
     drop(launching);
     count_run_started(run.kind);
+    if run.kind == WorkflowKind::Dars
+        && let Err(e) = recipients::reopen(&data.db, &instance_name, now_secs()).await
+    {
+        tracing::warn!("Could not reset the invitation records of {instance_name}: {e}");
+    }
 
     // Re-load the row (now InProgress), broadcast RetryWorkflow to the
     // peer cohort, and re-spawn the coordinator task. respawn_coordinator
@@ -5838,6 +5900,7 @@ mod tests {
             completed_peers: Vec::new(),
             connected_peers: Vec::new(),
             acs_progress: None,
+            invitation_recipients: Vec::new(),
             dec_party_id: Some(party.clone()),
             prefix: None,
             participants: Vec::new(),
@@ -7515,6 +7578,7 @@ mod tests {
             completed_peers: Vec::new(),
             connected_peers: Vec::new(),
             acs_progress: None,
+            invitation_recipients: Vec::new(),
             dec_party_id: None,
             prefix: None,
             participants: Vec::new(),
@@ -7820,6 +7884,69 @@ mod tests {
         let mut tx = pool.begin_transaction().await?;
         tx.upsert_workflow_run(run).await?;
         Commitable::commit(tx).await
+    }
+
+    /// A cancelled run keeps its name, so a run that starts in the same
+    /// second gets a later one. The peer guard depends on unique names.
+    #[sqlx::test(migrator = "MIGRATOR")]
+    async fn a_new_run_never_reuses_a_stored_run_name(pool: SqlitePool) -> Result {
+        let now = now_secs();
+        let mut taken = Vec::new();
+        for second in now..now + 3 {
+            let name = format!("p-add-party-{second}");
+            let run = WorkflowRun {
+                status: WorkflowProgress::Cancelled,
+                ..in_progress_run(&name, &pid(40)?)
+            };
+            insert_run(&pool, &run).await?;
+            taken.push(name);
+        }
+        let name = fresh_instance_name(&pool, "p-add-party").await?;
+        assert!(!taken.contains(&name), "{name} reuses a stored run name");
+        let second: i64 = name
+            .strip_prefix("p-add-party-")
+            .ok_or_else(|| anyhow::anyhow!("{name} lost its base"))?
+            .parse()?;
+        assert!(second >= now + 3, "{name} is not after the stored names");
+        Ok(())
+    }
+
+    /// A rotate-key run that starts in the same second as a cancelled one
+    /// gets a later name.
+    #[sqlx::test(migrator = "MIGRATOR")]
+    async fn a_rotate_key_run_never_reuses_a_cancelled_run_name(pool: SqlitePool) -> Result {
+        let now = now_secs();
+        let cancelled = format!("p-rotate-key-{now}");
+        let run = WorkflowRun {
+            kind: WorkflowKind::RotateKey,
+            status: WorkflowProgress::Cancelled,
+            ..in_progress_run(&cancelled, &pid(42)?)
+        };
+        insert_run(&pool, &run).await?;
+
+        let name = rotate_key_instance_name(&pool, "p").await?;
+
+        assert_ne!(name, cancelled);
+        let second: i64 = name
+            .strip_prefix("p-rotate-key-")
+            .ok_or_else(|| anyhow::anyhow!("{name} lost its base"))?
+            .parse()?;
+        assert!(second > now, "{name} is not after the cancelled run");
+        Ok(())
+    }
+
+    #[sqlx::test(migrator = "MIGRATOR")]
+    async fn a_start_fails_when_no_run_name_is_free(pool: SqlitePool) -> Result {
+        let now = now_secs();
+        for second in now..now + INSTANCE_NAME_ATTEMPTS + 5 {
+            insert_run(
+                &pool,
+                &in_progress_run(&format!("p-kick-{second}"), &pid(41)?),
+            )
+            .await?;
+        }
+        assert!(fresh_instance_name(&pool, "p-kick").await.is_err());
+        Ok(())
     }
 
     /// `AppState::for_test` on a migrated database.
@@ -8142,6 +8269,103 @@ mod tests {
             .to_request();
         request.extensions_mut().insert(admin());
         actix_test::call_service(&app, request).await.status()
+    }
+
+    /// An operator cancel waits for an invitation send of the run, so the
+    /// CancelInvite follows every invitation.
+    #[sqlx::test(migrator = "MIGRATOR")]
+    async fn a_cancel_waits_for_an_invitation_send(pool: SqlitePool) -> Result {
+        let kind = WorkflowKind::Dars;
+        let name = "dars-distribute-7";
+        insert_run(
+            &pool,
+            &WorkflowRun {
+                kind,
+                ..in_progress_run(name, &pid(42)?)
+            },
+        )
+        .await?;
+        let data = state_on(pool.clone()).await?;
+        let (run, task) = register_live_run(&data, name, kind).await?;
+
+        let sending = run.invitation_send.lock().await;
+        let cancel = post_cancel(&data, name);
+        tokio::pin!(cancel);
+        let early = tokio::time::timeout(Duration::from_millis(200), &mut cancel).await;
+        assert!(early.is_err(), "the cancel did not wait for the send");
+        assert_eq!(
+            status_of(&pool, name).await?,
+            Some(WorkflowProgress::InProgress)
+        );
+
+        drop(sending);
+        assert_eq!(cancel.await, StatusCode::OK);
+        assert_eq!(
+            status_of(&pool, name).await?,
+            Some(WorkflowProgress::Cancelled)
+        );
+        assert!(task.await.is_err_and(|e| e.is_cancelled()));
+        Ok(())
+    }
+
+    /// POSTs the resend for `instance` as `principal`.
+    async fn post_resend(
+        data: &web::Data<AppState>,
+        instance: &str,
+        principal: Principal,
+    ) -> StatusCode {
+        let app = actix_test::init_service(
+            App::new()
+                .app_data(data.clone())
+                .service(resend_workflow_invitations),
+        )
+        .await;
+        let request = actix_test::TestRequest::post()
+            .uri(&format!("/workflows/{instance}/invitations/resend"))
+            .to_request();
+        request.extensions_mut().insert(principal);
+        actix_test::call_service(&app, request).await.status()
+    }
+
+    /// The resend needs the admin role and a DAR run that waits for its
+    /// peers.
+    #[sqlx::test(migrator = "MIGRATOR")]
+    async fn a_resend_needs_the_admin_role_and_a_waiting_run(pool: SqlitePool) -> Result {
+        let kind = WorkflowKind::Dars;
+        let name = "dars-distribute-8";
+        insert_run(
+            &pool,
+            &WorkflowRun {
+                kind,
+                ..in_progress_run(name, &pid(43)?)
+            },
+        )
+        .await?;
+        let state = Arc::try_unwrap(state_on(pool).await?.into_inner())
+            .map_err(|_| anyhow::anyhow!("a fresh test state has one owner"))?;
+        let data = web::Data::new(AppState {
+            admin_role: Some("decman-admin".to_string()),
+            ..state
+        });
+        let (_run, _task) = register_live_run(&data, name, kind).await?;
+        let operator = Principal {
+            roles: vec!["decman-admin".to_string()],
+            ..admin()
+        };
+
+        assert_eq!(
+            post_resend(&data, name, admin()).await,
+            StatusCode::FORBIDDEN
+        );
+        assert_eq!(
+            post_resend(&data, name, operator.clone()).await,
+            StatusCode::CONFLICT
+        );
+        assert_eq!(
+            post_resend(&data, "dars-distribute-9", operator).await,
+            StatusCode::NOT_FOUND
+        );
+        Ok(())
     }
 
     /// Registers a live run and POSTs the per-instance cancel for it. Returns

@@ -411,6 +411,7 @@ Minimum message size: 6 bytes (type + length with zero payload).
 | 0x0016 | DeclineInvitation | Peer declines an invitation, or reports that it gave up on an accepted run (`abandoned`) |
 | 0x0017 | InviteAddParty | Invite to add a new member to a decentralized party |
 | 0x0018 | InviteChangeThreshold | Invite to change a decentralized party's threshold |
+| 0x001A | QueryInvitationStatus | Coordinator asks a peer what it did with a DAR run's invitation |
 
 **Responses (0x0100 - 0x01FF):** Replies from coordinator or peer.
 
@@ -427,6 +428,7 @@ Minimum message size: 6 bytes (type + length with zero payload).
 | 0x0109 | MemberPartyResponse | Member party (reply to RequestMemberParty) |
 | 0x010A | HealthResponse | Health status (reply to Health) |
 | 0x010B | Busy | Node is busy with another workflow |
+| 0x010C | InvitationStatus | Peer's answer about the invitation (reply to QueryInvitationStatus) |
 
 **Data Transfers (0x0200 - 0x02FF):** Peer data uploads to coordinator.
 

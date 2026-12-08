@@ -10,6 +10,7 @@
 mod assets;
 mod audit;
 mod chain_audit;
+mod dar_invitations;
 mod event_filters;
 mod external_parties;
 mod former_parties;
@@ -816,12 +817,40 @@ impl WorkflowTriggers {
         // its own card. Only a re-send of the SAME run (same id) replaces the
         // existing card; `upsert_pending_invitation` is keyed on `id`, so the
         // upsert alone dedups same-run re-sends without dropping sibling runs.
+        //
+        // A coordinator resends a DAR run's invitation when it cannot
+        // confirm delivery. If this node already answered that run, the
+        // resend changes nothing: an accepted or declined invitation never
+        // becomes pending again. Only DAR invitations are resent, and only
+        // DAR run names are unique per run. Other kinds keep the plain
+        // upsert, because a party creation reuses `{prefix}-creation` for
+        // each attempt. Legacy ids carry no run and keep the upsert too.
+        let guarded = invitation.invitation_type == InvitationType::Dars
+            && invitation.workflow_instance.is_some();
         match self.db.begin_transaction().await {
             Ok(mut tx) => {
-                if let Err(e) = tx.upsert_pending_invitation(&invitation).await {
-                    tracing::warn!("Failed to persist pending invitation: {e}");
-                } else if let Err(e) = Commitable::commit(tx).await {
-                    tracing::warn!("Failed to commit pending invitation: {e}");
+                let stored = if guarded {
+                    tx.insert_pending_invitation_unless_handled(&invitation)
+                        .await
+                } else {
+                    tx.upsert_pending_invitation(&invitation)
+                        .await
+                        .map(|()| true)
+                };
+                match stored {
+                    Ok(true) => {
+                        if let Err(e) = Commitable::commit(tx).await {
+                            tracing::warn!("Failed to commit pending invitation: {e}");
+                        }
+                    }
+                    Ok(false) => {
+                        tracing::info!(
+                            "Ignored invitation {id}: this node already handled it",
+                            id = invitation.id
+                        );
+                        return;
+                    }
+                    Err(e) => tracing::warn!("Failed to persist pending invitation: {e}"),
                 }
             }
             Err(e) => tracing::warn!("Failed to begin tx for pending invitation: {e}"),
@@ -1333,6 +1362,13 @@ pub async fn start_server(
         last_seen.clone(),
     )
     .await;
+    // A DAR run resumed at WaitingForPeers cannot tell whether its invitations
+    // reached the peers, so ask them.
+    tokio::spawn(dar_invitations::reconcile_waiting_runs(
+        db.clone(),
+        config.clone(),
+        workflows.clone(),
+    ));
 
     // Start heartbeat background task (pings peers, listens for invites, and
     // routes workflow commands to the matching coordinator run).
@@ -1645,6 +1681,7 @@ pub async fn start_server(
             .service(handlers::dismiss_workflow)
             .service(handlers::retry_workflow)
             .service(handlers::cancel_workflow_instance)
+            .service(handlers::resend_workflow_invitations)
             .service(handlers::get_key_status)
             .service(handlers::check_kms_signing)
             .service(handlers::get_invitations)
@@ -2291,10 +2328,35 @@ async fn handle_incoming_connection(
                             // its coordinator's run name). The registry lock is
                             // held only long enough to clone the handle out —
                             // never across the await.
-                            let active = triggers.workflows.route(&msg.instance);
+                            let routed =
+                                triggers.workflows.route_instance(&msg.instance).and_then(|i| {
+                                    let active =
+                                        i.active.read().unwrap_or_else(|e| e.into_inner()).clone();
+                                    active.map(|wf| (i, wf))
+                                });
                             let peer = peer_id_str.as_deref().and_then(|s| CantonId::parse(s).ok());
-                            let resp = match (active, peer) {
-                                (Some(wf), Some(pid)) => {
+                            let resp = match (routed, peer) {
+                                (Some((instance, wf)), Some(pid))
+                                    if msg.msg_type == MessageType::DeclineInvitation
+                                        && instance.kind == WorkflowKind::Dars =>
+                                {
+                                    // A decline fails the DAR run and sends
+                                    // CancelInvite to the other peers. It waits
+                                    // for an invitation send of the run, so no
+                                    // invitation follows the CancelInvite. The
+                                    // task outlives this connection, because
+                                    // the peer may stop waiting for the reply.
+                                    tokio::spawn(async move {
+                                        let _sending = instance.invitation_send.lock().await;
+                                        if let Err(e) = wf.handle_command(pid, msg).await {
+                                            tracing::warn!(
+                                                "Could not handle an invitation decline: {e}"
+                                            );
+                                        }
+                                    });
+                                    Message::new_empty(MessageType::Ack)
+                                }
+                                (Some((_, wf)), Some(pid)) => {
                                     wf.handle_command(pid, msg).await.unwrap_or_else(|e| {
                                         Message::new(
                                             MessageType::Error,
@@ -2458,6 +2520,19 @@ async fn handle_incoming_connection(
                             return Ok(Response::builder()
                                 .status(StatusCode::OK)
                                 .body(Body::from(ack.to_bytes()))
+                                .unwrap());
+                        }
+                        MessageType::QueryInvitationStatus => {
+                            let reply = dar_invitations::answer_status_query(
+                                &triggers.db,
+                                &triggers.pending_invitations,
+                                peer_pubkey_hex.as_deref(),
+                                &msg.payload,
+                            )
+                            .await;
+                            return Ok(Response::builder()
+                                .status(StatusCode::OK)
+                                .body(Body::from(reply.to_bytes()))
                                 .unwrap());
                         }
                         MessageType::CancelInvite => {
@@ -3307,6 +3382,7 @@ mod tests {
                 completed_peers: Vec::new(),
                 connected_peers: Vec::new(),
                 acs_progress: None,
+                invitation_recipients: Vec::new(),
                 dec_party_id: None,
                 prefix: None,
                 participants: Vec::new(),

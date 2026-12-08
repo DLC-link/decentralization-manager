@@ -29,33 +29,35 @@ pub use common::api::{
     ExternalPartyUnhostResponse, FormerPartiesResponse, FormerParty, GovernanceState,
     GovernanceStateResponse, GovernanceType, GrantRightsRequest, GrantRightsResponse,
     HandledInvitationsResponse, HideConfirmationsRequest, InstrumentInfo, InstrumentsResponse,
-    InvitationActionRequest, KeyStatusResponse, KickInvitePayload, KickRequest,
-    KmsSignCheckResponse, KnownMember, KnownMembersResponse, LocalPartyAdoptExecuteRequest,
-    LocalPartyAdoptRequest, MessageResponse, MissingEdgeKind, MissingPeerEdge, NetworkInfo,
-    OnboardingInvitePayload, OnboardingMeshErrorResponse, OnboardingRequest, OpenMiningRoundInfo,
-    OperatorInfo, PartyAuthStatus, PartyConfigRequest, PartyConfigResponse,
-    PendingInvitationsResponse, ProposalSummary, ProposalsPageResponse, ProviderConfigurationInfo,
-    ProviderConfigurationsResponse, ProviderServiceInfo, ProviderServicesResponse,
-    PurgeFormerPartyRequest, PurgePreview, PurgeStatus, ReconnectFormerPartyRequest,
-    RegistrarServiceInfo, RegistrarServiceRequestInfo, RegistrarServiceRequestsResponse,
-    RegistrarServicesResponse, RequestDarPayload, ResponseSource, RightsStatus,
-    RotateKeyInvitePayload, RotateKeyRequest, SuccessResponse, TenantAcsBlockResponse,
-    TenantAcsImportRequest, TenantAcsImportResponse, TenantAddHostsExecuteRequest,
-    TenantAddHostsExecuteResponse, TenantAddHostsPrepareResponse, TenantAddHostsPublishRequest,
-    TenantAddHostsRequest, TenantAddHostsStageResponse, TenantCallAuditResponse,
-    TenantExecuteRequest, TenantExecuteResponse, TenantPartyStateResponse, TenantPrepareRequest,
-    TenantPrepareResponse, TenantThresholdExecuteRequest, TenantThresholdRequest,
-    TenantUnhostRequest, TransferFactoriesResponse, TransferFactoryInfo,
+    InvitationActionRequest, InvitationResendOutcome, InvitationResendResponse,
+    InvitationResendResult, InvitationStatusQuery, InvitationStatusReply, KeyStatusResponse,
+    KickInvitePayload, KickRequest, KmsSignCheckResponse, KnownMember, KnownMembersResponse,
+    LocalPartyAdoptExecuteRequest, LocalPartyAdoptRequest, MessageResponse, MissingEdgeKind,
+    MissingPeerEdge, NetworkInfo, OnboardingInvitePayload, OnboardingMeshErrorResponse,
+    OnboardingRequest, OpenMiningRoundInfo, OperatorInfo, PartyAuthStatus, PartyConfigRequest,
+    PartyConfigResponse, PendingInvitationsResponse, ProposalSummary, ProposalsPageResponse,
+    ProviderConfigurationInfo, ProviderConfigurationsResponse, ProviderServiceInfo,
+    ProviderServicesResponse, PurgeFormerPartyRequest, PurgePreview, PurgeStatus,
+    ReconnectFormerPartyRequest, RegistrarServiceInfo, RegistrarServiceRequestInfo,
+    RegistrarServiceRequestsResponse, RegistrarServicesResponse, RequestDarPayload, ResponseSource,
+    RightsStatus, RotateKeyInvitePayload, RotateKeyRequest, SuccessResponse,
+    TenantAcsBlockResponse, TenantAcsImportRequest, TenantAcsImportResponse,
+    TenantAddHostsExecuteRequest, TenantAddHostsExecuteResponse, TenantAddHostsPrepareResponse,
+    TenantAddHostsPublishRequest, TenantAddHostsRequest, TenantAddHostsStageResponse,
+    TenantCallAuditResponse, TenantExecuteRequest, TenantExecuteResponse, TenantPartyStateResponse,
+    TenantPrepareRequest, TenantPrepareResponse, TenantThresholdExecuteRequest,
+    TenantThresholdRequest, TenantUnhostRequest, TransferFactoriesResponse, TransferFactoryInfo,
     TransferPreapprovalsResponse, UnhostAuditResponse, UserServiceInfo, UserServicesResponse,
     WorkflowResponse, WorkflowRunsResponse, WorkflowStatusResponse,
 };
 pub use common::types::{
     AcsTransferProgress, AuditLogEntry, AuthConfigResponse, ConnectionStatus, ContractInfo,
     DecentralizedParty, ExpectedPackageVersion, ExpectedVersionsResponse, HandledInvitation,
-    InvitationOutcome, InvitationType, NonHostingOwner, PackageInfo, ParticipantInfo,
-    ParticipantStatus, ParticipantsStatusResponse, PartyMetadata, PeerErrorKind,
-    PeerPackageComparison, PeerPackageResult, PendingInvitation, Permission, VettedPackageInfo,
-    WorkflowKind, WorkflowProgress, WorkflowRole, WorkflowRun,
+    InvitationAcceptance, InvitationDelivery, InvitationOutcome, InvitationRecipient,
+    InvitationType, NonHostingOwner, PackageInfo, ParticipantInfo, ParticipantStatus,
+    ParticipantsStatusResponse, PartyMetadata, PeerErrorKind, PeerPackageComparison,
+    PeerPackageResult, PendingInvitation, Permission, VettedPackageInfo, WorkflowKind,
+    WorkflowProgress, WorkflowRole, WorkflowRun,
 };
 pub use decman_lib::catalog::types::{
     AcceptTransferDetails, AppRewardBeneficiary, BillingParams, RewardBeneficiary,
@@ -149,6 +151,11 @@ pub struct WorkflowInstance {
     /// transactions leaves the party half-migrated. The cancel holds it too,
     /// so a write that starts after a cancel finds the run cancelled.
     pub topology_write: tokio::sync::Mutex<()>,
+    /// Held while the coordinator sends or reconciles this run's invitations.
+    /// A cancel, and a DAR decline, take it before they end the run and send
+    /// `CancelInvite`, so an invitation either reaches a recipient before the
+    /// `CancelInvite`, or is never sent.
+    pub invitation_send: tokio::sync::Mutex<()>,
 }
 
 impl WorkflowInstance {
@@ -161,6 +168,7 @@ impl WorkflowInstance {
             http: Arc::new(HttpWorkflowState::new()),
             active: StdRwLock::new(None),
             topology_write: tokio::sync::Mutex::new(()),
+            invitation_send: tokio::sync::Mutex::new(()),
         })
     }
 
@@ -281,17 +289,22 @@ impl WorkflowRegistry {
     /// no-key traffic (the wire break forces lockstep upgrades), so the
     /// exposure is one resume window per legacy row.
     pub fn route(&self, instance_name: &str) -> Option<ActiveWorkflow> {
+        self.route_instance(instance_name)
+            .and_then(|i| i.active.read().unwrap_or_else(|e| e.into_inner()).clone())
+    }
+
+    /// The run instance that [`Self::route`] routes a command to, by the same
+    /// rules.
+    pub fn route_instance(&self, instance_name: &str) -> Option<Arc<WorkflowInstance>> {
         let guard = self.inner.read().unwrap_or_else(|e| e.into_inner());
         if !instance_name.is_empty() {
-            return guard
-                .get(instance_name)
-                .and_then(|i| i.active.read().unwrap_or_else(|e| e.into_inner()).clone());
+            return guard.get(instance_name).cloned();
         }
         // Empty key: fall back to the sole active run, if exactly one.
         let mut actives = guard
             .values()
-            .filter_map(|i| i.active.read().unwrap_or_else(|e| e.into_inner()).clone());
-        let first = actives.next();
+            .filter(|i| i.active.read().unwrap_or_else(|e| e.into_inner()).is_some());
+        let first = actives.next().cloned();
         match actives.next() {
             Some(_) => None,
             None => first,
@@ -1393,6 +1406,7 @@ mod tests {
             completed_peers: vec![peer_a],
             connected_peers: vec![peer_b],
             acs_progress: None,
+            invitation_recipients: Vec::new(),
             dec_party_id: Some(CantonId::parse(&dec_party_id_str).unwrap()),
             prefix: None,
             participants: Vec::new(),

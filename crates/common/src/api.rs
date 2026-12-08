@@ -16,8 +16,9 @@ use serde::{Deserialize, Serialize};
 use crate::{
     canton_id::CantonId,
     types::{
-        AuditLogEntry, DecentralizedParty, HandledInvitation, PendingInvitation, Permission,
-        WorkflowKind, WorkflowProgress, WorkflowRun,
+        AuditLogEntry, DecentralizedParty, HandledInvitation, InvitationAcceptance,
+        InvitationRecipient, PendingInvitation, Permission, WorkflowKind, WorkflowProgress,
+        WorkflowRun,
     },
 };
 
@@ -1213,6 +1214,74 @@ pub struct DarsInvitePayload {
     /// The coordinator's run instance name (see `OnboardingInvitePayload`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub workflow_instance: Option<String>,
+}
+
+/// Coordinator -> receiver: what did you do with my invitation for this run?
+/// Payload of a `QueryInvitationStatus` Noise message. The receiver scopes
+/// the lookup to the authenticated sender.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+#[cfg_attr(feature = "typegen", derive(ts_rs::TS), ts(optional_fields))]
+pub struct InvitationStatusQuery {
+    pub kind: WorkflowKind,
+    /// The coordinator's run instance name, as the invitation carried it.
+    pub workflow_instance: String,
+    /// Unix seconds when the coordinator created the run, by its own clock.
+    /// The receiver reports absence only when its history reaches back past
+    /// this time.
+    pub created_at: i64,
+}
+
+/// Receiver -> coordinator: the answer to an `InvitationStatusQuery`.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+#[cfg_attr(feature = "typegen", derive(ts_rs::TS), ts(optional_fields))]
+pub struct InvitationStatusReply {
+    pub status: InvitationAcceptance,
+}
+
+/// Response of `POST /workflows/{instance_name}/invitations/resend`.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+#[cfg_attr(feature = "typegen", derive(ts_rs::TS), ts(optional_fields))]
+pub struct InvitationResendResponse {
+    /// The recipient records after the resend.
+    pub recipients: Vec<InvitationRecipient>,
+    /// What the resend did for each expected recipient of the run.
+    pub results: Vec<InvitationResendResult>,
+}
+
+/// What a resend did for one recipient.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+#[cfg_attr(feature = "typegen", derive(ts_rs::TS), ts(optional_fields))]
+pub struct InvitationResendResult {
+    pub participant_id: CantonId,
+    pub outcome: InvitationResendOutcome,
+}
+
+/// The outcome of a resend for one recipient. Only `Delivered` means that the
+/// coordinator sent the invitation again and the recipient acknowledged it.
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+#[cfg_attr(feature = "typegen", derive(ts_rs::TS), ts(optional_fields))]
+#[serde(rename_all = "snake_case")]
+pub enum InvitationResendOutcome {
+    /// The recipient acknowledged the resent invitation.
+    Delivered,
+    /// The resent invitation did not reach the recipient. The recipient
+    /// record holds the error.
+    Failed,
+    /// The recipient reports that it still holds the invitation, so the
+    /// coordinator sent nothing.
+    StillPending,
+    /// The recipient answered for good, so the coordinator sent nothing.
+    Answered,
+    /// The recipient joined the run, so the coordinator sent nothing.
+    Joined,
+    /// The run stopped waiting for its peers before the coordinator reached
+    /// this recipient, so it sent nothing.
+    NotSent,
 }
 
 /// Peer -> coordinator: "send me this DAR of that run, I want to read it

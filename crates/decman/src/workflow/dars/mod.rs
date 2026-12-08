@@ -2,6 +2,7 @@ pub mod bundle;
 pub mod config;
 pub mod coordinator;
 pub mod peer;
+pub mod recipients;
 
 #[cfg(test)]
 mod peer_tests;

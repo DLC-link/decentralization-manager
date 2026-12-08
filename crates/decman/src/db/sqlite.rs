@@ -878,6 +878,25 @@ async fn write_invitation(
 ) -> Result {
     let row = PendingInvitationRow::from_domain(inv)?;
 
+    // The replacement loses an answer that the row may hold.
+    sqlx::query(
+        r"
+        UPDATE invitation_history_floor
+        SET complete_after = MAX(complete_after, (
+            SELECT handled_at FROM pending_invitations
+            WHERE id = ? AND status != 'pending' AND handled_at IS NOT NULL
+        ))
+        WHERE EXISTS (
+            SELECT 1 FROM pending_invitations
+            WHERE id = ? AND status != 'pending' AND handled_at IS NOT NULL
+        )
+        ",
+    )
+    .bind(&row.id)
+    .bind(&row.id)
+    .execute(&mut *conn)
+    .await?;
+
     sqlx::query(
         r"
         INSERT OR REPLACE INTO pending_invitations (
@@ -1551,6 +1570,94 @@ impl Commitable for sqlx::Transaction<'static, sqlx::Sqlite> {
         write_invitation(self, inv, "pending", None).await
     }
 
+    async fn insert_pending_invitation_unless_handled(
+        &mut self,
+        inv: &PendingInvitation,
+    ) -> Result<bool> {
+        let row = PendingInvitationRow::from_domain(inv)?;
+        // One statement, so an accept or a cancel cannot slip between the
+        // check and the write.
+        let result = sqlx::query(
+            r"
+            INSERT INTO pending_invitations (
+                id,
+                invitation_type,
+                coordinator_pubkey,
+                received_at,
+                prefix,
+                participants,
+                dar_filenames,
+                dar_hashes,
+                kicked_participant,
+                kicked_owner_key,
+                rotated_key,
+                new_participant,
+                new_threshold,
+                previous_threshold,
+                confirmation_threshold,
+                dec_party_id,
+                package_names,
+                contract_intents,
+                workflow_instance,
+                status,
+                handled_at
+            )
+            SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', NULL
+            WHERE NOT EXISTS (
+                SELECT 1 FROM workflow_runs
+                WHERE role = ? AND kind = ? AND coordinator_pubkey = ?
+                    AND coordinator_instance = ?
+            )
+            ON CONFLICT (id) DO UPDATE SET
+                invitation_type = excluded.invitation_type,
+                received_at = excluded.received_at,
+                prefix = excluded.prefix,
+                participants = excluded.participants,
+                dar_filenames = excluded.dar_filenames,
+                dar_hashes = excluded.dar_hashes,
+                kicked_participant = excluded.kicked_participant,
+                kicked_owner_key = excluded.kicked_owner_key,
+                rotated_key = excluded.rotated_key,
+                new_participant = excluded.new_participant,
+                new_threshold = excluded.new_threshold,
+                previous_threshold = excluded.previous_threshold,
+                confirmation_threshold = excluded.confirmation_threshold,
+                dec_party_id = excluded.dec_party_id,
+                package_names = excluded.package_names,
+                contract_intents = excluded.contract_intents,
+                workflow_instance = excluded.workflow_instance
+            WHERE pending_invitations.status = 'pending'
+            ",
+        )
+        .bind(&row.id)
+        .bind(&row.invitation_type)
+        .bind(&row.coordinator_pubkey)
+        .bind(row.received_at)
+        .bind(&row.prefix)
+        .bind(&row.participants)
+        .bind(&row.dar_filenames)
+        .bind(&row.dar_hashes)
+        .bind(&row.kicked_participant)
+        .bind(&row.kicked_owner_key)
+        .bind(&row.rotated_key)
+        .bind(&row.new_participant)
+        .bind(row.new_threshold)
+        .bind(row.previous_threshold)
+        .bind(row.confirmation_threshold)
+        .bind(&row.dec_party_id)
+        .bind(&row.package_names)
+        .bind(&row.contract_intents)
+        .bind(&row.workflow_instance)
+        .bind(WorkflowRole::Peer.as_str())
+        .bind(WorkflowKind::from(inv.invitation_type).as_str())
+        .bind(&row.coordinator_pubkey)
+        .bind(&row.workflow_instance)
+        .execute(&mut **self)
+        .await?;
+
+        Ok(result.rows_affected() > 0)
+    }
+
     async fn insert_handled_invitation(
         &mut self,
         inv: &PendingInvitation,
@@ -1605,6 +1712,37 @@ impl Commitable for sqlx::Transaction<'static, sqlx::Sqlite> {
     }
 
     async fn prune_handled_invitations(&mut self, keep: i64) -> Result<u64> {
+        let keep = keep.max(0);
+        // Record the newest answer that the prune deletes, so the history
+        // never claims to hold it.
+        sqlx::query(
+            r"
+            UPDATE invitation_history_floor
+            SET complete_after = MAX(complete_after, (
+                SELECT MAX(handled_at) FROM pending_invitations
+                WHERE status != 'pending' AND id NOT IN (
+                    SELECT id FROM pending_invitations
+                    WHERE status != 'pending'
+                    ORDER BY handled_at DESC, id ASC
+                    LIMIT ?
+                )
+            ))
+            WHERE EXISTS (
+                SELECT 1 FROM pending_invitations
+                WHERE status != 'pending' AND handled_at IS NOT NULL AND id NOT IN (
+                    SELECT id FROM pending_invitations
+                    WHERE status != 'pending'
+                    ORDER BY handled_at DESC, id ASC
+                    LIMIT ?
+                )
+            )
+            ",
+        )
+        .bind(keep)
+        .bind(keep)
+        .execute(&mut **self)
+        .await?;
+
         let result = sqlx::query(
             r"
             DELETE FROM pending_invitations
@@ -1616,7 +1754,7 @@ impl Commitable for sqlx::Transaction<'static, sqlx::Sqlite> {
             )
             ",
         )
-        .bind(keep.max(0))
+        .bind(keep)
         .execute(&mut **self)
         .await?;
 
@@ -4302,6 +4440,66 @@ mod tests {
         Ok(())
     }
 
+    async fn history_floor(pool: &SqlitePool) -> Result<i64> {
+        Ok(
+            sqlx::query_scalar("SELECT complete_after FROM invitation_history_floor")
+                .fetch_one(pool)
+                .await?,
+        )
+    }
+
+    async fn set_history_floor(pool: &SqlitePool, value: i64) -> Result {
+        sqlx::query("UPDATE invitation_history_floor SET complete_after = ?")
+            .bind(value)
+            .execute(pool)
+            .await?;
+        Ok(())
+    }
+
+    /// A prune records the newest answer that it deletes.
+    #[sqlx::test(migrator = "MIGRATOR")]
+    async fn test_prune_records_the_newest_lost_answer(pool: SqlitePool) -> Result {
+        set_history_floor(&pool, 0).await?;
+        let invitations: Vec<_> = (0..4)
+            .map(|i| test_invitation(&format!("inv-{i}"), "coord-1", 1000))
+            .collect();
+        save_invitations(&pool, &invitations).await?;
+        for (i, handled_at) in [(0, 5003), (1, 5001), (2, 5002)] {
+            mark_handled(
+                &pool,
+                &format!("inv-{i}"),
+                InvitationOutcome::Declined,
+                handled_at,
+            )
+            .await?;
+        }
+
+        let mut tx = pool.begin_transaction().await?;
+        assert_eq!(tx.prune_handled_invitations(3).await?, 0);
+        assert_eq!(tx.prune_handled_invitations(1).await?, 2);
+        Commitable::commit(tx).await?;
+
+        assert_eq!(history_floor(&pool).await?, 5002);
+        Ok(())
+    }
+
+    /// A write that replaces an answered invitation loses the answer, so the
+    /// floor moves to the answer's time. A write over a pending one does not.
+    #[sqlx::test(migrator = "MIGRATOR")]
+    async fn test_replacing_an_answer_moves_the_history_floor(pool: SqlitePool) -> Result {
+        set_history_floor(&pool, 0).await?;
+        let invitation = test_invitation("inv-1", "coord-1", 1000);
+        save_invitations(&pool, std::slice::from_ref(&invitation)).await?;
+        save_invitations(&pool, std::slice::from_ref(&invitation)).await?;
+        assert_eq!(history_floor(&pool).await?, 0);
+
+        mark_handled(&pool, "inv-1", InvitationOutcome::Declined, 5000).await?;
+        save_invitations(&pool, &[invitation]).await?;
+
+        assert_eq!(history_floor(&pool).await?, 5000);
+        Ok(())
+    }
+
     #[sqlx::test(migrator = "MIGRATOR")]
     async fn test_contracts_pending_invitation_roundtrip(pool: SqlitePool) -> Result {
         // A Contracts invite carries dec party + member set + package names so
@@ -4401,6 +4599,7 @@ mod tests {
             completed_peers: Vec::new(),
             connected_peers: Vec::new(),
             acs_progress: None,
+            invitation_recipients: Vec::new(),
             dec_party_id: None,
             prefix: None,
             participants: Vec::new(),

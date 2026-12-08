@@ -196,6 +196,7 @@ pub(crate) async fn insert_peer_run(
         completed_peers: Vec::new(),
         connected_peers: Vec::new(),
         acs_progress: None,
+        invitation_recipients: Vec::new(),
         // Kick + contracts invites carry the target dec party; others don't.
         dec_party_id: invitation.dec_party_id.clone(),
         prefix: None,

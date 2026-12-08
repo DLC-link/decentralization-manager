@@ -21,7 +21,7 @@ use crate::{
     db::schema::{Commitable, SchemaWrite},
     error::Result,
     noise::MessageType,
-    server::WorkflowKind,
+    server::{InvitationAcceptance, WorkflowKind},
     workflow::{
         party_replication::pipe::{ExportSession, PipeBlock},
         storage::WorkflowStorage,
@@ -396,9 +396,10 @@ impl<S: WorkflowStep + 'static> WorkflowState<S> {
             return;
         }
 
-        {
+        let joined = {
             let mut connected = self.connected_peers.write().await;
-            if connected.insert(peer_id.clone()) {
+            let joined = connected.insert(peer_id.clone());
+            if joined {
                 tracing::info!(
                     "Peer connected: {peer_id} ({}/{}, need {} to start)",
                     connected.len(),
@@ -406,6 +407,12 @@ impl<S: WorkflowStep + 'static> WorkflowState<S> {
                     self.peers_quorum()
                 );
             }
+            joined
+        };
+        // A peer polls only after it accepted the invitation.
+        if joined && S::kind() == WorkflowKind::Dars {
+            self.record_acceptance(&peer_id, InvitationAcceptance::Accepted)
+                .await;
         }
         // Re-evaluate on every poll, not just the first connect: peers keep
         // polling while they wait, so this re-checks a gate that became
@@ -520,6 +527,29 @@ impl<S: WorkflowStep + 'static> WorkflowState<S> {
             self.persist_step_progress(next_step, Vec::new()).await;
         } else {
             tracing::info!("Workflow complete!");
+        }
+    }
+
+    /// Record a recipient's answer to this run's invitation. Only DAR runs
+    /// keep recipient records.
+    pub async fn record_acceptance(&self, peer_id: &CantonId, acceptance: InvitationAcceptance) {
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_secs() as i64);
+        if let Err(e) = crate::workflow::dars::recipients::record_acceptance(
+            &self.db,
+            &self.instance_name,
+            peer_id,
+            acceptance,
+            now,
+        )
+        .await
+        {
+            tracing::warn!(
+                "Could not record {peer_id} as {} for {}: {e}",
+                acceptance.as_str(),
+                self.instance_name
+            );
         }
     }
 
