@@ -1,0 +1,210 @@
+-- Copyright (c) 2026 DLC-Link, Inc. and/or its affiliates. All rights reserved.
+-- SPDX-License-Identifier: Apache-2.0
+
+-- | A stand-in coordination contract for the DecMan dApp until a shared
+-- coordination package exists.
+--
+-- The owners of a future shared party collect their signatures over one
+-- payload on this contract instead of exchanging them off-ledger. The
+-- contract is not a security boundary: it stores signatures as opaque text
+-- and never verifies them. Canton verifies every signature and threshold
+-- when the payload is submitted.
+module DecMan.MultiSigProposal where
+
+import DA.List (unique)
+import DA.Optional (fromSome, isNone, isSome)
+import DA.Time (isLedgerTimeGT)
+import Splice.Util (require)
+
+-- | What the payload is, which decides how it is submitted once complete.
+data PayloadKind
+  = PartyCreation
+      -- ^ Topology transactions that create the party. Every owner signs.
+  | LedgerTransaction
+      -- ^ A prepared transaction to submit as the party.
+  | TopologyChange
+      -- ^ Topology transactions that change an existing party.
+  deriving (Eq, Show)
+
+-- | An owner whose signature the proposal collects.
+data Signer = Signer
+  with
+    party : Party
+      -- ^ The owner's own party, which signs the coordination transactions.
+    publicKey : Text
+      -- ^ The key the owner signs the payload with.
+    participant : Text
+      -- ^ The id of the participant that hosts the owner.
+  deriving (Eq, Show)
+
+-- | The thresholds and covalidators of a party being created. They repeat
+-- what the payload holds, for display and validation.
+data CreationParams = CreationParams
+  with
+    signingThreshold : Int
+    namespaceThreshold : Int
+    confirmationThreshold : Int
+    covalidators : [Text]
+      -- ^ Ids of the hosting participants that are not an owner's participant.
+  deriving (Eq, Show)
+
+-- | One signer's signature over the payload.
+data ProposalSignature = ProposalSignature
+  with
+    signer : Party
+    publicKey : Text
+      -- ^ The key the signature was made with, copied from the signer set.
+    signature : Text
+      -- ^ Opaque to this contract, which never verifies it.
+  deriving (Eq, Show)
+
+-- | Collects the signers' signatures over one payload.
+--
+-- The initiator signs the contract alone and creates it with their own
+-- signature included, so each owner approves one transaction in total.
+-- Covalidators and the subject party are not stakeholders: covalidators
+-- learn of a new party from the topology, and the subject party cannot act
+-- without the signatures collected here.
+template MultiSigProposal
+  with
+    initiator : Party
+    kind : PayloadKind
+    payload : [Text]
+      -- ^ Base64 topology transactions, or a prepared transaction, exactly
+      -- as the wallet decodes them. A wallet cannot relate a bare hash to
+      -- its content, so the payload is stored whole.
+    synchronizerId : Text
+    subjectParty : Text
+      -- ^ Text, because the party of a PartyCreation does not exist yet.
+    signers : [Signer]
+      -- ^ In owner order.
+    threshold : Int
+      -- ^ The number of signatures that completes the proposal.
+    creation : Optional CreationParams
+      -- ^ Required for a PartyCreation.
+    deadline : Time
+      -- ^ After this time any signer may close the proposal.
+    signatures : [ProposalSignature]
+    rejections : [Party]
+      -- ^ Signers who declined.
+    completedBy : Optional Party
+      -- ^ The signer whose signature met the threshold. For a
+      -- LedgerTransaction, the owner who executes it by default.
+  where
+    signatory initiator
+    observer map (.party) signers
+
+    ensure
+      let parties = map (.party) signers
+          signedBy = map (.signer) signatures
+          keyOf party = (.publicKey) <$> find (\s -> s.party == party) signers
+      in and
+        [ initiator `elem` parties
+        , unique parties
+        , unique (map (.publicKey) signers)
+        , 1 <= threshold && threshold <= length signers
+        , kind /= PartyCreation || (threshold == length signers && isSome creation)
+        , all (\sig -> keyOf sig.signer == Some sig.publicKey) signatures
+        , unique signedBy
+        , all (`elem` parties) rejections && unique rejections
+        , not (any (`elem` rejections) signedBy)
+        , length signers - length rejections >= threshold
+        , isSome completedBy == (length signatures >= threshold)
+        , optional True (`elem` signedBy) completedBy
+        ]
+
+    -- | Adds the signer's signature and recreates the proposal, completed by
+    -- this signer if the signature meets the threshold. Two signers acting
+    -- at once contend, and one retries with the same payload signature.
+    --
+    -- The deadline is enforced by the dApp, not here. Checking it would cap
+    -- the transaction's ledger time at the deadline, and the owners' wallets
+    -- refuse a transaction whose time window reaches that far ahead.
+    choice MultiSigProposal_Sign : MultiSigProposal_Sign_Result
+      with
+        signer : Party
+        signature : Text
+          -- ^ The signer's signature over the payload.
+      controller signer
+      do
+        entry <- mustBeOpenFor this signer
+        let newSignatures = signatures <> [ProposalSignature with signer; publicKey = entry.publicKey; signature]
+        proposalCid <- create this with
+          signatures = newSignatures
+          completedBy = if length newSignatures >= threshold then Some signer else None
+        pure MultiSigProposal_Sign_Result with proposalCid
+
+    -- | Records the signer's rejection. Once the threshold can no longer be
+    -- met the proposal is archived without being recreated; for a
+    -- PartyCreation that is the first rejection.
+    choice MultiSigProposal_Reject : MultiSigProposal_Reject_Result
+      with
+        signer : Party
+      controller signer
+      do
+        _ <- mustBeOpenFor this signer
+        let newRejections = rejections <> [signer]
+        proposalCid <-
+          if length signers - length newRejections < threshold
+            then pure None
+            else Some <$> create this with rejections = newRejections
+        pure MultiSigProposal_Reject_Result with proposalCid
+
+    -- | Archives the proposal before it completes.
+    choice MultiSigProposal_Withdraw : MultiSigProposal_Withdraw_Result
+      controller initiator
+      do
+        require "Proposal is not completed" (isNone completedBy)
+        pure MultiSigProposal_Withdraw_Result
+
+    -- | Archives a proposal that is past its deadline, or completed. A
+    -- completed PartyCreation is not closed early, because it is the owners'
+    -- record of the party.
+    choice MultiSigProposal_Close : MultiSigProposal_Close_Result
+      with
+        signer : Party
+      controller signer
+      do
+        require "Party is a signer" (signer `elem` map (.party) signers)
+        -- Time is read only when it decides the outcome, and only as a lower
+        -- bound. getTime would fix ledger time at preparation, so a slow
+        -- wallet approval would fail; a false isLedgerTimeGT would cap ledger
+        -- time at the deadline, which the owners' wallets refuse.
+        closable <-
+          if isSome completedBy && kind /= PartyCreation
+            then pure True
+            else isLedgerTimeGT deadline
+        require "Deadline has passed, or the proposal is completed and not a PartyCreation" closable
+        pure MultiSigProposal_Close_Result
+
+-- | Guards shared by Sign and Reject. Returns the signer's entry.
+mustBeOpenFor : MultiSigProposal -> Party -> Update Signer
+mustBeOpenFor proposal party = do
+  let entry = find (\s -> s.party == party) proposal.signers
+  require "Party is a signer" (isSome entry)
+  require "Signer has not signed" (party `notElem` map (.signer) proposal.signatures)
+  require "Signer has not rejected" (party `notElem` proposal.rejections)
+  require "Proposal is not completed" (isNone proposal.completedBy)
+  pure (fromSome entry)
+
+-- | Result of `MultiSigProposal_Sign`.
+data MultiSigProposal_Sign_Result = MultiSigProposal_Sign_Result
+  with
+    proposalCid : ContractId MultiSigProposal
+      -- ^ The recreated proposal, with the signature added.
+  deriving (Eq, Show)
+
+-- | Result of `MultiSigProposal_Reject`.
+data MultiSigProposal_Reject_Result = MultiSigProposal_Reject_Result
+  with
+    proposalCid : Optional (ContractId MultiSigProposal)
+      -- ^ The recreated proposal, or None if the rejection archived it.
+  deriving (Eq, Show)
+
+-- | Result of `MultiSigProposal_Withdraw`.
+data MultiSigProposal_Withdraw_Result = MultiSigProposal_Withdraw_Result {}
+  deriving (Eq, Show)
+
+-- | Result of `MultiSigProposal_Close`.
+data MultiSigProposal_Close_Result = MultiSigProposal_Close_Result {}
+  deriving (Eq, Show)
