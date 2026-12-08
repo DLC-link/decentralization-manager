@@ -49,6 +49,10 @@ pub struct AddPartyConfig {
     /// Workflow instance name (e.g., "xyz-network-add-party-1717000000")
     pub instance_name: String,
 
+    #[serde(default)]
+    pub owner_proof_version: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub owner_proof: Option<super::owner_proof::OwnerProof>,
     _p: PhantomData<()>,
 }
 
@@ -68,6 +72,8 @@ impl AddPartyConfig {
             confirmation_threshold,
             previous_threshold,
             instance_name,
+            owner_proof_version: 1,
+            owner_proof: None,
             _p: PhantomData,
         }
     }

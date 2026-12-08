@@ -67,10 +67,7 @@ const PEER_CHECK_INTERVAL: Duration = Duration::from_secs(5);
 /// message into a multi-MB chunked transfer and delay the peer's invite
 /// listener from resuming, which has caused Contracts-invite races in CI.
 const fn command_carries_payload(command: MessageType) -> bool {
-    !matches!(
-        command,
-        MessageType::Disconnect | MessageType::RetireLegacyKeys
-    )
+    !matches!(command, MessageType::Disconnect)
 }
 
 /// Whether a peer's invitation decline targets THIS coordinator run. The
@@ -942,7 +939,12 @@ impl<S: WorkflowStep + 'static> NoiseServer<S> {
                     | MessageType::SignAddParty
                     | MessageType::SignChangeThreshold
             ) {
-                let (dns, p2p) = split_signed_pair(payload)?;
+                let pair = if command == MessageType::SignAddParty {
+                    crate::workflow::add_party::owner_proof::signature_pair(payload)?
+                } else {
+                    payload.to_vec()
+                };
+                let (dns, p2p) = split_signed_pair(&pair)?;
                 let _: SignedTopologyTransaction =
                     validate_uploaded_signature(&dns).context(InvalidSignatureProtobuf)?;
                 let _: SignedTopologyTransaction =
@@ -1270,7 +1272,7 @@ mod tests {
     #[test]
     fn disconnect_never_carries_a_payload() {
         assert!(!command_carries_payload(MessageType::Disconnect));
-        assert!(!command_carries_payload(MessageType::RetireLegacyKeys));
+        assert!(command_carries_payload(MessageType::RetireLegacyKeys));
     }
 
     #[test]

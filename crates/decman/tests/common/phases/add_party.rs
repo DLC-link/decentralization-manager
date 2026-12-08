@@ -36,7 +36,17 @@ pub async fn run(f: &mut Fixture) -> anyhow::Result<()> {
             Box::pin(async move {
                 f.party_id()?;
                 f.party_prefix()?;
-                Ok(())
+                // Kick prunes the coordinator cache; peers learn the new
+                // membership through a refresh. Establish an empty baseline
+                // before testing AddParty's writes without a later refresh.
+                let path = format!(
+                    "/decentralized-parties?prefix={}&refresh=true",
+                    f.party_prefix()?
+                );
+                for port in [f.p1.http, f.p2.http] {
+                    let _: DecentralizedPartiesResponse = f.get_json(port, &path).await?;
+                }
+                crate::common::db::assert_no_added_owner(f).await
             })
         })
         .when("P1 posts /add-party", |f, ctx| {
@@ -168,6 +178,19 @@ pub async fn run(f: &mut Fixture) -> anyhow::Result<()> {
             })
         })
         .then(
+            "P3 uploads a versioned owner proof",
+            Duration::from_secs(60),
+            |f, ctx| {
+                Box::pin(async move {
+                    let run = ctx.run.as_deref()?;
+                    crate::common::db::assert_add_party_owner_upload(f, run)
+                        .await
+                        .ok()?;
+                    Some(Ok(()))
+                })
+            },
+        )
+        .then(
             "add-party workflow reaches completed",
             // Longer than kick's budget: this flow has two topology rounds
             // (add + flag clearing), the ACS export/import, and Canton's
@@ -177,6 +200,12 @@ pub async fn run(f: &mut Fixture) -> anyhow::Result<()> {
                 Box::pin(async move {
                     probe_workflow_status(&*f, f.p1.http, "/add-party/status", "add-party").await
                 })
+            },
+        )
+        .when(
+            "uploaded owner proof reaches coordinator and peer caches",
+            |f, _| {
+                Box::pin(async move { crate::common::db::assert_add_party_owner_wiring(f).await })
             },
         )
         .then(

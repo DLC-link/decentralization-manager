@@ -87,12 +87,24 @@ async fn run_workflow(
     workflow_state: Arc<WorkflowState<AddPartyStep>>,
     instance: Arc<WorkflowInstance>,
     node_config: NodeConfig,
-    add_party_config: AddPartyConfig,
+    mut add_party_config: AddPartyConfig,
     workflow_auth: Option<WorkflowAuth>,
     db: SqlitePool,
 ) -> Result {
     let instance_name = add_party_config.instance_name.clone();
-    let config_payload =
+    if let Some(upload) = db
+        .read_artifact(
+            &instance_name,
+            artifact_kinds::ADD_PARTY_SIGNATURE_UPLOAD,
+            Some(&add_party_config.new_participant_id.to_string()),
+        )
+        .await?
+        && let Ok(upload) = serde_json::from_slice::<super::owner_proof::SignatureUpload>(&upload)
+        && upload.version == 1
+    {
+        add_party_config.owner_proof = Some(upload.proof);
+    }
+    let mut config_payload =
         serde_json::to_vec(&add_party_config).context("Failed to serialize add-party config")?;
 
     loop {
@@ -201,6 +213,34 @@ async fn run_workflow(
                 })
                 .await?;
 
+                let record = async {
+                    if let Some(upload) = db
+                        .read_artifact(
+                            &instance_name,
+                            artifact_kinds::ADD_PARTY_SIGNATURE_UPLOAD,
+                            Some(&add_party_config.new_participant_id.to_string()),
+                        )
+                        .await?
+                        && let Ok(upload) =
+                            serde_json::from_slice::<super::owner_proof::SignatureUpload>(&upload)
+                        && upload.version == 1
+                    {
+                        add_party_config.owner_proof = Some(upload.proof);
+                        config_payload = serde_json::to_vec(&add_party_config)?;
+                    }
+                    super::owner_proof::record_coordinator(
+                        &node_config,
+                        &db,
+                        &instance_name,
+                        &add_party_config,
+                    )
+                    .await
+                }
+                .await;
+                if let Err(error) = record {
+                    tracing::warn!(%error, "Owner proof was not recorded; refresh remains available");
+                }
+
                 // The topology is live. Open the export but read nothing from it:
                 // the new member pulls it block by block straight into its own
                 // Canton import, so the snapshot is never assembled here.
@@ -300,9 +340,25 @@ async fn run_workflow(
                     )
                     .await?;
                 }
+                workflow_state
+                    .set_command_payload(config_payload.clone())
+                    .await;
                 workflow_state.advance_step().await;
             }
             AddPartyStep::RetireLegacyKeys => {
+                if let Err(error) = super::owner_proof::record_coordinator(
+                    &node_config,
+                    &db,
+                    &instance_name,
+                    &add_party_config,
+                )
+                .await
+                {
+                    tracing::warn!(%error, "Coordinator owner proof retry failed; refresh remains available");
+                }
+                workflow_state
+                    .set_command_payload(config_payload.clone())
+                    .await;
                 crate::workflow::topology::retire_legacy_keys_for_run(
                     &node_config,
                     &db,

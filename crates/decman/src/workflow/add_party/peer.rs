@@ -126,6 +126,7 @@ pub async fn send_add_party_signatures_to_coordinator(
     storage: &SqlitePool,
     instance_name: &str,
     node_config: &NodeConfig,
+    add_config: &super::AddPartyConfig,
 ) -> Result {
     let node_id = node_config.participant_id().to_string();
 
@@ -150,6 +151,31 @@ pub async fn send_add_party_signatures_to_coordinator(
     payload.extend_from_slice(&dns);
     payload.extend_from_slice(&p2p);
 
+    if add_config.owner_proof_version == 1
+        && node_config.participant_id() == &add_config.new_participant_id
+    {
+        match super::owner_proof::create(
+            node_config,
+            storage,
+            instance_name,
+            add_config,
+            &dns,
+            &p2p,
+        )
+        .await
+        {
+            Ok(proof) => {
+                payload = serde_json::to_vec(&super::owner_proof::SignatureUpload {
+                    version: 1,
+                    signed_pair: payload,
+                    proof,
+                })?
+            }
+            Err(error) => {
+                tracing::warn!(%error, "Owner proof unavailable; sending legacy signatures")
+            }
+        }
+    }
     client.send_add_party_signatures(payload).await?;
     Ok(())
 }

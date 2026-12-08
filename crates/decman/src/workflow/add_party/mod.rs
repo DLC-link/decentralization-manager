@@ -1,5 +1,6 @@
 pub mod config;
 pub mod coordinator;
+pub mod owner_proof;
 pub mod packages;
 pub mod peer;
 pub mod steps;

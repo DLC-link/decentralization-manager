@@ -604,6 +604,25 @@ async fn run_peer(
                     .await;
             }
             MessageType::RetireLegacyKeys => {
+                if peer_kind == WorkflowKind::AddParty
+                    && let Ok(add_config) = decode_add_party_config(&payload)
+                {
+                    let record = async {
+                        expectations.check_dec_party(&add_config.decentralized_party_id)?;
+                        expectations.check_new_participant(&add_config.new_participant_id)?;
+                        add_party::owner_proof::record_saved(
+                            &node_config,
+                            &db,
+                            &instance_name,
+                            &add_config,
+                        )
+                        .await
+                    }
+                    .await;
+                    if let Err(error) = record {
+                        tracing::warn!(%error, "Owner proof was not recorded at completion; refresh remains available");
+                    }
+                }
                 // The target comes from the accepted invitation, never this command's payload.
                 let Some(party) = expectations.dec_party_id.as_ref() else {
                     fail_step!("No accepted party for legacy key retirement");
@@ -1380,6 +1399,7 @@ async fn run_peer(
                         &db,
                         &instance_name,
                         &node_config,
+                        &add_party_config,
                     )
                     .await,
                 )
@@ -1567,6 +1587,25 @@ async fn run_peer(
                         continue;
                     }
                 };
+                if let Ok(add_config) = decode_add_party_config(&items[0]) {
+                    let record = async {
+                        expectations.check_dec_party(&add_config.decentralized_party_id)?;
+                        expectations.check_new_participant(&add_config.new_participant_id)?;
+                        add_party::owner_proof::record_saved(
+                            &node_config,
+                            &db,
+                            &instance_name,
+                            &add_config,
+                        )
+                        .await
+                    }
+                    .await;
+                    if let Err(error) = record {
+                        tracing::warn!(%error, "Owner proof was not recorded; refresh remains available");
+                    }
+                } else {
+                    tracing::warn!("Owner proof config unavailable; refresh remains available");
+                }
                 if items[1].is_empty() {
                     // Skip marker: the flag already cleared without a
                     // signing round (e.g. a single-owner-threshold party).
