@@ -1912,17 +1912,27 @@ pub async fn execute_action(
 /// The execute handler's status and message for a failed execute. A node
 /// without a usable `DECPM_SCAN_URL` cannot disclose what a paid credential
 /// accept or a Canton Coin transfer reads. That is a setting the caller can
-/// fix, so it is a 422, not a server fault. The message names the cause
-/// without internal detail. A scan error also names scan's HTTP status in the
-/// message, because that status is not internal. A scan 403 then reads
+/// fix, so it is a 422, not a server fault. Its message is the setting error
+/// itself, wherever it sits in the chain, so it names the setting to fix.
+/// Any other message names the outermost cause without internal detail. A
+/// scan error also names scan's HTTP status in the message, because that
+/// status is not internal. A scan 403 then reads
 /// differently from a malformed reply or a dropped connection. The answer
 /// itself stays a 500: scan refused DecMan, not the caller.
 fn execute_failure(e: &anyhow::Error) -> (StatusCode, String) {
     let (status, error) = submission_failure("Failed to execute action", e);
-    if e.downcast_ref::<ScanNotConfigured>().is_some()
-        || e.downcast_ref::<ScanUrlNotScanApi>().is_some()
-    {
-        return (StatusCode::UNPROCESSABLE_ENTITY, error);
+    let setting = e
+        .downcast_ref::<ScanNotConfigured>()
+        .map(ToString::to_string)
+        .or_else(|| {
+            e.downcast_ref::<ScanUrlNotScanApi>()
+                .map(ToString::to_string)
+        });
+    if let Some(setting) = setting {
+        return (
+            StatusCode::UNPROCESSABLE_ENTITY,
+            format!("Failed to execute action: {setting}"),
+        );
     }
     if let Some(refused) = e.downcast_ref::<ScanRefused>() {
         let cause = e.to_string();
@@ -7570,12 +7580,20 @@ mod canton_coin_propose_tests {
         assert!(error.contains(&id("gov").to_string()), "{error}");
     }
 
+    /// The factory call at execute adds its own message on top of the
+    /// setting error. The answer still names the setting to fix.
     #[test]
     fn a_scan_url_without_the_api_path_fails_the_execute_as_a_setting() {
-        let err = anyhow::Error::new(ScanUrlNotScanApi).context("Failed to build disclosures");
+        let err = anyhow::Error::new(ScanUrlNotScanApi)
+            .context("Failed to fetch the Canton Coin transfer factory from scan");
 
-        let (status, _) = execute_failure(&err);
+        let (status, error) = execute_failure(&err);
 
         assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+        assert_eq!(
+            error,
+            format!("Failed to execute action: {ScanUrlNotScanApi}")
+        );
+        assert!(error.contains("end in /api/scan"), "{error}");
     }
 }
