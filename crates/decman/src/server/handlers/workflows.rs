@@ -8239,6 +8239,103 @@ mod tests {
         actix_test::call_service(&app, request).await.status()
     }
 
+    /// An operator cancel waits for an invitation send of the run, so the
+    /// CancelInvite follows every invitation.
+    #[sqlx::test(migrator = "MIGRATOR")]
+    async fn a_cancel_waits_for_an_invitation_send(pool: SqlitePool) -> Result {
+        let kind = WorkflowKind::Dars;
+        let name = "dars-distribute-7";
+        insert_run(
+            &pool,
+            &WorkflowRun {
+                kind,
+                ..in_progress_run(name, &pid(42)?)
+            },
+        )
+        .await?;
+        let data = state_on(pool.clone()).await?;
+        let (run, task) = register_live_run(&data, name, kind).await?;
+
+        let sending = run.invitation_send.lock().await;
+        let cancel = post_cancel(&data, name);
+        tokio::pin!(cancel);
+        let early = tokio::time::timeout(Duration::from_millis(200), &mut cancel).await;
+        assert!(early.is_err(), "the cancel did not wait for the send");
+        assert_eq!(
+            status_of(&pool, name).await?,
+            Some(WorkflowProgress::InProgress)
+        );
+
+        drop(sending);
+        assert_eq!(cancel.await, StatusCode::OK);
+        assert_eq!(
+            status_of(&pool, name).await?,
+            Some(WorkflowProgress::Cancelled)
+        );
+        assert!(task.await.is_err_and(|e| e.is_cancelled()));
+        Ok(())
+    }
+
+    /// POSTs the resend for `instance` as `principal`.
+    async fn post_resend(
+        data: &web::Data<AppState>,
+        instance: &str,
+        principal: Principal,
+    ) -> StatusCode {
+        let app = actix_test::init_service(
+            App::new()
+                .app_data(data.clone())
+                .service(resend_workflow_invitations),
+        )
+        .await;
+        let request = actix_test::TestRequest::post()
+            .uri(&format!("/workflows/{instance}/invitations/resend"))
+            .to_request();
+        request.extensions_mut().insert(principal);
+        actix_test::call_service(&app, request).await.status()
+    }
+
+    /// The resend needs the admin role and a DAR run that waits for its
+    /// peers.
+    #[sqlx::test(migrator = "MIGRATOR")]
+    async fn a_resend_needs_the_admin_role_and_a_waiting_run(pool: SqlitePool) -> Result {
+        let kind = WorkflowKind::Dars;
+        let name = "dars-distribute-8";
+        insert_run(
+            &pool,
+            &WorkflowRun {
+                kind,
+                ..in_progress_run(name, &pid(43)?)
+            },
+        )
+        .await?;
+        let state = Arc::try_unwrap(state_on(pool).await?.into_inner())
+            .map_err(|_| anyhow::anyhow!("a fresh test state has one owner"))?;
+        let data = web::Data::new(AppState {
+            admin_role: Some("decman-admin".to_string()),
+            ..state
+        });
+        let (_run, _task) = register_live_run(&data, name, kind).await?;
+        let operator = Principal {
+            roles: vec!["decman-admin".to_string()],
+            ..admin()
+        };
+
+        assert_eq!(
+            post_resend(&data, name, admin()).await,
+            StatusCode::FORBIDDEN
+        );
+        assert_eq!(
+            post_resend(&data, name, operator.clone()).await,
+            StatusCode::CONFLICT
+        );
+        assert_eq!(
+            post_resend(&data, "dars-distribute-9", operator).await,
+            StatusCode::NOT_FOUND
+        );
+        Ok(())
+    }
+
     /// Registers a live run and POSTs the per-instance cancel for it. Returns
     /// the status and the task.
     async fn cancel_live_run(
