@@ -1605,7 +1605,8 @@ impl Commitable for sqlx::Transaction<'static, sqlx::Sqlite> {
             SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', NULL
             WHERE NOT EXISTS (
                 SELECT 1 FROM workflow_runs
-                WHERE role = ? AND coordinator_pubkey = ? AND coordinator_instance = ?
+                WHERE role = ? AND kind = ? AND coordinator_pubkey = ?
+                    AND coordinator_instance = ?
             )
             ON CONFLICT (id) DO UPDATE SET
                 invitation_type = excluded.invitation_type,
@@ -1648,6 +1649,7 @@ impl Commitable for sqlx::Transaction<'static, sqlx::Sqlite> {
         .bind(&row.contract_intents)
         .bind(&row.workflow_instance)
         .bind(WorkflowRole::Peer.as_str())
+        .bind(WorkflowKind::from(inv.invitation_type).as_str())
         .bind(&row.coordinator_pubkey)
         .bind(&row.workflow_instance)
         .execute(&mut **self)

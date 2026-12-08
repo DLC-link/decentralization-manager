@@ -1013,3 +1013,168 @@ async fn a_decline_waits_for_an_invitation_send(db: SqlitePool) -> Result {
     listener.abort();
     Ok(())
 }
+
+/// Every party creation with a prefix uses this run name.
+const CREATION: &str = "p-creation";
+
+fn creation_invite() -> Result<Message> {
+    let payload = crate::server::OnboardingInvitePayload {
+        prefix: "p".into(),
+        participants: Vec::new(),
+        threshold: Some(2),
+        confirmation_threshold: None,
+        workflow_instance: Some(CREATION.into()),
+    };
+    Ok(Message::new(
+        MessageType::InviteOnboarding,
+        serde_json::to_vec(&payload)?,
+    ))
+}
+
+/// Send `message` from `coordinator` to the receiver and expect an `Ack`.
+async fn send_to(
+    coordinator: &Node,
+    node: &Node,
+    receiver: &Receiver,
+    message: &Message,
+) -> Result {
+    let psk = coordinator
+        .keys
+        .derive_psk(&parse_public_key(&node.keys.public_key_hex())?);
+    let reply = send_noise_message(
+        "127.0.0.1",
+        receiver.port,
+        &psk,
+        coordinator.id().to_string().as_bytes(),
+        message,
+    )
+    .await?;
+    assert_eq!(Message::from_bytes(&reply)?.msg_type, MessageType::Ack);
+    Ok(())
+}
+
+/// A peer run of `kind` for the coordinator run `instance`.
+async fn insert_peer_run_of(
+    db: &SqlitePool,
+    coordinator: &Node,
+    kind: WorkflowKind,
+    instance: &str,
+) -> Result {
+    sqlx::query(
+        "INSERT INTO workflow_runs
+         (instance_name, kind, role, status, current_step, step_index, step_total,
+          config_json, coordinator_pubkey, coordinator_instance, expected_peers_json,
+          completed_peers_json, created_at, updated_at)
+         VALUES (?, ?, ?, 'failed', 'Active', 0, 4, '{}', ?, ?, '[]', '[]', 1, 1)",
+    )
+    .bind(format!("peer-{}-{instance}", kind.as_str().to_lowercase()))
+    .bind(kind.as_str())
+    .bind(WorkflowRole::Peer.as_str())
+    .bind(coordinator.keys.public_key_hex())
+    .bind(instance)
+    .execute(db)
+    .await?;
+    Ok(())
+}
+
+/// The receiver answers a party creation, and the run ends. The coordinator
+/// starts the creation again with the same prefix, so the new run has the
+/// same name. The receiver shows the new invitation as pending.
+async fn a_retried_creation_reaches_a_peer_that_answered(outcome: InvitationOutcome) -> Result {
+    let coordinator = Node::new("coordinator", 'c').await?;
+    let node = Node::new("receiver", 'b').await?;
+    let receiver = Receiver::start(&node, &coordinator).await?;
+    send_to(&coordinator, &node, &receiver, &creation_invite()?).await?;
+    let id: String =
+        sqlx::query_scalar("SELECT id FROM pending_invitations WHERE workflow_instance = ?")
+            .bind(CREATION)
+            .fetch_one(&receiver.db)
+            .await?;
+    let accepted = matches!(outcome, InvitationOutcome::Accepted);
+    let mut tx = receiver.db.begin_transaction().await?;
+    assert!(tx.mark_invitation_handled(&id, outcome, 1).await?);
+    Commitable::commit(tx).await?;
+    receiver.pending.write().await.retain(|i| i.id != id);
+    if accepted {
+        insert_peer_run_of(
+            &receiver.db,
+            &coordinator,
+            WorkflowKind::Onboarding,
+            CREATION,
+        )
+        .await?;
+    }
+
+    send_to(&coordinator, &node, &receiver, &creation_invite()?).await?;
+
+    let statuses: Vec<String> =
+        sqlx::query_scalar("SELECT status FROM pending_invitations WHERE workflow_instance = ?")
+            .bind(CREATION)
+            .fetch_all(&receiver.db)
+            .await?;
+    assert_eq!(statuses, vec!["pending".to_string()]);
+    let cards = receiver
+        .pending
+        .read()
+        .await
+        .iter()
+        .filter(|i| i.workflow_instance.as_deref() == Some(CREATION))
+        .count();
+    assert_eq!(cards, 1);
+    receiver.stop().await;
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_retried_creation_reaches_a_peer_that_accepted() -> Result {
+    a_retried_creation_reaches_a_peer_that_answered(InvitationOutcome::Accepted).await
+}
+
+#[tokio::test]
+async fn a_retried_creation_reaches_a_peer_that_declined() -> Result {
+    a_retried_creation_reaches_a_peer_that_answered(InvitationOutcome::Declined).await
+}
+
+/// The receiver joined the DAR run, so a resent invitation for that run adds
+/// no card.
+#[sqlx::test(migrations = "./migrations")]
+async fn a_dar_peer_run_blocks_its_invitation(db: SqlitePool) -> Result {
+    let coordinator = Node::new("coordinator", 'c').await?;
+    let node = Node::new("receiver", 'b').await?;
+    let receiver = Receiver::start(&node, &coordinator).await?;
+    insert_peer(&db, &node.as_peer(receiver.port)).await?;
+    insert_coordinator_run(&db, &node.id(), "inprogress", unix_now()).await?;
+    insert_peer_run(&receiver.db, &coordinator, "inprogress").await?;
+
+    assert_eq!(
+        send_invite(&db, &coordinator, &node.id()).await?,
+        Delivery::Delivered
+    );
+
+    assert!(receiver.invitations().await?.is_empty());
+    assert_eq!(receiver.cards().await, 0);
+    receiver.stop().await;
+    Ok(())
+}
+
+/// A peer run of another kind with the same coordinator run name does not
+/// hide a DAR invitation.
+#[sqlx::test(migrations = "./migrations")]
+async fn a_peer_run_of_another_kind_does_not_block_a_dar_invitation(db: SqlitePool) -> Result {
+    let coordinator = Node::new("coordinator", 'c').await?;
+    let node = Node::new("receiver", 'b').await?;
+    let receiver = Receiver::start(&node, &coordinator).await?;
+    insert_peer(&db, &node.as_peer(receiver.port)).await?;
+    insert_coordinator_run(&db, &node.id(), "inprogress", unix_now()).await?;
+    insert_peer_run_of(&receiver.db, &coordinator, WorkflowKind::Onboarding, RUN).await?;
+
+    assert_eq!(
+        send_invite(&db, &coordinator, &node.id()).await?,
+        Delivery::Delivered
+    );
+
+    assert_eq!(receiver.invitations().await?, vec![("pending".into(), 1)]);
+    assert_eq!(receiver.cards().await, 1);
+    receiver.stop().await;
+    Ok(())
+}

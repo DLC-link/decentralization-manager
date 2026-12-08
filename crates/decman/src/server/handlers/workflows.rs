@@ -97,9 +97,9 @@ const INSTANCE_NAME_ATTEMPTS: i64 = 60;
 /// The run name `{base}-{seconds}` for a new run, with the current time or
 /// the first later second that no stored run uses.
 ///
-/// A peer ignores an invitation for a run name that it already holds, so a
-/// reused name hides the new run from every peer. Two runs that start in the
-/// same second would otherwise get the same name.
+/// A peer ignores a DAR invitation for a run name that it already holds, so a
+/// reused DAR run name hides the new run from every peer. Two runs that start
+/// in the same second would otherwise get the same name.
 async fn fresh_instance_name(db: &SqlitePool, base: &str) -> Result<String> {
     let now = now_secs();
     for offset in 0..INSTANCE_NAME_ATTEMPTS {
@@ -109,6 +109,11 @@ async fn fresh_instance_name(db: &SqlitePool, base: &str) -> Result<String> {
         }
     }
     Err(anyhow::anyhow!("no free run name for {base}"))
+}
+
+/// The name of a new rotate-key run of the party with `prefix`.
+async fn rotate_key_instance_name(db: &SqlitePool, prefix: &str) -> Result<String> {
+    fresh_instance_name(db, &format!("{prefix}-rotate-key")).await
 }
 
 /// The 500 response for a run name that `fresh_instance_name` cannot pick.
@@ -2636,7 +2641,10 @@ pub async fn start_rotate_key(
         });
     }
 
-    let instance_name = format!("{}-rotate-key-{}", party.prefix, now_secs());
+    let instance_name = match rotate_key_instance_name(&data.db, &party.prefix).await {
+        Ok(name) => name,
+        Err(e) => return instance_name_error(&e),
+    };
     let instance = WorkflowInstance::new(
         instance_name.clone(),
         WorkflowKind::RotateKey,
@@ -7900,6 +7908,30 @@ mod tests {
             .ok_or_else(|| anyhow::anyhow!("{name} lost its base"))?
             .parse()?;
         assert!(second >= now + 3, "{name} is not after the stored names");
+        Ok(())
+    }
+
+    /// A rotate-key run that starts in the same second as a cancelled one
+    /// gets a later name.
+    #[sqlx::test(migrator = "MIGRATOR")]
+    async fn a_rotate_key_run_never_reuses_a_cancelled_run_name(pool: SqlitePool) -> Result {
+        let now = now_secs();
+        let cancelled = format!("p-rotate-key-{now}");
+        let run = WorkflowRun {
+            kind: WorkflowKind::RotateKey,
+            status: WorkflowProgress::Cancelled,
+            ..in_progress_run(&cancelled, &pid(42)?)
+        };
+        insert_run(&pool, &run).await?;
+
+        let name = rotate_key_instance_name(&pool, "p").await?;
+
+        assert_ne!(name, cancelled);
+        let second: i64 = name
+            .strip_prefix("p-rotate-key-")
+            .ok_or_else(|| anyhow::anyhow!("{name} lost its base"))?
+            .parse()?;
+        assert!(second > now, "{name} is not after the cancelled run");
         Ok(())
     }
 

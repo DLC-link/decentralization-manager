@@ -442,8 +442,9 @@ pub trait Commitable {
 
     /// Store a pending invitation that carries its coordinator's run instance,
     /// unless this node already handled that run's invitation. A handled row
-    /// with the same id keeps its status, and a peer run for the same
-    /// coordinator run blocks the insert. Returns whether a row was written.
+    /// with the same id keeps its status, and a peer run of the same kind for
+    /// the same coordinator run blocks the insert. Returns whether a row was
+    /// written. The receiver uses it for DAR invitations only.
     async fn insert_pending_invitation_unless_handled(
         &mut self,
         inv: &PendingInvitation,

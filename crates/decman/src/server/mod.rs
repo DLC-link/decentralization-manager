@@ -818,14 +818,18 @@ impl WorkflowTriggers {
         // existing card; `upsert_pending_invitation` is keyed on `id`, so the
         // upsert alone dedups same-run re-sends without dropping sibling runs.
         //
-        // A coordinator resends the same run's invitation when it cannot
+        // A coordinator resends a DAR run's invitation when it cannot
         // confirm delivery. If this node already answered that run, the
         // resend changes nothing: an accepted or declined invitation never
-        // becomes pending again. Legacy ids carry no run, so they are reused
-        // across runs and keep the plain upsert.
+        // becomes pending again. Only DAR invitations are resent, and only
+        // DAR run names are unique per run. Other kinds keep the plain
+        // upsert, because a party creation reuses `{prefix}-creation` for
+        // each attempt. Legacy ids carry no run and keep the upsert too.
+        let guarded = invitation.invitation_type == InvitationType::Dars
+            && invitation.workflow_instance.is_some();
         match self.db.begin_transaction().await {
             Ok(mut tx) => {
-                let stored = if invitation.workflow_instance.is_some() {
+                let stored = if guarded {
                     tx.insert_pending_invitation_unless_handled(&invitation)
                         .await
                 } else {
