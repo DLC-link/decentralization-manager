@@ -6,7 +6,11 @@ use canton_proto_rs::com::digitalasset::canton::admin::participant::v30::{
 };
 
 use crate::{
-    auth::admin_api::AdminChannel, config::NodeConfig, error::Result, workflow::contracts::DarFile,
+    auth::admin_api::AdminChannel,
+    config::NodeConfig,
+    error::Result,
+    noise::shown,
+    workflow::{contracts::DarFile, dars::peer::MAX_FIELD_LEN},
 };
 
 /// Upload DAR files to the participant
@@ -95,9 +99,12 @@ async fn upload_dar_bytes(
         synchronizer_id: None, // Auto-detect if single synchronizer
     });
 
-    tracing::info!("Uploading {filename}...");
+    // A peer's filenames come from the coordinator, so the log shows them
+    // escaped.
+    let name = shown(filename, MAX_FIELD_LEN);
+    tracing::info!("Uploading {name}...");
     client.upload_dar(request).await?;
-    tracing::info!("Successfully uploaded {filename}");
+    tracing::info!("Successfully uploaded {name}");
 
     Ok(())
 }

@@ -750,11 +750,14 @@ impl<S: WorkflowStep + 'static> NoiseServer<S> {
                 // Small payload - send directly
                 Ok(Message::new(command, payload.to_vec()))
             } else {
-                // Large payload - use chunked transfer
-                let total_size = payload.len() as u32;
-                let chunk_count = payload.len().div_ceil(CHUNK_SIZE) as u32;
+                // Larger than one frame: announce the size and the chunk count
+                // instead. A peer that pulls each DAR fetches none of the chunks.
+                // A size that does not fit the metadata is far above any limit.
+                let total_size = u32::try_from(payload.len()).unwrap_or(u32::MAX);
+                let chunk_count =
+                    u32::try_from(payload.len().div_ceil(CHUNK_SIZE)).unwrap_or(u32::MAX);
                 tracing::info!(
-                    "Payload too large ({total_size} bytes), using chunked transfer ({chunk_count} chunks)"
+                    "Announcing the {command:?} payload to {peer_id} as {chunk_count} chunks ({total_size} bytes) instead of sending it inline"
                 );
 
                 // Build ChunkedCommand payload: [command_type (2 bytes)] [total_size (4 bytes)] [chunk_count (4 bytes)]
@@ -1440,6 +1443,74 @@ mod tests {
             .await?
             .ok_or_else(|| anyhow::anyhow!("updated kick missing"))?;
         assert_eq!(saved.current_step, "SubmitKick");
+        Ok(())
+    }
+
+    /// A DAR run whose bundle is above the chunked limit reaches its upload.
+    /// The coordinator announces `UploadDars` in chunks with the real size. A
+    /// peer that pulls each DAR leaves that announcement on the coordinator.
+    /// An older peer refuses it by size, so the start asks for the feature.
+    #[sqlx::test(migrator = "MIGRATOR")]
+    async fn a_dar_bundle_above_the_chunked_limit_is_announced_by_its_size(
+        pool: SqlitePool,
+    ) -> anyhow::Result<()> {
+        use crate::noise::{
+            MAX_CHUNKED_TOTAL_SIZE, check_chunked_metadata, parse_chunked_command_metadata,
+        };
+
+        let run = "large-dars";
+        let peer = kick_peer(2);
+        let step = DarsStep::UploadDars;
+        sqlx::query(
+            "INSERT INTO workflow_runs
+             (instance_name, kind, role, status, current_step, step_index, step_total,
+              config_json, expected_peers_json, completed_peers_json, created_at, updated_at)
+             VALUES (?, 'Dars', 'Coordinator', 'inprogress', ?, ?, ?, '{}', ?, '[]', 0, 0)",
+        )
+        .bind(run)
+        .bind(step.step_name())
+        .bind(step.step_index())
+        .bind(DarsStep::step_total())
+        .bind(serde_json::to_string(&[&peer])?)
+        .execute(&pool)
+        .await?;
+        let bundle_len = MAX_CHUNKED_TOTAL_SIZE + 1;
+        pool.write_artifact(run, artifact_kinds::DARS_BUNDLE, None, &vec![0; bundle_len])
+            .await?;
+        let root = tempfile::tempdir()?;
+        let config = NodeConfig::default().with_root_dir(root.path());
+        tokio::fs::create_dir_all(config.data_dir()).await?;
+        NoiseKeypair::generate()
+            .save_to_file(config.key_file_path())
+            .await?;
+        let server = NoiseServer::new(
+            config,
+            NetworkConfig::default(),
+            pool.clone(),
+            run.to_string(),
+            step,
+            None,
+            Arc::new(RwLock::new(HashMap::new())),
+        )
+        .await?;
+        server
+            .workflow_state
+            .set_command_payload(crate::workflow::dars::load_bundle(&pool, run).await?)
+            .await;
+
+        let reply = server
+            .handle_command(peer, Message::new_empty(MessageType::GetNextCommand))
+            .await?;
+
+        assert_eq!(reply.msg_type, MessageType::ChunkedCommand);
+        let (command, size, chunks) = parse_chunked_command_metadata(&reply.payload)?;
+        assert_eq!(command, MessageType::UploadDars);
+        assert_eq!(size, bundle_len);
+        assert_eq!(chunks, bundle_len.div_ceil(CHUNK_SIZE));
+        assert!(matches!(
+            check_chunked_metadata(size, chunks),
+            Err(NoiseError::PayloadTooLarge { .. })
+        ));
         Ok(())
     }
 
