@@ -111,6 +111,11 @@ describe("recipientStatusLabel", () => {
 });
 
 describe("recipientsBlockingRun", () => {
+  it("shows a cancelled recipient as a blocker", () => {
+    const cancelled = recipient({ acceptance: "cancelled" });
+    expect(recipientsBlockingRun(darRun({ invitation_recipients: [cancelled] }))).toEqual([cancelled]);
+  });
+
   const declined = recipient({ acceptance: "declined" });
 
   it("lists a decliner of a waiting run, which needs a new run", () => {

@@ -337,8 +337,8 @@ const WorkflowRunCard = ({
               sx={{ mt: 1.25 }}
             >
               {blockers.length === 1
-                ? "1 peer declined this run."
-                : `${blockers.length} peers declined this run.`}{" "}
+                ? "1 peer declined or cancelled this run."
+                : `${blockers.length} peers declined or cancelled this run.`}{" "}
               The run waits for every peer, so it cannot finish. Cancel it and
               start a new distribution.
             </Alert>

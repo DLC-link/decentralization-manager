@@ -9,7 +9,7 @@ The operator can resend an invitation for the same run instance.
 Startup reconciliation asks each receiver about its invitation before it sends anything.
 Reconciliation never revives a cancelled run and never duplicates accepted work.
 The run card warns when a waiting recipient lacks confirmed delivery.
-The run card shows a waiting run with a declined recipient as blocked, because only a new run can finish the distribution.
+The run card shows a waiting run with a declined or cancelled recipient as blocked, because only a new run can finish the distribution.
 
 A receiver without status support reports unknown status.
 Pruned receiver history without proof of the answer also gives unknown status.
@@ -84,10 +84,11 @@ It keeps unknown status and logs a warning otherwise.
 ## Retry
 
 A retry of a failed DAR run sets each open record to unknown delivery and unknown acceptance.
-The coordinator told the other peers to drop their invitations when the run failed, so the old records no longer say what they hold.
+After a decline, the coordinator tells other peers to drop their invitations.
+After other failures, the reset is a precaution because the old records may be stale.
 The run card therefore warns, and the operator can resend.
 A final answer stays.
-A declined recipient therefore shows that the retried run cannot finish.
+A declined or cancelled recipient therefore shows that the retried run cannot finish.
 
 ## Cancellation ordering
 

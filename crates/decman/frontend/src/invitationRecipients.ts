@@ -42,12 +42,12 @@ export const recipientsNeedingAttention = (
     : [];
 
 /**
- * The recipients of a waiting DAR run that declined. The run waits for every
+ * The recipients of a waiting DAR run that declined or cancelled. The run waits for every
  * peer, so it cannot finish, and only a new run can distribute the DARs.
  */
 export const recipientsBlockingRun = (run: WorkflowRun): InvitationRecipient[] =>
   canResendInvitations(run)
-    ? (run.invitation_recipients ?? []).filter((r) => r.acceptance === "declined")
+    ? (run.invitation_recipients ?? []).filter((r) => r.acceptance === "declined" || r.acceptance === "cancelled")
     : [];
 
 const peers = (n: number): string => (n === 1 ? "1 peer" : `${n} peers`);

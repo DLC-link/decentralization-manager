@@ -144,8 +144,8 @@ pub async fn record_acceptance(
 }
 
 /// Forget what is known of each open invitation when a failed run is
-/// retried. The run failed because a peer declined, or for another reason,
-/// and the coordinator then told the other peers to drop their invitations.
+/// retried. After a decline, the coordinator tells other peers to drop their
+/// invitations. After other failures, this reset is a precaution.
 /// Their records no longer say what they hold, so the run card warns until a
 /// resend or a status query confirms each invitation again. A final answer
 /// stays, so a declined recipient still shows that the run cannot finish.
