@@ -3,64 +3,97 @@ import { useState } from 'react'
 import { isValidSignature } from '../checks'
 import { partyHint } from '../format'
 import {
-  NOT_CONFIRMED,
-  NOT_CONFIRMED_NOTE,
   approveAsCovalidator,
+  closeProposal,
+  hasSigned,
+  hostDetail,
   hostStep,
-  isUnconfirmed,
-  ownerParty,
-  ownersReached,
-  partyHosted,
+  hostedByOwnNode,
+  isComplete,
+  isExpired,
+  isInvalid,
+  ownNodeReached,
   proposalsOf,
-  recheckProposal,
-  refusedEverywhere,
   rejectProposal,
   roleOf,
   signProposal,
   submitToOwnNode,
-  untouched,
   verifiedOwners,
   withdrawProposal,
 } from '../onboarding'
-import { useProposals, type HostStep, type Proposal } from '../proposalStore'
+import { useSnapshot, type HostStep, type Proposal } from '../proposalStore'
 import type { Owner } from '../session'
 import { useCovalidators } from '../settings'
 import { Badge, EmptyState, ErrorText, Hex, PartyId, Person, Section, Stepper, Uid, useAction, type Tone } from '../ui'
 
 export function Proposals({ owner, onOpenParty }: { owner: Owner; onOpenParty: (partyId: string) => void }) {
-  const proposals = proposalsOf(useProposals(), owner)
+  const { proposals, invalid } = useSnapshot()
+  const mine = proposalsOf(proposals, owner)
   return (
     <Section title="Party proposals">
       <p className="hint">
-        Each owner signs one hash, which covers every topology transaction that creates the party. The browser checks
-        every signature with the Rust code before it counts it. Every owner must sign. Then each owner's tab sends the
-        party to that owner's node through their wallet, by itself.
+        Each proposal is a contract on the ledger that every owner sees. Each owner signs one hash, which covers every
+        topology transaction that creates the party. The browser checks every signature with the Rust code before it
+        counts it. Every owner must sign before the deadline. Then each owner's tab sends the party to that owner's node
+        through their wallet, by itself.
       </p>
-      {proposals.length === 0 && (
+      {mine.length === 0 && invalid.length === 0 && (
         <EmptyState icon="signature">No proposals for you yet. Start one from New party.</EmptyState>
       )}
-      {proposals.map((proposal) => (
-        <ProposalCard key={proposal.id} proposal={proposal} owner={owner} onOpenParty={onOpenParty} />
+      {invalid.map((contract) => (
+        <article key={contract.contractId} className="card">
+          <h3>
+            Proposal contract <Hex value={contract.contractId} />
+          </h3>
+          <p className="error">{contract.reason}</p>
+        </article>
+      ))}
+      {mine.map((proposal) => (
+        <ProposalCard key={proposal.contractId} proposal={proposal} owner={owner} onOpenParty={onOpenParty} />
       ))}
     </Section>
   )
 }
 
-export const HOST_STEP: Record<HostStep | 'waiting', [Tone, string]> = {
+export const HOST_STEP: Record<HostStep | 'waiting' | 'unknown', [Tone, string]> = {
   waiting: ['muted', 'Waiting'],
   approved: ['accent', 'Approved hosting'],
   submitted: ['accent', 'Received the party'],
   hosted: ['ok', 'Hosts the party'],
   failed: ['error', 'Failed'],
+  unknown: ['muted', 'Not visible from this browser'],
 }
 
-function statusOf(proposal: Proposal, complete: boolean): [Tone, string] {
-  if (proposal.status === 'withdrawn') return ['muted', 'Withdrawn']
-  if (proposal.status === 'rejected') return ['muted', 'Rejected']
-  if (!complete) return ['warn', 'Collecting signatures']
-  if (partyHosted(proposal)) return isUnconfirmed(proposal) ? ['warn', NOT_CONFIRMED] : ['ok', 'Every host reports the party']
-  if (Object.values(proposal.hosts).some((h) => h.step === 'failed')) return ['error', 'Failed']
+function statusOf(proposal: Proposal, owner: Owner): [Tone, string] {
+  if (isInvalid(proposal)) return ['error', 'Invalid']
+  if (!isComplete(proposal)) return ['warn', 'Collecting signatures']
+  if (hostedByOwnNode(proposal, owner)) return ['ok', 'Your node hosts the party']
+  if (proposal.plan.hosts.some((h) => hostStep(proposal, h, owner) === 'failed')) return ['error', 'Failed']
   return ['accent', 'Creating']
+}
+
+/** A proposal past its deadline shows only that, and Close. */
+function ExpiredCard({ proposal, owner }: { proposal: Proposal; owner: Owner }) {
+  const [error, run] = useAction()
+  return (
+    <article className="card">
+      <div className="card-head">
+        <h3>
+          <PartyId value={proposal.plan.partyId} />
+        </h3>
+        <Badge tone="muted">Expired</Badge>
+      </div>
+      <p className="muted">
+        The deadline passed on {new Date(proposal.deadline).toLocaleString()} before every owner signed.
+      </p>
+      <div className="actions">
+        <button className="ghost" onClick={() => run(() => closeProposal(proposal, owner))}>
+          Close
+        </button>
+      </div>
+      <ErrorText error={error} />
+    </article>
+  )
 }
 
 function ProposalCard({
@@ -75,32 +108,19 @@ function ProposalCard({
   const [error, run] = useAction()
   // A wallet may wait minutes for the owner's approval.
   const [signing, setSigning] = useState(false)
-  let checked: ReturnType<typeof recheckProposal>
-  try {
-    checked = recheckProposal(proposal)
-  } catch (mismatch) {
-    return (
-      <article className="card">
-        <h3>
-          <PartyId value={proposal.plan.partyId} />
-        </h3>
-        <p className="error">{mismatch instanceof Error ? mismatch.message : String(mismatch)}</p>
-      </article>
-    )
-  }
-  const { plan, onboarding } = checked
+  if (isExpired(proposal)) return <ExpiredCard proposal={proposal} owner={owner} />
+  const { plan, onboarding } = proposal
   const signatureOf = (publicKey: string) => proposal.signatures.find((s) => s.publicKey === publicKey)
-  const verifiedKeys = verifiedOwners(plan, onboarding, proposal.signatures)
-  const verified = verifiedKeys.size
-  const complete = verified === plan.owners.length
-  const open = proposal.status === 'open'
-  const signed = verifiedKeys.has(owner.publicKey)
-  const storedBadly = !signed && !!signatureOf(owner.publicKey)
-  const isProposer = owner.publicKey === proposal.proposerKey
-  const refused = refusedEverywhere(proposal)
+  const verified = verifiedOwners(plan, onboarding, proposal.signatures).size
+  const complete = isComplete(proposal)
+  const open = proposal.completedBy === null
+  const signed = hasSigned(proposal, owner)
+  const isProposer = owner.partyId === proposal.initiator
   const ownNode = plan.owners.find((o) => o.publicKey === owner.publicKey)?.participant ?? ''
-  const current = partyHosted(proposal) ? 4 : !complete ? 1 : !ownersReached(proposal) ? 2 : 3
-  const [tone, label] = statusOf(proposal, complete)
+  const ownFailed = hostStep(proposal, ownNode, owner) === 'failed'
+  const hosted = hostedByOwnNode(proposal, owner)
+  const current = hosted ? 4 : !complete ? 1 : !ownNodeReached(proposal, owner) ? 2 : 3
+  const [tone, label] = statusOf(proposal, owner)
 
   return (
     <article className="card">
@@ -113,13 +133,18 @@ function ProposalCard({
         </span>
       </div>
       <Stepper
-        steps={["Proposed", `Owners signed ${verified}/${plan.owners.length}`, "Owners' nodes received it", 'Every host reports the party']}
+        steps={[
+          'Proposed',
+          `Owners signed ${verified}/${plan.owners.length}`,
+          'Your node received it',
+          'Your node hosts it',
+        ]}
         current={current}
-        failed={open && complete && Object.values(proposal.hosts).some((h) => h.step === 'failed')}
+        failed={complete && ownFailed}
       />
       <div className="chips">
-        <span className="chip" title={ownerParty(plan, proposal.proposerKey)}>
-          Proposed by {partyHint(ownerParty(plan, proposal.proposerKey))}
+        <span className="chip" title={proposal.initiator}>
+          Proposed by {partyHint(proposal.initiator)}
         </span>
         <span className="chip">
           Signing {plan.signingThreshold} of {plan.owners.length}
@@ -134,6 +159,7 @@ function ProposalCard({
         <span className="chip">
           <Uid value={proposal.synchronizerId} />
         </span>
+        {open && <span className="chip">Open until {new Date(proposal.deadline).toLocaleString()}</span>}
       </div>
       <div className="hosts">
         <span className="muted">Hosts</span>
@@ -201,63 +227,57 @@ function ProposalCard({
           })}
         </tbody>
       </table>
-      {complete && open && <HostResults proposal={proposal} owner={owner} ownNode={ownNode} />}
-      {proposal.endedBy && (
-        <p className="muted">
-          {proposal.status === 'withdrawn' ? 'Withdrawn' : 'Rejected'} by{' '}
-          <span title={proposal.endedBy}>{partyHint(proposal.endedBy)}</span>.
+      {isInvalid(proposal) && (
+        <p className="error">
+          The contract says that every owner signed, but not every signature verifies in this browser. Do not use this
+          party.
         </p>
       )}
-      {isUnconfirmed(proposal) && <p className="warning">{NOT_CONFIRMED_NOTE}</p>}
-      {open && (
+      {complete && <HostResults proposal={proposal} owner={owner} ownNode={ownNode} />}
+      {(open || complete) && (
         <div className="actions">
-          {partyHosted(proposal) && <button onClick={() => onOpenParty(plan.partyId)}>Open party</button>}
-          {!signed && (
+          {hosted && <button onClick={() => onOpenParty(plan.partyId)}>Open party</button>}
+          {open && !signed && (
             <button
               disabled={signing}
               onClick={() =>
                 run(async () => {
                   setSigning(true)
                   try {
-                    await signProposal(proposal.id, owner)
+                    await signProposal(proposal, owner)
                   } finally {
                     setSigning(false)
                   }
                 })
               }
             >
-              {signing ? `Waiting for ${owner.providerName}…` : storedBadly ? 'Sign again' : 'Sign'}
+              {signing ? `Waiting for ${owner.providerName}…` : 'Sign'}
             </button>
           )}
-          {!signed && !isProposer && untouched(proposal) && (
+          {open && !signed && !isProposer && (
             <button
               className="ghost"
               onClick={() =>
                 window.confirm('Reject this proposal? The party needs every owner, so this ends it.') &&
-                run(() => rejectProposal(proposal.id, owner))
+                run(() => rejectProposal(proposal, owner))
               }
             >
               Reject
             </button>
           )}
-          {isProposer && ((untouched(proposal) && !complete) || refused) && (
+          {open && isProposer && (
             <button
               className="ghost"
               onClick={() =>
                 window.confirm('Withdraw this proposal? No owner can sign it afterwards.') &&
-                run(() => withdrawProposal(proposal.id, owner))
+                run(() => withdrawProposal(proposal, owner))
               }
             >
               Withdraw
             </button>
           )}
-          {complete && hostStep(proposal, ownNode) === 'failed' && (
-            <button onClick={() => run(() => submitToOwnNode(proposal.id, owner))}>Try again on your node</button>
-          )}
-          {refused && (
-            <span className="muted">
-              Every owner's node refused the party. The proposer can withdraw the proposal, or each owner can try again.
-            </span>
+          {complete && ownFailed && (
+            <button onClick={() => run(() => submitToOwnNode(proposal, owner))}>Try again on your node</button>
           )}
         </div>
       )}
@@ -290,11 +310,9 @@ function HostResults({ proposal, owner, ownNode }: { proposal: Proposal; owner: 
         </thead>
         <tbody>
           {plan.hosts.map((participant) => {
-            const step = hostStep(proposal, participant)
-            const report = proposal.hosts[participant]
+            const step = hostStep(proposal, participant, owner)
             const [tone, label] = HOST_STEP[step]
             const covalidator = roleOf(plan, participant) === 'covalidator'
-            const known = covalidators.some((c) => c.participantId === participant)
             return (
               <tr key={participant}>
                 <td title={participant}>
@@ -305,34 +323,32 @@ function HostResults({ proposal, owner, ownNode }: { proposal: Proposal; owner: 
                   <Badge tone={tone}>{label}</Badge>
                 </td>
                 <td className={`detail ${step === 'failed' ? 'error' : 'muted'}`}>
-                  {report ? `${report.detail ?? ''} Reported by ${partyHint(report.reportedBy)}.` : ''}
-                  {!report && participant === ownNode && 'Your tab sends the party to your node by itself.'}
+                  {hostDetail(proposal, participant)}
+                  {step === 'waiting' && participant === ownNode && 'Your tab sends the party to your node by itself.'}
                   {covalidator && (step === 'waiting' || step === 'failed') && (
                     <div>
-                      {known ? (
-                        <button
-                          disabled={!ownersReached(proposal)}
-                          onClick={() => run(() => approveAsCovalidator(proposal.id, participant, owner))}
-                        >
-                          Approve for this covalidator (stand-in)
-                        </button>
-                      ) : (
-                        'Add this covalidator on the Settings page to send its stand-in approval.'
-                      )}
+                      <button
+                        disabled={!ownNodeReached(proposal, owner)}
+                        onClick={() => run(() => approveAsCovalidator(proposal, participant, owner))}
+                      >
+                        Approve for this covalidator (stand-in)
+                      </button>
                     </div>
                   )}
+                  {covalidator &&
+                    step === 'unknown' &&
+                    'Add this covalidator on the Settings page to send its stand-in approval.'}
                 </td>
               </tr>
             )
           })}
         </tbody>
       </table>
-      {plan.hosts.some((h) => roleOf(plan, h) === 'covalidator') && (
-        <p className="hint">
-          The approve button stands in for the covalidator's DecMan, which finds the pending hosting request and
-          approves it by itself in real life. It works once every owner's node has received the party.
-        </p>
-      )}
+      <p className="hint">
+        This browser sees only your node and the covalidators on its Settings page.
+        {plan.hosts.some((h) => roleOf(plan, h) === 'covalidator') &&
+          " The approve button stands in for the covalidator's DecMan, which finds the pending hosting request and approves it by itself in real life. It works once your node has received the party."}
+      </p>
       <ErrorText error={error} />
     </>
   )
