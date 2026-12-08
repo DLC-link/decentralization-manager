@@ -1,3 +1,4 @@
+import { partyHint } from '../format'
 import {
   NOT_CONFIRMED,
   NOT_CONFIRMED_NOTE,
@@ -5,7 +6,6 @@ import {
   hostStep,
   isComplete,
   isUnconfirmed,
-  ownerName,
   partyHosted,
   proposalsOf,
   roleOf,
@@ -46,7 +46,7 @@ export function Parties({ owner, onOpenParty }: { owner: Owner; onOpenParty: (pa
             <HostingBadge party={party} />
             <span className="avatars">
               {party.plan.owners.map((o) => (
-                <Avatar key={o.publicKey} name={ownerName(party, o.publicKey)} />
+                <Avatar key={o.publicKey} name={partyHint(o.partyId)} />
               ))}
             </span>
             <span className="muted">
@@ -102,7 +102,7 @@ export function PartyDetail({ owner, partyId }: { owner: Owner; partyId: string 
           {plan.owners.map((o) => (
             <tr key={o.publicKey}>
               <td>
-                <Person name={ownerName(party, o.publicKey)} />
+                <Person name={partyHint(o.partyId)} title={o.partyId} />
               </td>
               <td>
                 <Hex value={o.namespace} />

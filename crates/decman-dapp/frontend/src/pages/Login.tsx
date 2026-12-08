@@ -6,7 +6,6 @@ import { discoverWalletExtensions, type WalletExtension } from '../walletExtensi
 
 /** Each tab logs in with a wallet extension and then acts as that wallet's account. */
 export function Login({ onLoggedIn }: { onLoggedIn: (owner: Owner) => void }) {
-  const [name, setName] = useState('')
   // The extensions that answered, shown for the user to pick one.
   const [extensions, setExtensions] = useState<WalletExtension[] | null>(null)
   const [waitingFor, setWaitingFor] = useState<string | null>(null)
@@ -15,7 +14,6 @@ export function Login({ onLoggedIn }: { onLoggedIn: (owner: Owner) => void }) {
   const findExtensions = () =>
     run(async () => {
       setExtensions(null)
-      if (!name.trim()) throw new Error('Enter your name.')
       const found = await discoverWalletExtensions()
       if (found.length === 0) {
         throw new Error('No wallet extension answered. Install a CIP-103 wallet extension, or turn it on, and try again.')
@@ -27,7 +25,7 @@ export function Login({ onLoggedIn }: { onLoggedIn: (owner: Owner) => void }) {
     run(async () => {
       setWaitingFor(extension.name)
       try {
-        onLoggedIn(await logIn(name, extension))
+        onLoggedIn(await logIn(extension))
       } finally {
         setWaitingFor(null)
       }
@@ -46,13 +44,9 @@ export function Login({ onLoggedIn }: { onLoggedIn: (owner: Owner) => void }) {
       <Section title="Log in with your wallet">
         <p className="hint">
           Your wallet holds your key and reaches your node. This tab acts only as the account you connect now. Use
-          another tab to act as another owner.
+          another tab to act as another owner. Other owners see you by that account's party id.
         </p>
         <div className="form">
-          <label>
-            Your name, as other owners see it
-            <input value={name} onChange={(e) => setName(e.target.value)} placeholder="Alice" />
-          </label>
           <button onClick={findExtensions} disabled={waitingFor !== null}>
             Connect a wallet extension
           </button>

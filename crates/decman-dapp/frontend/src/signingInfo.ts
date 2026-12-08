@@ -1,15 +1,15 @@
-// What a proposer needs from each other owner: the public key, the
-// participant of the owner's wallet node, and a name to show. Owners share it
-// by copy and paste until the dApp can read it from the topology.
+// What a proposer needs from each other owner: the party, the public key and
+// the participant of the owner's wallet node. Owners share it by copy and
+// paste until the dApp can read it from the topology.
 import { publicKeyNamespace } from './checks'
 import type { Owner } from './session'
 
-export type SigningInfo = { name: string; publicKey: string; participantId: string }
+export type SigningInfo = { partyId: string; publicKey: string; participantId: string }
 
 /** The text an owner copies and sends to the proposer. */
 export function signingInfoText(owner: Owner): string {
-  const { name, publicKey, participantId } = owner
-  return JSON.stringify({ name, publicKey, participantId })
+  const { partyId, publicKey, participantId } = owner
+  return JSON.stringify({ partyId, publicKey, participantId })
 }
 
 const NOT_SIGNING_INFO = 'This is not signing info. Paste the whole text that the owner copied.'
@@ -23,10 +23,11 @@ export function parseSigningInfo(text: string): SigningInfo {
     throw new Error(NOT_SIGNING_INFO)
   }
   if (typeof value !== 'object' || value === null) throw new Error(NOT_SIGNING_INFO)
-  const { name, publicKey, participantId } = value as Record<string, unknown>
+  const { partyId, publicKey, participantId } = value as Record<string, unknown>
   const field = (v: unknown) => (typeof v === 'string' ? v.trim() : '')
-  const info = { name: field(name), publicKey: field(publicKey).toLowerCase(), participantId: field(participantId) }
-  if (!info.name || !info.publicKey || !info.participantId) throw new Error(NOT_SIGNING_INFO)
+  const info = { partyId: field(partyId), publicKey: field(publicKey).toLowerCase(), participantId: field(participantId) }
+  if (!info.partyId || !info.publicKey || !info.participantId) throw new Error(NOT_SIGNING_INFO)
+  if (!/^\S+::\S+$/u.test(info.partyId)) throw new Error('The party id in this signing info is not a party id.')
   try {
     publicKeyNamespace(info.publicKey)
   } catch {
@@ -38,9 +39,9 @@ export function parseSigningInfo(text: string): SigningInfo {
 
 /** Refuses the logged-in owner's own signing info and an owner pasted twice. */
 export function checkOtherOwner(owner: Owner, others: SigningInfo[], info: SigningInfo): void {
-  if (info.publicKey === owner.publicKey) {
+  if (info.publicKey === owner.publicKey || info.partyId === owner.partyId) {
     throw new Error('This is your own signing info. Paste the signing info of another owner.')
   }
-  const same = others.find((o) => o.publicKey === info.publicKey)
-  if (same) throw new Error(`${same.name} already has this key.`)
+  const same = others.find((o) => o.publicKey === info.publicKey || o.partyId === info.partyId)
+  if (same) throw new Error(`${same.partyId} is already an owner.`)
 }

@@ -9,6 +9,11 @@ export function shortUid(value: string): string {
   return namespace === undefined ? shortHex(value) : `${name}::${shortHex(namespace)}`
 }
 
+/** The name part of a Canton `name::namespace` id. */
+export function partyHint(value: string): string {
+  return value.split('::')[0]
+}
+
 export function toHex(bytes: Uint8Array): string {
   return Array.from(bytes, (byte) => byte.toString(16).padStart(2, '0')).join('')
 }

@@ -29,11 +29,12 @@ export class FakeWindow extends EventTarget {
   }
 }
 
-export type FakeAccount = { keys: CryptoKeyPair; publicKey: Uint8Array<ArrayBuffer> }
+export type FakeAccount = { keys: CryptoKeyPair; publicKey: Uint8Array<ArrayBuffer>; partyId: string }
 
-export async function newAccount(): Promise<FakeAccount> {
+export async function newAccount(hint = 'owner'): Promise<FakeAccount> {
   const keys = (await crypto.subtle.generateKey({ name: 'Ed25519' }, true, ['sign', 'verify'])) as CryptoKeyPair
-  return { keys, publicKey: new Uint8Array(await crypto.subtle.exportKey('raw', keys.publicKey)) }
+  const publicKey = new Uint8Array(await crypto.subtle.exportKey('raw', keys.publicKey))
+  return { keys, publicKey, partyId: `${hint}::1220${hex(publicKey)}` }
 }
 
 const toBase64 = (bytes: Uint8Array) => btoa(String.fromCharCode(...bytes))
@@ -163,7 +164,7 @@ export class FakeWalletExtension {
         return { isConnected: true }
       case 'getPrimaryAccount':
         this.checkConnected()
-        return { partyId: `owner::1220${hex(this.account.publicKey).slice(0, 8)}`, publicKey: toBase64(this.account.publicKey) }
+        return { partyId: this.account.partyId, publicKey: toBase64(this.account.publicKey) }
       case 'signMessage':
         this.checkConnected()
         return { signature: toBase64(await this.signTopology(params)) }

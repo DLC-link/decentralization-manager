@@ -16,6 +16,7 @@ export type HostReport = {
   detail?: string
   /** The participant itself refused with a 4xx, as opposed to a 5xx, a timeout or a network error. */
   refusedByParticipant?: boolean
+  /** The party of the owner whose tab saw it. */
   reportedBy: string
   at: string
 }
@@ -25,8 +26,6 @@ export type Proposal = {
   createdAt: string
   /** The proposer's public key. Only the proposer may withdraw. */
   proposerKey: string
-  /** Each owner's name from their signing info, by public key. */
-  ownerNames: Record<string, string>
   proposal: PartyProposal
   plan: PartyPlan
   synchronizerId: string
@@ -34,7 +33,7 @@ export type Proposal = {
   onboarding: Onboarding
   signatures: Signature[]
   status: 'open' | 'withdrawn' | 'rejected'
-  /** Who withdrew or rejected the proposal. */
+  /** The party of the owner who withdrew or rejected the proposal. */
   endedBy?: string
   /** Each host's last report, by participant id. */
   hosts: Record<string, HostReport>
@@ -51,7 +50,7 @@ export type Proposal = {
   ownerAnswerUncertain?: boolean
 }
 
-const STORAGE_KEY = 'decman-dapp-proposals-v1'
+const STORAGE_KEY = 'decman-dapp-proposals-v2'
 
 // Storage can be blocked, for example in a private window. The proposals then
 // stay in this tab until it reloads.
