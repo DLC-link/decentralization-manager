@@ -149,7 +149,7 @@ describe("DAR invitation delivery on the run card", () => {
     renderRun(darRun({ invitation_recipients: [recipient({ acceptance: "declined" })] }));
 
     expect(screen.getByTestId("invitation-blocker").textContent).toContain(
-      "1 peer declined this run.",
+      "1 peer declined or cancelled this run.",
     );
     expect(screen.queryByTestId("invitation-warning")).toBeNull();
   });
