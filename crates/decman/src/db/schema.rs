@@ -1,6 +1,7 @@
 use super::rows::{
     ChainAuditCacheRow, DecPartyContractRow, DecPartyOwnerRow, DecPartyParticipantRow, DecPartyRow,
-    DecPartyTopologyVersion, FormerDecPartyRow, GovernanceAuditRow, OwnerKeyRefusal,
+    DecPartyTopologyVersion, FormerDecPartyRow, GovernanceAuditRow,
+    GovernanceHiddenConfirmationRow, GovernanceMediatorTimeoutRow, OwnerKeyRefusal,
 };
 use crate::{
     canton_id::{CantonId, Fingerprint},
@@ -80,6 +81,24 @@ pub trait SchemaRead {
 
     /// Get all contracts for parties matching a prefix (bulk query)
     async fn get_all_dec_party_contracts(&self, prefix: &str) -> Result<Vec<DecPartyContractRow>>;
+
+    /// Get recorded confirmation archival timeouts, scoped to a party.
+    ///
+    /// # Errors
+    /// Returns an error if the database read fails.
+    async fn get_mediator_timeouts(
+        &self,
+        party_id: &CantonId,
+    ) -> Result<Vec<GovernanceMediatorTimeoutRow>>;
+
+    /// Get the confirmations an operator hid on this node, scoped to a party.
+    ///
+    /// # Errors
+    /// Returns an error if the database read fails.
+    async fn get_hidden_confirmations(
+        &self,
+        party_id: &CantonId,
+    ) -> Result<Vec<GovernanceHiddenConfirmationRow>>;
 
     /// Get paginated governance audit entries for a party, newest first
     async fn get_governance_audit(
@@ -186,6 +205,45 @@ pub trait SchemaWrite {
     /// Begin a new database transaction
     async fn begin_transaction(&self) -> Result<Self::Transaction>;
 
+    /// Insert or refresh the most recent timeout for a confirmation.
+    ///
+    /// # Errors
+    /// Returns an error if serialization or the database write fails.
+    async fn record_mediator_timeout(
+        &self,
+        party_id: &CantonId,
+        contract_id: &str,
+        unresponsive: &[String],
+    ) -> Result<()>;
+
+    /// Clear a timeout after successfully archiving the same confirmation.
+    ///
+    /// # Errors
+    /// Returns an error if the database write fails.
+    async fn clear_mediator_timeout(&self, party_id: &CantonId, contract_id: &str) -> Result<()>;
+
+    /// Hide confirmations on this node. A confirmation already hidden keeps
+    /// its first record.
+    ///
+    /// # Errors
+    /// Returns an error if the database write fails. Then nothing is stored.
+    async fn hide_confirmations(
+        &self,
+        party_id: &CantonId,
+        contract_ids: &[String],
+        hidden_by: &str,
+    ) -> Result<()>;
+
+    /// Unhide hidden confirmations, and return how many were hidden.
+    ///
+    /// # Errors
+    /// Returns an error if the database write fails. Then nothing is unhidden.
+    async fn unhide_confirmations(
+        &self,
+        party_id: &CantonId,
+        contract_ids: &[String],
+    ) -> Result<u64>;
+
     /// Record that `participant_id` holds an unknown fraction of `party_id`'s
     /// ACS. Idempotent: re-recording keeps the first reason.
     async fn quarantine_acs_import(
@@ -252,6 +310,22 @@ pub trait Commitable {
 
     /// Delete all peers
     async fn delete_all_peers(&mut self) -> Result;
+
+    /// Hide confirmations on this node. A confirmation already hidden keeps
+    /// its first record.
+    async fn hide_confirmations(
+        &mut self,
+        party_id: &CantonId,
+        contract_ids: &[String],
+        hidden_by: &str,
+    ) -> Result;
+
+    /// Unhide hidden confirmations, and return how many were hidden.
+    async fn unhide_confirmations(
+        &mut self,
+        party_id: &CantonId,
+        contract_ids: &[String],
+    ) -> Result<u64>;
 
     /// Insert a single peer
     async fn insert_peer(&mut self, peer: &Peer) -> Result;

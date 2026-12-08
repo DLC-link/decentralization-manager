@@ -112,7 +112,7 @@ pub use types::{
     ConfirmActionRequest, CredentialOfferInfo, CredentialOffersResponse, DomainConfirmation,
     DomainGovernanceAction, ExecuteActionRequest, GovernanceAction, GovernanceConfirmation,
     GovernanceResponse, HoldingInfo, HoldingsResponse, MintRequestsResponse, PendingAction,
-    ProposalType, ProposeActionRequest, RewardStatusResponse, ServiceRequestDetails,
+    ProposalType, ProposeActionRequest, RewardStatusResponse, ServiceRequestDetails, StuckReason,
     TokenRequestInfo, TransferInstructionInfo, TransferInstructionStatus,
     TransferInstructionsResponse, TransferProposalDetails,
 };
@@ -1683,6 +1683,8 @@ pub async fn start_server(
             .service(handlers::expire_confirmation)
             .service(handlers::cancel_confirmation)
             .service(handlers::cancel_proposal)
+            .service(handlers::hide_confirmations)
+            .service(handlers::unhide_confirmations)
             .service(handlers::get_governance_audit)
             .service(handlers::get_governance_chain_audit)
             .service(handlers::get_token_standard_contracts)
