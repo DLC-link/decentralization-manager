@@ -2324,10 +2324,35 @@ async fn handle_incoming_connection(
                             // its coordinator's run name). The registry lock is
                             // held only long enough to clone the handle out —
                             // never across the await.
-                            let active = triggers.workflows.route(&msg.instance);
+                            let routed =
+                                triggers.workflows.route_instance(&msg.instance).and_then(|i| {
+                                    let active =
+                                        i.active.read().unwrap_or_else(|e| e.into_inner()).clone();
+                                    active.map(|wf| (i, wf))
+                                });
                             let peer = peer_id_str.as_deref().and_then(|s| CantonId::parse(s).ok());
-                            let resp = match (active, peer) {
-                                (Some(wf), Some(pid)) => {
+                            let resp = match (routed, peer) {
+                                (Some((instance, wf)), Some(pid))
+                                    if msg.msg_type == MessageType::DeclineInvitation
+                                        && instance.kind == WorkflowKind::Dars =>
+                                {
+                                    // A decline fails the DAR run and sends
+                                    // CancelInvite to the other peers. It waits
+                                    // for an invitation send of the run, so no
+                                    // invitation follows the CancelInvite. The
+                                    // task outlives this connection, because
+                                    // the peer may stop waiting for the reply.
+                                    tokio::spawn(async move {
+                                        let _sending = instance.invitation_send.lock().await;
+                                        if let Err(e) = wf.handle_command(pid, msg).await {
+                                            tracing::warn!(
+                                                "Could not handle an invitation decline: {e}"
+                                            );
+                                        }
+                                    });
+                                    Message::new_empty(MessageType::Ack)
+                                }
+                                (Some((_, wf)), Some(pid)) => {
                                     wf.handle_command(pid, msg).await.unwrap_or_else(|e| {
                                         Message::new(
                                             MessageType::Error,

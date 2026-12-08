@@ -19,7 +19,8 @@ use crate::{
     error::Result,
     noise::{Message, MessageType, NoiseKeypair, parse_public_key, send_noise_message},
     server::{
-        DarsInvitePayload, InvitationAcceptance, InvitationRecipient, InvitationStatusQuery,
+        DarsInvitePayload, InvitationAcceptance, InvitationRecipient, InvitationResendOutcome,
+        InvitationResendResponse, InvitationResendResult, InvitationStatusQuery,
         InvitationStatusReply, PendingInvitation, WorkflowInstance, WorkflowKind, WorkflowProgress,
         WorkflowRegistry, WorkflowRole, WorkflowRun, handlers::MAX_HANDLED_INVITATIONS,
     },
@@ -307,15 +308,21 @@ fn history_covers(handled: i64, oldest: Option<i64>, created_at: i64) -> bool {
 }
 
 /// Resend the invitation of a DAR run to every recipient that has not
-/// joined and has not answered for good. The invitation keeps the run
-/// instance, so a receiver that holds it replaces it in place, and a receiver
-/// that answered it ignores it.
+/// joined and has not answered for good.
+///
+/// The coordinator first asks each recipient about the invitation, as restart
+/// reconciliation does. A receiver acknowledges a resend that it ignores, so
+/// without the query a lost decline would read as a pending invitation. A
+/// recipient that still holds the invitation, or that answered, gets nothing.
+/// A recipient that reports absence or unknown status gets the invitation:
+/// the operator asked for the resend. The invitation keeps the run instance,
+/// so a receiver that holds it replaces it in place.
 pub(crate) async fn resend(
     db: &SqlitePool,
     config: &NodeConfig,
     workflows: &WorkflowRegistry,
     instance_name: &str,
-) -> std::result::Result<Vec<InvitationRecipient>, ResendRefusal> {
+) -> std::result::Result<InvitationResendResponse, ResendRefusal> {
     let internal = |e: anyhow::Error| ResendRefusal::Internal(format!("{e:#}"));
     let run = db
         .get_workflow_run(instance_name)
@@ -347,24 +354,57 @@ pub(crate) async fn resend(
         .map_err(|e| ResendRefusal::Internal(format!("The run's config does not parse: {e}")))?;
     let invite = dars_invite_message(&dars).map_err(internal)?;
     let sender = Sender::load(config, db).await.map_err(internal)?;
+    let query = InvitationStatusQuery {
+        kind: WorkflowKind::Dars,
+        workflow_instance: instance_name.to_string(),
+        created_at: run.created_at,
+    };
 
     let records = records_by_peer(db, instance_name).await.map_err(internal)?;
     let joined = joined_peers(workflows, instance_name).await;
+    let mut results = Vec::with_capacity(run.expected_peers.len());
+    let mut waiting = true;
     for peer in &run.expected_peers {
-        let answered = records.get(peer).is_some_and(|r| r.acceptance.is_final());
-        if answered || joined.contains(peer) {
-            continue;
-        }
-        if waiting_run(db, instance_name)
-            .await
-            .map_err(internal)?
-            .is_none()
-        {
-            break;
-        }
-        sender.deliver(db, instance_name, peer, &invite).await;
+        let outcome = if !waiting {
+            InvitationResendOutcome::NotSent
+        } else if joined.contains(peer) {
+            InvitationResendOutcome::Joined
+        } else if records.get(peer).is_some_and(|r| r.acceptance.is_final()) {
+            InvitationResendOutcome::Answered
+        } else {
+            let status = sender.query(peer, &query).await;
+            recipients::record_acceptance(db, instance_name, peer, status, unix_now())
+                .await
+                .map_err(internal)?;
+            if status.is_final() {
+                InvitationResendOutcome::Answered
+            } else if status == InvitationAcceptance::Pending {
+                InvitationResendOutcome::StillPending
+            } else if waiting_run(db, instance_name)
+                .await
+                .map_err(internal)?
+                .is_none()
+            {
+                waiting = false;
+                InvitationResendOutcome::NotSent
+            } else {
+                match sender.deliver(db, instance_name, peer, &invite).await {
+                    Delivery::Delivered => InvitationResendOutcome::Delivered,
+                    Delivery::Busy | Delivery::Failed(_) => InvitationResendOutcome::Failed,
+                }
+            }
+        };
+        results.push(InvitationResendResult {
+            participant_id: peer.clone(),
+            outcome,
+        });
     }
-    recipients::list(db, instance_name).await.map_err(internal)
+    Ok(InvitationResendResponse {
+        recipients: recipients::list(db, instance_name)
+            .await
+            .map_err(internal)?,
+        results,
+    })
 }
 
 /// Reconcile every DAR run this node coordinates that waits for its peers.

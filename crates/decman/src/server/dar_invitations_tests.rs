@@ -106,34 +106,7 @@ impl Receiver {
             insert_peer(&db, &coordinator.as_peer(1)).await?;
         }
         let pending = Arc::new(RwLock::new(db.get_all_pending_invitations().await?));
-        let socket = TcpListener::bind("127.0.0.1:0").await?;
-        let port = socket.local_addr()?.port();
-        let keypair = Arc::new(NoiseKeypair::from_file(node.config.key_file_path()).await?);
-        let triggers = WorkflowTriggers {
-            pending_invitations: pending.clone(),
-            config: node.config.clone(),
-            peer_chunk_cache: Arc::new(Mutex::new(HashMap::new())),
-            db: db.clone(),
-            party_credentials: Arc::new(RwLock::new(Vec::new())),
-            workflows: WorkflowRegistry::new(),
-            peer_job_sender: mpsc::unbounded_channel().0,
-        };
-        let last_seen: LastSeen = Arc::new(RwLock::new(HashMap::new()));
-        let self_id = node.id();
-        let listener_db = db.clone();
-        let listener = tokio::spawn(async move {
-            while let Ok((socket, address)) = socket.accept().await {
-                tokio::spawn(handle_incoming_connection(
-                    socket,
-                    address,
-                    keypair.clone(),
-                    listener_db.clone(),
-                    self_id.clone(),
-                    triggers.clone(),
-                    last_seen.clone(),
-                ));
-            }
-        });
+        let (port, listener) = serve(node, &db, pending.clone(), WorkflowRegistry::new()).await?;
         Ok(Self {
             db,
             pending,
@@ -189,6 +162,44 @@ impl Receiver {
                 .await?,
         )
     }
+}
+
+/// Run `node`'s Noise listener on a free port.
+async fn serve(
+    node: &Node,
+    db: &SqlitePool,
+    pending: Arc<RwLock<Vec<PendingInvitation>>>,
+    workflows: WorkflowRegistry,
+) -> Result<(u16, tokio::task::JoinHandle<()>)> {
+    let socket = TcpListener::bind("127.0.0.1:0").await?;
+    let port = socket.local_addr()?.port();
+    let keypair = Arc::new(NoiseKeypair::from_file(node.config.key_file_path()).await?);
+    let triggers = WorkflowTriggers {
+        pending_invitations: pending,
+        config: node.config.clone(),
+        peer_chunk_cache: Arc::new(Mutex::new(HashMap::new())),
+        db: db.clone(),
+        party_credentials: Arc::new(RwLock::new(Vec::new())),
+        workflows,
+        peer_job_sender: mpsc::unbounded_channel().0,
+    };
+    let last_seen: LastSeen = Arc::new(RwLock::new(HashMap::new()));
+    let self_id = node.id();
+    let listener_db = db.clone();
+    let listener = tokio::spawn(async move {
+        while let Ok((socket, address)) = socket.accept().await {
+            tokio::spawn(handle_incoming_connection(
+                socket,
+                address,
+                keypair.clone(),
+                listener_db.clone(),
+                self_id.clone(),
+                triggers.clone(),
+                last_seen.clone(),
+            ));
+        }
+    });
+    Ok((port, listener))
 }
 
 async fn insert_peer_run(db: &SqlitePool, coordinator: &Node, status: &str) -> Result {
@@ -272,6 +283,25 @@ async fn only_record(db: &SqlitePool) -> Result<InvitationRecipient> {
     let mut records = recipients::list(db, RUN).await?;
     assert_eq!(records.len(), 1, "{records:?}");
     Ok(records.remove(0))
+}
+
+async fn resend_ok(
+    db: &SqlitePool,
+    coordinator: &Node,
+    workflows: &WorkflowRegistry,
+) -> Result<InvitationResendResponse> {
+    resend(db, &coordinator.config, workflows, RUN)
+        .await
+        .map_err(|e| anyhow::anyhow!("{e:?}"))
+}
+
+fn outcome_of(response: &InvitationResendResponse, peer: &CantonId) -> InvitationResendOutcome {
+    response
+        .results
+        .iter()
+        .find(|r| &r.participant_id == peer)
+        .map(|r| r.outcome)
+        .expect("a result for the peer")
 }
 
 /// Send the run's invitation as the coordinator's launch does.
@@ -467,9 +497,7 @@ async fn a_declined_invitation_is_not_resent(db: SqlitePool) -> Result {
 
     let (workflows, instance) = start_coordinator();
     reconcile_run(&db, &coordinator.config, &workflows, &instance).await;
-    resend(&db, &coordinator.config, &workflows, RUN)
-        .await
-        .map_err(|e| anyhow::anyhow!("{e:?}"))?;
+    resend_ok(&db, &coordinator, &workflows).await?;
 
     let record = only_record(&db).await?;
     assert_eq!(record.acceptance, InvitationAcceptance::Declined);
@@ -480,6 +508,7 @@ async fn a_declined_invitation_is_not_resent(db: SqlitePool) -> Result {
 }
 
 /// Resending twice leaves the receiver one pending invitation for the run.
+/// The second resend finds the invitation pending and sends nothing.
 #[sqlx::test(migrations = "./migrations")]
 async fn repeated_resends_keep_one_invitation(db: SqlitePool) -> Result {
     let coordinator = Node::new("coordinator", 'c').await?;
@@ -489,14 +518,21 @@ async fn repeated_resends_keep_one_invitation(db: SqlitePool) -> Result {
     insert_coordinator_run(&db, &node.id(), "inprogress", unix_now()).await?;
     let (workflows, _instance) = start_coordinator();
 
-    for _ in 0..2 {
-        let records = resend(&db, &coordinator.config, &workflows, RUN)
-            .await
-            .map_err(|e| anyhow::anyhow!("{e:?}"))?;
-        assert_eq!(records[0].delivery, InvitationDelivery::Delivered);
+    for expected in [
+        InvitationResendOutcome::Delivered,
+        InvitationResendOutcome::StillPending,
+    ] {
+        let response = resend_ok(&db, &coordinator, &workflows).await?;
+        assert_eq!(outcome_of(&response, &node.id()), expected);
+        assert_eq!(
+            response.recipients[0].delivery,
+            InvitationDelivery::Delivered
+        );
     }
 
-    assert_eq!(only_record(&db).await?.attempts, 2);
+    let record = only_record(&db).await?;
+    assert_eq!(record.attempts, 1);
+    assert_eq!(record.acceptance, InvitationAcceptance::Pending);
     assert_eq!(receiver.invitations().await?, vec![("pending".into(), 1)]);
     assert_eq!(receiver.cards().await, 1);
     receiver.stop().await;
@@ -504,8 +540,8 @@ async fn repeated_resends_keep_one_invitation(db: SqlitePool) -> Result {
 }
 
 /// The receiver accepts while the coordinator still thinks the invitation is
-/// pending. The resend reaches the receiver, which keeps the acceptance and
-/// shows no new card.
+/// pending. The resend asks first: the coordinator records the acceptance and
+/// sends nothing, and the receiver shows no new card.
 #[sqlx::test(migrations = "./migrations")]
 async fn a_resend_after_acceptance_keeps_the_acceptance(db: SqlitePool) -> Result {
     let coordinator = Node::new("coordinator", 'c').await?;
@@ -520,10 +556,16 @@ async fn a_resend_after_acceptance_keeps_the_acceptance(db: SqlitePool) -> Resul
     receiver.accept(&coordinator).await?;
 
     let (workflows, _instance) = start_coordinator();
-    resend(&db, &coordinator.config, &workflows, RUN)
-        .await
-        .map_err(|e| anyhow::anyhow!("{e:?}"))?;
+    let response = resend_ok(&db, &coordinator, &workflows).await?;
 
+    assert_eq!(
+        outcome_of(&response, &node.id()),
+        InvitationResendOutcome::Answered
+    );
+    let record = only_record(&db).await?;
+    assert_eq!(record.acceptance, InvitationAcceptance::Accepted);
+    assert_eq!(record.attempts, 1);
+    assert!(!record.needs_attention());
     assert_eq!(receiver.invitations().await?, vec![("accepted".into(), 1)]);
     assert_eq!(receiver.cards().await, 0);
     receiver.stop().await;
@@ -669,9 +711,11 @@ async fn manual_resend_recovers_an_unknown_recipient(db: SqlitePool) -> Result {
         InvitationAcceptance::Unknown
     );
     assert_eq!(only_record(&db).await?.attempts, 0);
-    resend(&db, &coordinator.config, &workflows, RUN)
-        .await
-        .map_err(|e| anyhow::anyhow!("{e:?}"))?;
+    let response = resend_ok(&db, &coordinator, &workflows).await?;
+    assert_eq!(
+        outcome_of(&response, &node.id()),
+        InvitationResendOutcome::Delivered
+    );
     assert_eq!(only_record(&db).await?.attempts, 1);
     assert_eq!(receiver.invitations().await?, vec![("pending".into(), 1)]);
     assert_eq!(receiver.cards().await, 1);
@@ -701,5 +745,181 @@ async fn status_query_requires_the_authenticated_coordinator(db: SqlitePool) -> 
         let reply = answer_status_query(&db, &pending, sender, &payload).await;
         assert_eq!(parse_status_reply(&reply.to_bytes()), expected);
     }
+    Ok(())
+}
+
+/// The receiver declined, but its decline never reached the coordinator,
+/// which still records the invitation as pending. A manual resend asks first:
+/// it records the decline and sends nothing.
+#[sqlx::test(migrations = "./migrations")]
+async fn a_manual_resend_finds_a_lost_decline(db: SqlitePool) -> Result {
+    let coordinator = Node::new("coordinator", 'c').await?;
+    let node = Node::new("receiver", 'b').await?;
+    let receiver = Receiver::start(&node, &coordinator).await?;
+    insert_peer(&db, &node.as_peer(receiver.port)).await?;
+    insert_coordinator_run(&db, &node.id(), "inprogress", unix_now()).await?;
+    assert_eq!(
+        send_invite(&db, &coordinator, &node.id()).await?,
+        Delivery::Delivered
+    );
+    let id = receiver.invitation_id().await?;
+    let mut tx = receiver.db.begin_transaction().await?;
+    tx.mark_invitation_handled(&id, InvitationOutcome::Declined, 1)
+        .await?;
+    Commitable::commit(tx).await?;
+    receiver.pending.write().await.clear();
+    assert_eq!(
+        only_record(&db).await?.acceptance,
+        InvitationAcceptance::Pending
+    );
+
+    let (workflows, _instance) = start_coordinator();
+    let response = resend_ok(&db, &coordinator, &workflows).await?;
+
+    assert_eq!(
+        outcome_of(&response, &node.id()),
+        InvitationResendOutcome::Answered
+    );
+    let record = only_record(&db).await?;
+    assert_eq!(record.acceptance, InvitationAcceptance::Declined);
+    assert_eq!(record.attempts, 1);
+    assert_eq!(receiver.invitations().await?, vec![("declined".into(), 1)]);
+    assert_eq!(receiver.cards().await, 0);
+    receiver.stop().await;
+    Ok(())
+}
+
+/// The receiver cancelled its side of the run, and the coordinator did not
+/// hear of it. A manual resend records the cancellation and sends nothing.
+#[sqlx::test(migrations = "./migrations")]
+async fn a_manual_resend_finds_a_cancelled_peer_run(db: SqlitePool) -> Result {
+    let coordinator = Node::new("coordinator", 'c').await?;
+    let node = Node::new("receiver", 'b').await?;
+    {
+        let receiver_db = open_db(&node.db_path()).await?;
+        insert_peer_run(&receiver_db, &coordinator, "cancelled").await?;
+        receiver_db.close().await;
+    }
+    let receiver = Receiver::start(&node, &coordinator).await?;
+    insert_peer(&db, &node.as_peer(receiver.port)).await?;
+    insert_coordinator_run(&db, &node.id(), "inprogress", unix_now()).await?;
+    recipients::record_attempt(&db, RUN, &node.id(), Ok(()), 1).await?;
+
+    let (workflows, _instance) = start_coordinator();
+    let response = resend_ok(&db, &coordinator, &workflows).await?;
+
+    assert_eq!(
+        outcome_of(&response, &node.id()),
+        InvitationResendOutcome::Answered
+    );
+    let record = only_record(&db).await?;
+    assert_eq!(record.acceptance, InvitationAcceptance::Cancelled);
+    assert_eq!(record.attempts, 1);
+    assert!(receiver.invitations().await?.is_empty());
+    receiver.stop().await;
+    Ok(())
+}
+
+/// A manual resend to a receiver that cannot be reached reports the failure
+/// for that recipient, and the record keeps the error.
+#[sqlx::test(migrations = "./migrations")]
+async fn a_manual_resend_reports_a_failed_delivery(db: SqlitePool) -> Result {
+    let coordinator = Node::new("coordinator", 'c').await?;
+    let node = Node::new("receiver", 'b').await?;
+    let closed = TcpListener::bind("127.0.0.1:0").await?;
+    let closed_port = closed.local_addr()?.port();
+    drop(closed);
+    insert_peer(&db, &node.as_peer(closed_port)).await?;
+    insert_coordinator_run(&db, &node.id(), "inprogress", unix_now()).await?;
+    let (workflows, _instance) = start_coordinator();
+
+    let response = resend_ok(&db, &coordinator, &workflows).await?;
+
+    assert_eq!(
+        outcome_of(&response, &node.id()),
+        InvitationResendOutcome::Failed
+    );
+    let record = only_record(&db).await?;
+    assert_eq!(record.delivery, InvitationDelivery::Failed);
+    assert!(record.last_error.is_some());
+    assert!(record.needs_attention());
+    Ok(())
+}
+
+/// A decline waits for an invitation send of its run, then fails the run. A
+/// resend after the decline finds the run failed and sends nothing, so no
+/// invitation follows the decline's `CancelInvite`.
+#[sqlx::test(migrations = "./migrations")]
+async fn a_decline_waits_for_an_invitation_send(db: SqlitePool) -> Result {
+    let coordinator = Node::new("coordinator", 'c').await?;
+    let node = Node::new("receiver", 'b').await?;
+    insert_peer(&db, &node.as_peer(1)).await?;
+    insert_coordinator_run(&db, &node.id(), "inprogress", unix_now()).await?;
+    recipients::record_attempt(&db, RUN, &node.id(), Ok(()), 1).await?;
+    let (workflows, instance) = start_coordinator();
+    let server = crate::noise::server::NoiseServer::new(
+        coordinator.config.clone(),
+        NetworkConfig::from_peers(db.get_all_peers().await?),
+        db.clone(),
+        RUN.into(),
+        DarsStep::WaitingForPeers,
+        None,
+        Arc::new(RwLock::new(HashMap::new())),
+    )
+    .await?;
+    *instance.active.write().unwrap_or_else(|e| e.into_inner()) =
+        Some(crate::noise::server::ActiveWorkflow::Dars(Arc::new(server)));
+    let pending = Arc::new(RwLock::new(Vec::new()));
+    let (port, listener) = serve(&coordinator, &db, pending, workflows.clone()).await?;
+
+    let sending = instance.invitation_send.lock().await;
+    let decline = crate::server::DeclineInvitationPayload {
+        kind: WorkflowKind::Dars,
+        reason: None,
+        workflow_instance: Some(RUN.into()),
+        abandoned: false,
+    };
+    let message = Message::new(
+        MessageType::DeclineInvitation,
+        serde_json::to_vec(&decline)?,
+    )
+    .with_instance(RUN);
+    let psk = node
+        .keys
+        .derive_psk(&parse_public_key(&coordinator.keys.public_key_hex())?);
+    let reply = send_noise_message(
+        "127.0.0.1",
+        port,
+        &psk,
+        node.id().to_string().as_bytes(),
+        &message,
+    )
+    .await?;
+    assert_eq!(Message::from_bytes(&reply)?.msg_type, MessageType::Ack);
+
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    let run = db.get_workflow_run(RUN).await?.expect("run");
+    assert_eq!(run.status, WorkflowProgress::InProgress);
+    drop(sending);
+
+    let mut status = run.status;
+    for _ in 0..50 {
+        status = db.get_workflow_run(RUN).await?.expect("run").status;
+        if status != WorkflowProgress::InProgress {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    assert_eq!(status, WorkflowProgress::Failed);
+    assert_eq!(
+        only_record(&db).await?.acceptance,
+        InvitationAcceptance::Declined
+    );
+    assert!(matches!(
+        resend(&db, &coordinator.config, &workflows, RUN).await,
+        Err(ResendRefusal::Conflict(_))
+    ));
+    assert_eq!(only_record(&db).await?.attempts, 1);
+    listener.abort();
     Ok(())
 }

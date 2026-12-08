@@ -1247,6 +1247,41 @@ pub struct InvitationStatusReply {
 pub struct InvitationResendResponse {
     /// The recipient records after the resend.
     pub recipients: Vec<InvitationRecipient>,
+    /// What the resend did for each expected recipient of the run.
+    pub results: Vec<InvitationResendResult>,
+}
+
+/// What a resend did for one recipient.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+#[cfg_attr(feature = "typegen", derive(ts_rs::TS), ts(optional_fields))]
+pub struct InvitationResendResult {
+    pub participant_id: CantonId,
+    pub outcome: InvitationResendOutcome,
+}
+
+/// The outcome of a resend for one recipient. Only `Delivered` means that the
+/// coordinator sent the invitation again and the recipient acknowledged it.
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+#[cfg_attr(feature = "typegen", derive(ts_rs::TS), ts(optional_fields))]
+#[serde(rename_all = "snake_case")]
+pub enum InvitationResendOutcome {
+    /// The recipient acknowledged the resent invitation.
+    Delivered,
+    /// The resent invitation did not reach the recipient. The recipient
+    /// record holds the error.
+    Failed,
+    /// The recipient reports that it still holds the invitation, so the
+    /// coordinator sent nothing.
+    StillPending,
+    /// The recipient answered for good, so the coordinator sent nothing.
+    Answered,
+    /// The recipient joined the run, so the coordinator sent nothing.
+    Joined,
+    /// The run stopped waiting for its peers before the coordinator reached
+    /// this recipient, so it sent nothing.
+    NotSent,
 }
 
 /// Peer -> coordinator: "send me this DAR of that run, I want to read it

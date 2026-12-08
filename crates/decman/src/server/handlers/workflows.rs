@@ -4862,17 +4862,17 @@ pub async fn cancel_workflow_instance(
 
 /// Resend the invitation of a DAR run that waits for its peers
 ///
-/// The invitation goes again to every recipient that has not joined and has
-/// not answered for good. It keeps the run instance, so a receiver that holds
-/// it replaces it in place, and a receiver that already answered ignores it.
-/// Repeating the call is safe.
+/// The coordinator first asks each recipient that has not joined and has not
+/// answered for good about the invitation. It resends only to a recipient
+/// that reports absence or unknown status. The response says what happened
+/// for each recipient. Repeating the call is safe.
 #[utoipa::path(
     tag = "Workflows",
     params(
         ("instance_name" = String, Path, description = "Workflow run identifier")
     ),
     responses(
-        (status = 200, description = "Invitations resent; the recipient records after the resend", body = InvitationResendResponse),
+        (status = 200, description = "The outcome for each recipient, and the recipient records after the resend", body = InvitationResendResponse),
         (status = 401, description = "Unauthorized", body = ErrorResponse),
         (status = 403, description = "Forbidden: admin role required", body = ErrorResponse),
         (status = 404, description = "Run not found", body = ErrorResponse),
@@ -4891,7 +4891,7 @@ pub async fn resend_workflow_invitations(
     }
     let instance_name = path.into_inner();
     match dar_invitations::resend(&data.db, &data.config, &data.workflows, &instance_name).await {
-        Ok(recipients) => HttpResponse::Ok().json(InvitationResendResponse { recipients }),
+        Ok(response) => HttpResponse::Ok().json(response),
         Err(dar_invitations::ResendRefusal::NotFound(error)) => {
             HttpResponse::NotFound().json(ErrorResponse { error })
         }
@@ -4900,7 +4900,10 @@ pub async fn resend_workflow_invitations(
         }
         Err(dar_invitations::ResendRefusal::Internal(error)) => {
             tracing::error!("Failed to resend the invitations of {instance_name}: {error}");
-            HttpResponse::InternalServerError().json(ErrorResponse { error })
+            HttpResponse::InternalServerError().json(ErrorResponse {
+                error: "Failed to resend the invitations. The node log has the details."
+                    .to_string(),
+            })
         }
     }
 }
@@ -5380,6 +5383,11 @@ pub async fn retry_workflow(
     }
     drop(launching);
     count_run_started(run.kind);
+    if run.kind == WorkflowKind::Dars
+        && let Err(e) = recipients::reopen(&data.db, &instance_name, now_secs()).await
+    {
+        tracing::warn!("Could not reset the invitation records of {instance_name}: {e}");
+    }
 
     // Re-load the row (now InProgress), broadcast RetryWorkflow to the
     // peer cohort, and re-spawn the coordinator task. respawn_coordinator

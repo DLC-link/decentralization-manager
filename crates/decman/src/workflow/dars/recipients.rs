@@ -143,6 +143,25 @@ pub async fn record_acceptance(
     Ok(())
 }
 
+/// Forget what is known of each open invitation when a failed run is
+/// retried. The run failed because a peer declined, or for another reason,
+/// and the coordinator then told the other peers to drop their invitations.
+/// Their records no longer say what they hold, so the run card warns until a
+/// resend or a status query confirms each invitation again. A final answer
+/// stays, so a declined recipient still shows that the run cannot finish.
+pub async fn reopen(db: &SqlitePool, instance_name: &str, now: i64) -> Result {
+    sqlx::query(&format!(
+        "UPDATE workflow_invitation_recipients
+         SET delivery = 'unknown', acceptance = 'unknown', updated_at = ?2
+         WHERE instance_name = ?1 AND acceptance NOT IN {FINAL}"
+    ))
+    .bind(instance_name)
+    .bind(now)
+    .execute(db)
+    .await?;
+    Ok(())
+}
+
 /// The recipient records of a run, ordered by participant.
 pub async fn list(db: &SqlitePool, instance_name: &str) -> Result<Vec<InvitationRecipient>> {
     let rows: Vec<RecipientRow> = sqlx::query_as(
@@ -306,6 +325,38 @@ mod tests {
         assert_eq!(recipient.delivery, InvitationDelivery::Unknown);
         assert_eq!(recipient.acceptance, InvitationAcceptance::Unknown);
         assert!(recipient.needs_attention());
+        Ok(())
+    }
+
+    /// A retried run forgets what is known of each open invitation, so the
+    /// card warns. A decline stays, so the card shows the blocker.
+    #[sqlx::test(migrations = "./migrations")]
+    async fn a_retry_reopens_open_invitations_and_keeps_answers(db: SqlitePool) -> Result {
+        insert_run(&db, "run").await?;
+        let (declined, pending, accepted) = (peer('b'), peer('c'), peer('d'));
+        for p in [&declined, &pending, &accepted] {
+            record_attempt(&db, "run", p, Ok(()), 11).await?;
+        }
+        record_acceptance(&db, "run", &declined, InvitationAcceptance::Declined, 12).await?;
+        record_acceptance(&db, "run", &accepted, InvitationAcceptance::Accepted, 12).await?;
+        assert!(list(&db, "run").await?.iter().all(|r| !r.needs_attention()));
+
+        reopen(&db, "run", 13).await?;
+
+        let records = list(&db, "run").await?;
+        let by_peer = |p: &CantonId| records.iter().find(|r| &r.participant_id == p).unwrap();
+        assert_eq!(
+            by_peer(&declined).acceptance,
+            InvitationAcceptance::Declined
+        );
+        assert_eq!(
+            by_peer(&accepted).acceptance,
+            InvitationAcceptance::Accepted
+        );
+        let reopened = by_peer(&pending);
+        assert_eq!(reopened.delivery, InvitationDelivery::Unknown);
+        assert_eq!(reopened.acceptance, InvitationAcceptance::Unknown);
+        assert!(reopened.needs_attention());
         Ok(())
     }
 

@@ -530,8 +530,6 @@ impl<S: WorkflowStep + 'static> WorkflowState<S> {
         }
     }
 
-    /// Mark the run as Failed with an error message. Used when a workflow
-    /// step returns an error.
     /// Record a recipient's answer to this run's invitation. Only DAR runs
     /// keep recipient records.
     pub async fn record_acceptance(&self, peer_id: &CantonId, acceptance: InvitationAcceptance) {
@@ -555,6 +553,8 @@ impl<S: WorkflowStep + 'static> WorkflowState<S> {
         }
     }
 
+    /// Mark the run as Failed with an error message. Used when a workflow
+    /// step returns an error.
     pub async fn mark_failed(&self, error: impl Into<String>) {
         crate::server::mark_run_failed(&self.db, S::kind(), &self.instance_name, &error.into())
             .await;
