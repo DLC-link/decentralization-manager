@@ -17,7 +17,7 @@ pub const MAX_OWNERS: usize = 10;
 const PARTY_ID_DELIMITER: &str = "::";
 
 /// A new party as its creator proposes it.
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct PartyProposal {
     pub party_hint: String,
@@ -33,7 +33,7 @@ pub struct PartyProposal {
     pub covalidators: Vec<String>,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct ProposedOwner {
     /// The owner's Daml party, from their wallet.
