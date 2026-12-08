@@ -9,7 +9,7 @@ import {
   connectWallet,
   discoverWalletExtensions,
   findWalletExtension,
-  primaryAccountKey,
+  primaryAccount,
   signTopologyTransactions,
   walletLedgerApi,
   walletRequest,
@@ -106,11 +106,14 @@ describe('requests', () => {
     })
   })
 
-  test("reads the account's key as hex", async () => {
+  test("reads the account's party and its key as hex", async () => {
     const { fake, extension } = await connected()
     await connectWallet(extension)
 
-    expect(await primaryAccountKey(extension)).toBe(toHex(fake.account.publicKey))
+    expect(await primaryAccount(extension)).toEqual({
+      partyId: fake.account.partyId,
+      publicKey: toHex(fake.account.publicKey),
+    })
   })
 
   test('sends the transactions with the message type and returns the signature as hex', async () => {

@@ -98,10 +98,10 @@ export function Avatar({ name }: { name: string }) {
   )
 }
 
-/** A name with its avatar in front. */
-export function Person({ name }: { name: string }) {
+/** A name with its avatar in front, and `title` on hover. */
+export function Person({ name, title }: { name: string; title?: string }) {
   return (
-    <span className="person">
+    <span className="person" title={title}>
       <Avatar name={name} />
       {name}
     </span>

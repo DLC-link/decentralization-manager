@@ -20,7 +20,7 @@ export async function loadChecks(): Promise<void> {
   await init()
 }
 
-export type ProposedOwner = { publicKey: string; participant: string }
+export type ProposedOwner = { partyId: string; publicKey: string; participant: string }
 
 export type PartyProposal = {
   partyHint: string
@@ -31,7 +31,7 @@ export type PartyProposal = {
   covalidators: string[]
 }
 
-export type PlannedOwner = { namespace: string; publicKey: string; participant: string }
+export type PlannedOwner = { partyId: string; namespace: string; publicKey: string; participant: string }
 
 export type PartyPlan = {
   partyId: string

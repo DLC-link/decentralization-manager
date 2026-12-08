@@ -103,14 +103,17 @@ pub async fn run(f: &mut Fixture) -> anyhow::Result<()> {
         party_hint: fresh_prefix("dapp-party"),
         owners: vec![
             ProposedOwner {
+                party_id: "dapp-owner-1::1220aa".to_owned(),
                 public_key: hex::encode(owners[0].public_key_bytes()),
                 participant: f.p1.participant_id.clone(),
             },
             ProposedOwner {
+                party_id: "dapp-owner-2::1220aa".to_owned(),
                 public_key: hex::encode(owners[1].public_key_bytes()),
                 participant: f.p2.participant_id.clone(),
             },
             ProposedOwner {
+                party_id: "dapp-owner-3::1220aa".to_owned(),
                 public_key: hex::encode(owners[2].public_key_bytes()),
                 participant: f.p1.participant_id.clone(),
             },
@@ -136,6 +139,7 @@ pub async fn run(f: &mut Fixture) -> anyhow::Result<()> {
             .owners
             .iter()
             .map(|owner| ProposedOwner {
+                party_id: owner.party_id.clone(),
                 public_key: owner.public_key.clone(),
                 participant: owner.participant.clone(),
             })

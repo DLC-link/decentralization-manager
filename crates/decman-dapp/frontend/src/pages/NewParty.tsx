@@ -1,7 +1,7 @@
 import { useState } from 'react'
 
 import { publicKeyNamespace, tryPlanParty, type PartyProposal } from '../checks'
-import { shortUid } from '../format'
+import { partyHint, shortUid } from '../format'
 import { createProposal } from '../onboarding'
 import type { Owner } from '../session'
 import { useCovalidators } from '../settings'
@@ -35,9 +35,11 @@ export function NewParty({ owner, onCreated }: { owner: Owner; onCreated: () => 
   const covalidators = covalidatorList
     .filter((c) => covalidatorIds.includes(c.id))
     .map((c) => c.participantId)
-  const owners = [{ publicKey: owner.publicKey, participant: owner.participantId }].concat(
-    others.map((o) => ({ publicKey: o.publicKey, participant: o.participantId })),
-  )
+  const owners = [owner, ...others].map((o) => ({
+    partyId: o.partyId,
+    publicKey: o.publicKey,
+    participant: o.participantId,
+  }))
   const hostCount = new Set([...owners.map((o) => o.participant), ...covalidators]).size
   const namespaceThreshold = chosenNamespace ?? signingThreshold
   const confirmationThreshold = chosenConfirmation ?? Math.max(1, hostCount - 1)
@@ -50,8 +52,7 @@ export function NewParty({ owner, onCreated }: { owner: Owner; onCreated: () => 
     covalidators,
   }
   const check = tryPlanParty(proposal)
-  const names = Object.fromEntries(others.map((o) => [o.publicKey, o.name]))
-  const nameOf = (publicKey: string) => (publicKey === owner.publicKey ? `${owner.name} (you)` : names[publicKey])
+  const nameOf = (partyId: string) => (partyId === owner.partyId ? `${partyHint(partyId)} (you)` : partyHint(partyId))
 
   const toggle = (ids: string[], id: string) => (ids.includes(id) ? ids.filter((x) => x !== id) : [...ids, id])
 
@@ -67,7 +68,7 @@ export function NewParty({ owner, onCreated }: { owner: Owner; onCreated: () => 
     run(async () => {
       setBusy(true)
       try {
-        await createProposal(owner, proposal, names)
+        await createProposal(owner, proposal)
       } finally {
         setBusy(false)
       }
@@ -88,7 +89,7 @@ export function NewParty({ owner, onCreated }: { owner: Owner; onCreated: () => 
               <tbody>
                 <tr>
                   <td>
-                    <Person name={`${owner.name} (you)`} />
+                    <Person name={nameOf(owner.partyId)} title={owner.partyId} />
                   </td>
                   <td>
                     <Hex value={owner.namespace} />
@@ -101,7 +102,7 @@ export function NewParty({ owner, onCreated }: { owner: Owner; onCreated: () => 
                 {others.map((other) => (
                   <tr key={other.publicKey}>
                     <td>
-                      <Person name={other.name} />
+                      <Person name={nameOf(other.partyId)} title={other.partyId} />
                     </td>
                     <td>
                       <Hex value={publicKeyNamespace(other.publicKey)} />
@@ -128,7 +129,7 @@ export function NewParty({ owner, onCreated }: { owner: Owner; onCreated: () => 
                 value={pasted}
                 onChange={(e) => setPasted(e.target.value)}
                 rows={3}
-                placeholder='{"name":"Bob","publicKey":"…","participantId":"…"}'
+                placeholder='{"partyId":"bob::1220…","publicKey":"…","participantId":"…"}'
               />
             </label>
             <div className="actions">
@@ -230,7 +231,7 @@ export function NewParty({ owner, onCreated }: { owner: Owner; onCreated: () => 
             <dd>
               {check.plan.owners.map((o) => (
                 <div key={o.namespace}>
-                  {nameOf(o.publicKey)} <Hex value={o.namespace} />
+                  <span title={o.partyId}>{nameOf(o.partyId)}</span> <Hex value={o.namespace} />
                 </div>
               ))}
             </dd>

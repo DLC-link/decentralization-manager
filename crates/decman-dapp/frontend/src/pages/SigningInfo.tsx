@@ -2,7 +2,7 @@ import { useState } from 'react'
 
 import type { Owner } from '../session'
 import { signingInfoText } from '../signingInfo'
-import { ErrorText, Hex, Section, Uid, useAction } from '../ui'
+import { ErrorText, Hex, PartyId, Section, Uid, useAction } from '../ui'
 
 export function SigningInfo({ owner }: { owner: Owner }) {
   const text = signingInfoText(owner)
@@ -27,8 +27,10 @@ export function SigningInfo({ owner }: { owner: Owner }) {
         New party. It holds no secret.
       </p>
       <dl>
-        <dt>Name</dt>
-        <dd>{owner.name}</dd>
+        <dt>Party</dt>
+        <dd>
+          <PartyId value={owner.partyId} />
+        </dd>
         <dt>Key fingerprint</dt>
         <dd>
           <Hex value={owner.namespace} />
