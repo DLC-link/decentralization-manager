@@ -469,6 +469,7 @@ mod tests {
             owners: seeds
                 .iter()
                 .map(|seed| ProposedOwner {
+                    party_id: format!("owner-{seed}::1220{seed:02x}"),
                     public_key: hex::encode(signing_key(*seed).verifying_key().as_bytes()),
                     participant: format!("participant-{seed}::1220{seed:02x}"),
                 })

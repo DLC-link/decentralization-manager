@@ -61,9 +61,10 @@ method. It sends these calls:
 
 Some parts still stand in for what comes later:
 
-- Owners share their signing info by copy and paste: the public key, the
-  participant id of their wallet's node and a name. Later the dApp reads it
-  from the topology, and owners exchange only party ids.
+- Owners share their signing info by copy and paste: the party id and public
+  key of their wallet's account, and the participant id of their wallet's
+  node. The dApp shows each owner by their party id. Later the dApp reads the
+  key and the node from the topology, and owners exchange only party ids.
 - Proposals, signatures and each host's result live in this browser's local
   storage, and reach its other tabs at once. A coordination contract on the
   ledger replaces that storage. Until then, two computers cannot share

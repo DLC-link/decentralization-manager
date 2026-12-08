@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react'
 
-import { shortUid } from './format'
+import { partyHint, shortUid } from './format'
 import { hostOwnParties, isComplete, proposalsOf, verifiedOwners } from './onboarding'
 import { clearProposals, subscribeProposals, useProposals } from './proposalStore'
 import { NewParty } from './pages/NewParty'
@@ -150,9 +150,9 @@ export function App() {
         <header className="topbar">
           <h1>{route.startsWith('party/') ? 'Party' : (TITLES[route] ?? 'DecMan dApp')}</h1>
           <div className="owner">
-            <Avatar name={owner.name} />
-            <span>
-              {owner.name} <span className="muted">in {owner.providerName} on {shortUid(owner.participantId)}</span>
+            <Avatar name={partyHint(owner.partyId)} />
+            <span title={owner.partyId}>
+              {partyHint(owner.partyId)} <span className="muted">in {owner.providerName} on {shortUid(owner.participantId)}</span>
             </span>
             <button
               className="ghost"

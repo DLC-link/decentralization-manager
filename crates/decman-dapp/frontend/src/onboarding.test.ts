@@ -54,7 +54,7 @@ beforeEach(async () => {
     sv: new FakeParticipant(network, `sv::1220${'c3'.repeat(32)}`),
   }
   vi.stubGlobal('fetch', fakeFetch({ [SV_URL]: nodes.sv }))
-  accounts = { alice: await newAccount(), bob: await newAccount() }
+  accounts = { alice: await newAccount('alice'), bob: await newAccount('bob') }
   wallet = new FakeWalletExtension(win, 'test-wallet', 'Test Wallet', accounts.alice)
   clearProposals()
   clearCovalidators()
@@ -73,17 +73,17 @@ function select(who: Who): void {
 const whoIs = (owner: Owner): Who => (owner.publicKey === toHex(accounts.alice.publicKey) ? 'alice' : 'bob')
 
 /** Opens a new tab, with its own sessionStorage, and logs in there. */
-async function logInTab(who: Who, name: string): Promise<Owner> {
+async function logInTab(who: Who): Promise<Owner> {
   vi.stubGlobal('sessionStorage', memoryStorage())
   select(who)
   const extension = await findWalletExtension('test-wallet')
   if (!extension) throw new Error('The fake wallet extension did not announce itself.')
-  return logIn(name, extension)
+  return logIn(extension)
 }
 
 async function owners() {
-  const alice = await logInTab('alice', 'Alice')
-  const bob = await logInTab('bob', 'Bob')
+  const alice = await logInTab('alice')
+  const bob = await logInTab('bob')
   return { alice, bob }
 }
 
@@ -92,7 +92,11 @@ async function propose(proposer: Owner, others: Owner[], covalidators: string[] 
   const pasted = others.map((o) => parseSigningInfo(signingInfoText(o)))
   const proposal: PartyProposal = {
     partyHint: 'treasury',
-    owners: [proposer, ...pasted].map((o) => ({ publicKey: o.publicKey, participant: o.participantId })),
+    owners: [proposer, ...pasted].map((o) => ({
+      partyId: o.partyId,
+      publicKey: o.publicKey,
+      participant: o.participantId,
+    })),
     signingThreshold: 2,
     namespaceThreshold: 2,
     confirmationThreshold: 1,
@@ -101,7 +105,7 @@ async function propose(proposer: Owner, others: Owner[], covalidators: string[] 
   const plan = planParty(proposal)
   network.expect(plan.partyId, plan.hosts)
   select(whoIs(proposer))
-  await createProposal(proposer, proposal, Object.fromEntries(pasted.map((o) => [o.publicKey, o.name])))
+  await createProposal(proposer, proposal)
   return plan
 }
 
@@ -135,11 +139,11 @@ function expectedRequests(proposal: Proposal) {
 
 describe('login and signing info', { timeout: 20_000 }, () => {
   test('logging in reads the key and the node from the wallet, for this tab only', async () => {
-    const alice = await logInTab('alice', 'Alice')
+    const alice = await logInTab('alice')
 
     const publicKey = toHex(accounts.alice.publicKey)
     expect(alice).toEqual({
-      name: 'Alice',
+      partyId: accounts.alice.partyId,
       publicKey,
       namespace: publicKeyNamespace(publicKey),
       participantId: nodes.alice.participantId,
@@ -159,7 +163,7 @@ describe('login and signing info', { timeout: 20_000 }, () => {
   test('a refused connection logs nobody in', async () => {
     wallet.refuse.add('connect')
 
-    await expect(logInTab('alice', 'Alice')).rejects.toThrow('The connection was refused in Test Wallet.')
+    await expect(logInTab('alice')).rejects.toThrow('The connection was refused in Test Wallet.')
     expect(loadOwner()).toBeNull()
   })
 
@@ -168,11 +172,15 @@ describe('login and signing info', { timeout: 20_000 }, () => {
 
     const info = parseSigningInfo(signingInfoText(bob))
 
-    expect(info).toEqual({ name: 'Bob', publicKey: bob.publicKey, participantId: nodes.bob.participantId })
+    expect(info).toEqual({ partyId: bob.partyId, publicKey: bob.publicKey, participantId: nodes.bob.participantId })
     expect(() => checkOtherOwner(alice, [], info)).not.toThrow()
-    expect(() => checkOtherOwner(alice, [info], info)).toThrow('Bob already has this key.')
+    expect(() => checkOtherOwner(alice, [info], info)).toThrow(`${bob.partyId} is already an owner.`)
+    expect(() => checkOtherOwner(alice, [info], { ...info, publicKey: alice.publicKey })).toThrow('This is your own')
     expect(() => checkOtherOwner(bob, [], info)).toThrow('This is your own signing info.')
     expect(() => parseSigningInfo('Bob')).toThrow('This is not signing info.')
+    expect(() => parseSigningInfo(JSON.stringify({ ...info, partyId: 'bob' }))).toThrow(
+      'The party id in this signing info is not a party id.',
+    )
     expect(() => parseSigningInfo(JSON.stringify({ ...info, publicKey: 'ab' }))).toThrow(
       'The public key in this signing info is not a valid Ed25519 key.',
     )
@@ -190,11 +198,11 @@ describe('owner signatures', { timeout: 20_000 }, () => {
 
     await propose(alice, [bob])
     expect(seen).not.toHaveBeenCalled()
-    win.dispatchEvent(Object.assign(new Event('storage'), { key: 'decman-dapp-proposals-v1' }))
+    win.dispatchEvent(Object.assign(new Event('storage'), { key: 'decman-dapp-proposals-v2' }))
 
     expect(seen).toHaveBeenCalled()
     const [seenByBob] = bobsStore.getProposals()
-    expect(seenByBob.ownerNames).toEqual({ [alice.publicKey]: 'Alice', [bob.publicKey]: 'Bob' })
+    expect(seenByBob.proposal.owners.map((o) => o.partyId)).toEqual([alice.partyId, bob.partyId])
     unsubscribe()
 
     select('bob')
@@ -237,6 +245,16 @@ describe('owner signatures', { timeout: 20_000 }, () => {
       `Test Wallet has another account selected. Select the account with key fingerprint ${shortHex(bob.namespace)} in Test Wallet and try again.`,
     )
     expect(wallet.requests.slice(before).map((r) => r.method)).not.toContain('signMessage')
+    expect(stored().proposal.signatures.map((s) => s.publicKey)).toEqual([alice.publicKey])
+  })
+
+  test("signing waits while the wallet's account has the owner's key but another party", async () => {
+    const { alice, bob } = await owners()
+    await propose(alice, [bob])
+    select('bob')
+    wallet.account = { ...accounts.bob, partyId: `other::1220${'dd'.repeat(32)}` }
+
+    await expect(signProposal(stored().proposal.id, bob)).rejects.toThrow('Test Wallet has another account selected.')
     expect(stored().proposal.signatures.map((s) => s.publicKey)).toEqual([alice.publicKey])
   })
 
@@ -325,7 +343,7 @@ describe('hosting', { timeout: 20_000 }, () => {
     const { proposal } = stored()
     expect(partyHosted(proposal)).toBe(true)
     expect(isUnconfirmed(proposal)).toBe(false)
-    expect(proposal.hosts[nodes.alice.participantId]).toMatchObject({ step: 'hosted', reportedBy: 'Alice' })
+    expect(proposal.hosts[nodes.alice.participantId]).toMatchObject({ step: 'hosted', reportedBy: alice.partyId })
   })
 
   test('a node that says the party already exists counts as a success', async () => {

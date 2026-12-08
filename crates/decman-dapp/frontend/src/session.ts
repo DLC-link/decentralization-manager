@@ -7,12 +7,13 @@ import {
   WALLET_ERROR,
   WalletExtensionError,
   connectWallet,
-  primaryAccountKey,
+  primaryAccount,
   type WalletExtension,
 } from './walletExtension'
 
 export type Owner = {
-  name: string
+  /** The owner's Daml party, from the wallet's selected account. Other owners see the owner by it. */
+  partyId: string
   publicKey: string
   namespace: string
   /** The participant of the wallet's node, which hosts the party for this owner. */
@@ -26,7 +27,8 @@ const SESSION_KEY = 'decman-dapp-owner'
 export function loadOwner(): Owner | null {
   try {
     const raw = sessionStorage.getItem(SESSION_KEY)
-    return raw ? (JSON.parse(raw) as Owner) : null
+    const owner = raw ? (JSON.parse(raw) as Partial<Owner>) : null
+    return owner?.partyId ? (owner as Owner) : null
   } catch {
     return null
   }
@@ -51,27 +53,25 @@ export function walletFailure(error: unknown, walletName: string, refused: strin
 }
 
 /**
- * Connects the wallet, reads the selected account's key and asks the
- * wallet's node for its participant id. The tab then acts as that owner.
+ * Connects the wallet, reads the selected account's party and key, and asks
+ * the wallet's node for its participant id. The tab then acts as that owner.
  */
-export async function logIn(name: string, extension: WalletExtension): Promise<Owner> {
-  if (!name.trim()) throw new Error('Enter your name.')
-  let publicKey: string
+export async function logIn(extension: WalletExtension): Promise<Owner> {
+  let account: { partyId: string; publicKey: string }
   let participant: string
   try {
     const connection = await connectWallet(extension)
     if (!connection.isConnected) {
       throw new Error(`${extension.name} did not connect. ${connection.reason ?? 'It gave no reason.'}`)
     }
-    publicKey = await primaryAccountKey(extension)
+    account = await primaryAccount(extension)
     participant = await participantId(throughWallet(extension))
   } catch (error) {
     throw new Error(walletFailure(error, extension.name, `The connection was refused in ${extension.name}.`))
   }
   const owner: Owner = {
-    name: name.trim(),
-    publicKey,
-    namespace: publicKeyNamespace(publicKey),
+    ...account,
+    namespace: publicKeyNamespace(account.publicKey),
     participantId: participant,
     providerId: extension.id,
     providerName: extension.name,
