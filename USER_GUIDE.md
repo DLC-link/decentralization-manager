@@ -155,8 +155,9 @@ default 10-minute tick, that leaves about 10 to 20 minutes. Collect the
 confirmations and execute right away. If the round closes first, execute fails
 and tells you to cancel the proposal and propose again. One Canton Coin
 transfer spends at most 100 holdings. When DecMan picks the holdings, propose
-refuses a transfer that they cannot cover. DecMan does not check holdings that
-you pin yourself.
+refuses a transfer whose amount they cannot cover. This check leaves out fees,
+so a transfer that passes it can still fail at execute. DecMan does not check
+holdings that you pin yourself.
 
 ## Next Steps
 
