@@ -1,5 +1,5 @@
 //! Delivery, status queries, resend, and restart reconciliation of DAR
-//! invitations (#682).
+//! invitations.
 //!
 //! The coordinator records each send attempt per recipient. After a restart
 //! it asks each waiting recipient what it did with the invitation, and it
@@ -22,7 +22,7 @@ use crate::{
         DarsInvitePayload, InvitationAcceptance, InvitationRecipient, InvitationResendOutcome,
         InvitationResendResponse, InvitationResendResult, InvitationStatusQuery,
         InvitationStatusReply, PendingInvitation, WorkflowInstance, WorkflowKind, WorkflowProgress,
-        WorkflowRegistry, WorkflowRole, WorkflowRun, handlers::MAX_HANDLED_INVITATIONS,
+        WorkflowRegistry, WorkflowRole, WorkflowRun,
     },
     workflow::{DarsConfig, DarsStep, dars::recipients, state::WorkflowStep},
 };
@@ -211,6 +211,14 @@ pub(crate) async fn answer_status_query(
 ) -> Message {
     let query = serde_json::from_slice::<InvitationStatusQuery>(payload);
     let status = match (coordinator_pubkey, query) {
+        // Only DAR runs record their recipients, so only they are queried.
+        (Some(_), Ok(query)) if query.kind != WorkflowKind::Dars => {
+            tracing::warn!(
+                "Refused an invitation status query for a {:?} run",
+                query.kind
+            );
+            InvitationAcceptance::Unknown
+        }
         (Some(pubkey), Ok(query)) => {
             let held_in_memory = pending.read().await.iter().any(|i| {
                 i.coordinator_pubkey == pubkey
@@ -283,28 +291,26 @@ pub(crate) async fn receiver_status(
         None => {}
     }
 
-    let (handled, oldest): (i64, Option<i64>) = sqlx::query_as(
-        "SELECT COUNT(*), MIN(handled_at) FROM pending_invitations WHERE status != 'pending'",
-    )
-    .fetch_one(db)
-    .await?;
-    Ok(if history_covers(handled, oldest, query.created_at) {
+    let complete_after: Option<i64> =
+        sqlx::query_scalar("SELECT complete_after FROM invitation_history_floor WHERE id = 1")
+            .fetch_optional(db)
+            .await?;
+    Ok(if history_covers(complete_after, query.created_at) {
         InvitationAcceptance::Absent
     } else {
         InvitationAcceptance::Unknown
     })
 }
 
-/// Whether the handled history can still hold any answer to an invitation of
-/// a run created at `created_at`.
+/// Whether the handled history holds every answer to an invitation of a run
+/// created at `created_at`.
 ///
-/// The history only loses rows when it is full, so a history below the cap
-/// has lost nothing. A full history has lost only rows older than its oldest.
-fn history_covers(handled: i64, oldest: Option<i64>, created_at: i64) -> bool {
-    if handled < MAX_HANDLED_INVITATIONS {
-        return true;
-    }
-    oldest.is_some_and(|oldest| oldest.saturating_add(ABSENCE_CLOCK_MARGIN_SECS) < created_at)
+/// The history may lack an answer given at or before `complete_after`. The
+/// migration sets it to the upgrade time, because older builds deleted
+/// answers. A prune or a replacement of an answered invitation moves it
+/// forward. Without the record, nothing proves absence.
+pub(crate) fn history_covers(complete_after: Option<i64>, created_at: i64) -> bool {
+    complete_after.is_some_and(|after| after.saturating_add(ABSENCE_CLOCK_MARGIN_SECS) < created_at)
 }
 
 /// Resend the invitation of a DAR run to every recipient that has not

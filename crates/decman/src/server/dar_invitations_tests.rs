@@ -16,6 +16,7 @@ use crate::{
         MIGRATOR,
         schema::{Commitable, SchemaWrite},
     },
+    server::handlers::MAX_HANDLED_INVITATIONS,
     server::{
         InvitationDelivery, InvitationOutcome, WorkflowTriggers, handle_incoming_connection,
         peer_status::LastSeen,
@@ -42,7 +43,11 @@ impl Node {
         let keys = NoiseKeypair::generate();
         tokio::fs::create_dir_all(config.data_dir()).await?;
         keys.save_to_file(config.key_file_path()).await?;
-        Ok(Self { root, config, keys })
+        let node = Self { root, config, keys };
+        let db = open_db(&node.db_path()).await?;
+        trust_history(&db).await?;
+        db.close().await;
+        Ok(node)
     }
 
     fn id(&self) -> CantonId {
@@ -221,10 +226,27 @@ async fn insert_peer_run(db: &SqlitePool, coordinator: &Node, status: &str) -> R
     Ok(())
 }
 
-/// Fill the receiver's handled history to its cap with answers given at
-/// `handled_at`, so pruning may have removed older answers.
-async fn fill_history(db: &SqlitePool, handled_at: i64) -> Result {
-    for n in 0..MAX_HANDLED_INVITATIONS {
+/// Record that the receiver's history holds every answer it ever gave, as on
+/// a node that started on this build.
+async fn trust_history(db: &SqlitePool) -> Result {
+    sqlx::query("UPDATE invitation_history_floor SET complete_after = 0")
+        .execute(db)
+        .await?;
+    Ok(())
+}
+
+async fn complete_after(db: &SqlitePool) -> Result<i64> {
+    Ok(
+        sqlx::query_scalar("SELECT complete_after FROM invitation_history_floor")
+            .fetch_one(db)
+            .await?,
+    )
+}
+
+/// Fill the receiver's handled history past its cap with answers given at
+/// `handled_at`, and prune it, so the prune removes one answer.
+async fn prune_history(db: &SqlitePool, handled_at: i64) -> Result {
+    for n in 0..=MAX_HANDLED_INVITATIONS {
         sqlx::query(
             "INSERT INTO pending_invitations
              (id, invitation_type, coordinator_pubkey, received_at, status, handled_at)
@@ -236,7 +258,13 @@ async fn fill_history(db: &SqlitePool, handled_at: i64) -> Result {
         .execute(db)
         .await?;
     }
-    Ok(())
+    let mut tx = db.begin_transaction().await?;
+    assert_eq!(
+        tx.prune_handled_invitations(MAX_HANDLED_INVITATIONS)
+            .await?,
+        1
+    );
+    Commitable::commit(tx).await
 }
 
 /// The coordinator's DAR run, waiting for `receiver`, created at `created_at`.
@@ -395,7 +423,7 @@ async fn an_accepted_run_with_pruned_history_is_not_resent(db: SqlitePool) -> Re
     {
         let receiver_db = open_db(&node.db_path()).await?;
         insert_peer_run(&receiver_db, &coordinator, "inprogress").await?;
-        fill_history(&receiver_db, created_at + 60).await?;
+        prune_history(&receiver_db, created_at + 60).await?;
         receiver_db.close().await;
     }
     let receiver = Receiver::start(&node, &coordinator).await?;
@@ -424,7 +452,7 @@ async fn pruned_history_without_proof_stays_unknown(db: SqlitePool) -> Result {
     let created_at = unix_now();
     {
         let receiver_db = open_db(&node.db_path()).await?;
-        fill_history(&receiver_db, created_at + 60).await?;
+        prune_history(&receiver_db, created_at + 60).await?;
         receiver_db.close().await;
     }
     let receiver = Receiver::start(&node, &coordinator).await?;
@@ -661,11 +689,12 @@ async fn a_resend_needs_an_active_run(db: SqlitePool) -> Result {
 #[sqlx::test(migrations = "./migrations")]
 async fn a_cancelled_peer_run_reports_cancelled(db: SqlitePool) -> Result {
     let coordinator = Node::new("coordinator", 'c').await?;
+    trust_history(&db).await?;
     insert_peer_run(&db, &coordinator, "cancelled").await?;
     let query = InvitationStatusQuery {
         kind: WorkflowKind::Dars,
         workflow_instance: RUN.into(),
-        created_at: 1,
+        created_at: unix_now(),
     };
     let status = receiver_status(&db, &coordinator.keys.public_key_hex(), &query, false).await?;
     assert_eq!(status, InvitationAcceptance::Cancelled);
@@ -675,24 +704,61 @@ async fn a_cancelled_peer_run_reports_cancelled(db: SqlitePool) -> Result {
 }
 
 #[test]
-fn history_proves_absence_only_when_it_reaches_back_past_the_run() {
+fn history_proves_absence_only_for_runs_after_its_floor() {
     let created_at = 1_000_000;
     assert!(history_covers(
-        MAX_HANDLED_INVITATIONS - 1,
-        Some(created_at + 1),
-        created_at
-    ));
-    assert!(history_covers(
-        MAX_HANDLED_INVITATIONS,
         Some(created_at - ABSENCE_CLOCK_MARGIN_SECS - 1),
         created_at
     ));
     assert!(!history_covers(
-        MAX_HANDLED_INVITATIONS,
         Some(created_at - ABSENCE_CLOCK_MARGIN_SECS),
         created_at
     ));
-    assert!(!history_covers(MAX_HANDLED_INVITATIONS, None, created_at));
+    assert!(!history_covers(None, created_at));
+}
+
+fn absence_query(created_at: i64) -> InvitationStatusQuery {
+    InvitationStatusQuery {
+        kind: WorkflowKind::Dars,
+        workflow_instance: RUN.into(),
+        created_at,
+    }
+}
+
+/// Older builds deleted answered invitations. An upgraded receiver therefore
+/// proves absence only for runs that start after the upgrade.
+#[sqlx::test(migrations = "./migrations")]
+async fn an_upgraded_receiver_proves_absence_only_after_the_upgrade(db: SqlitePool) -> Result {
+    let upgraded_at = complete_after(&db).await?;
+    assert!(upgraded_at >= unix_now() - 60);
+    let before = receiver_status(&db, "coordinator", &absence_query(unix_now()), false).await?;
+    assert_eq!(before, InvitationAcceptance::Unknown);
+    let after = upgraded_at + ABSENCE_CLOCK_MARGIN_SECS + 1;
+    let after = receiver_status(&db, "coordinator", &absence_query(after), false).await?;
+    assert_eq!(after, InvitationAcceptance::Absent);
+    Ok(())
+}
+
+/// A prune records the newest answer that it deletes, whatever the number
+/// of rows left.
+#[sqlx::test(migrations = "./migrations")]
+async fn a_prune_moves_the_history_floor(db: SqlitePool) -> Result {
+    trust_history(&db).await?;
+    let handled_at = unix_now() + 3_600;
+    prune_history(&db, handled_at).await?;
+    assert_eq!(complete_after(&db).await?, handled_at);
+    let mut tx = db.begin_transaction().await?;
+    let pruned = tx.prune_handled_invitations(1).await?;
+    assert_eq!(i64::try_from(pruned)?, MAX_HANDLED_INVITATIONS - 1);
+    Commitable::commit(tx).await?;
+    assert_eq!(complete_after(&db).await?, handled_at);
+
+    let lost = receiver_status(&db, "coordinator", &absence_query(unix_now()), false).await?;
+    assert_eq!(lost, InvitationAcceptance::Unknown);
+    let later = handled_at + ABSENCE_CLOCK_MARGIN_SECS + 1;
+    let later = receiver_status(&db, "coordinator", &absence_query(later), false).await?;
+    assert_eq!(later, InvitationAcceptance::Absent);
+    Ok(())
 }
 
 /// An unknown answer requires an operator, who can still recover the same run.
@@ -703,7 +769,7 @@ async fn manual_resend_recovers_an_unknown_recipient(db: SqlitePool) -> Result {
     let receiver = Receiver::start(&node, &coordinator).await?;
     insert_peer(&db, &node.as_peer(receiver.port)).await?;
     insert_coordinator_run(&db, &node.id(), "inprogress", unix_now()).await?;
-    fill_history(&receiver.db, unix_now() + 60).await?;
+    prune_history(&receiver.db, unix_now() + 60).await?;
     let (workflows, instance) = start_coordinator();
     reconcile_run(&db, &coordinator.config, &workflows, &instance).await;
     assert_eq!(
@@ -727,11 +793,12 @@ async fn manual_resend_recovers_an_unknown_recipient(db: SqlitePool) -> Result {
 #[sqlx::test(migrations = "./migrations")]
 async fn status_query_requires_the_authenticated_coordinator(db: SqlitePool) -> Result {
     let coordinator = Node::new("coordinator", 'c').await?;
+    trust_history(&db).await?;
     insert_peer_run(&db, &coordinator, "inprogress").await?;
     let payload = serde_json::to_vec(&InvitationStatusQuery {
         kind: WorkflowKind::Dars,
         workflow_instance: RUN.into(),
-        created_at: 1,
+        created_at: unix_now(),
     })?;
     let pending = RwLock::new(Vec::new());
     for (sender, expected) in [
@@ -743,6 +810,29 @@ async fn status_query_requires_the_authenticated_coordinator(db: SqlitePool) -> 
         ),
     ] {
         let reply = answer_status_query(&db, &pending, sender, &payload).await;
+        assert_eq!(parse_status_reply(&reply.to_bytes()), expected);
+    }
+    Ok(())
+}
+
+/// The receiver answers only about DAR runs, the one kind that queries.
+#[sqlx::test(migrations = "./migrations")]
+async fn a_status_query_for_another_kind_is_unknown(db: SqlitePool) -> Result {
+    let coordinator = Node::new("coordinator", 'c').await?;
+    insert_peer_run(&db, &coordinator, "inprogress").await?;
+    let query = |kind| InvitationStatusQuery {
+        kind,
+        workflow_instance: RUN.into(),
+        created_at: unix_now(),
+    };
+    let pending = RwLock::new(Vec::new());
+    let sender = coordinator.keys.public_key_hex();
+    for (kind, expected) in [
+        (WorkflowKind::Dars, InvitationAcceptance::Accepted),
+        (WorkflowKind::AddParty, InvitationAcceptance::Unknown),
+    ] {
+        let payload = serde_json::to_vec(&query(kind))?;
+        let reply = answer_status_query(&db, &pending, Some(&sender), &payload).await;
         assert_eq!(parse_status_reply(&reply.to_bytes()), expected);
     }
     Ok(())

@@ -878,6 +878,25 @@ async fn write_invitation(
 ) -> Result {
     let row = PendingInvitationRow::from_domain(inv)?;
 
+    // The replacement loses an answer that the row may hold.
+    sqlx::query(
+        r"
+        UPDATE invitation_history_floor
+        SET complete_after = MAX(complete_after, (
+            SELECT handled_at FROM pending_invitations
+            WHERE id = ? AND status != 'pending' AND handled_at IS NOT NULL
+        ))
+        WHERE EXISTS (
+            SELECT 1 FROM pending_invitations
+            WHERE id = ? AND status != 'pending' AND handled_at IS NOT NULL
+        )
+        ",
+    )
+    .bind(&row.id)
+    .bind(&row.id)
+    .execute(&mut *conn)
+    .await?;
+
     sqlx::query(
         r"
         INSERT OR REPLACE INTO pending_invitations (
@@ -1691,6 +1710,37 @@ impl Commitable for sqlx::Transaction<'static, sqlx::Sqlite> {
     }
 
     async fn prune_handled_invitations(&mut self, keep: i64) -> Result<u64> {
+        let keep = keep.max(0);
+        // Record the newest answer that the prune deletes, so the history
+        // never claims to hold it.
+        sqlx::query(
+            r"
+            UPDATE invitation_history_floor
+            SET complete_after = MAX(complete_after, (
+                SELECT MAX(handled_at) FROM pending_invitations
+                WHERE status != 'pending' AND id NOT IN (
+                    SELECT id FROM pending_invitations
+                    WHERE status != 'pending'
+                    ORDER BY handled_at DESC, id ASC
+                    LIMIT ?
+                )
+            ))
+            WHERE EXISTS (
+                SELECT 1 FROM pending_invitations
+                WHERE status != 'pending' AND handled_at IS NOT NULL AND id NOT IN (
+                    SELECT id FROM pending_invitations
+                    WHERE status != 'pending'
+                    ORDER BY handled_at DESC, id ASC
+                    LIMIT ?
+                )
+            )
+            ",
+        )
+        .bind(keep)
+        .bind(keep)
+        .execute(&mut **self)
+        .await?;
+
         let result = sqlx::query(
             r"
             DELETE FROM pending_invitations
@@ -1702,7 +1752,7 @@ impl Commitable for sqlx::Transaction<'static, sqlx::Sqlite> {
             )
             ",
         )
-        .bind(keep.max(0))
+        .bind(keep)
         .execute(&mut **self)
         .await?;
 
@@ -4385,6 +4435,66 @@ mod tests {
             ids(&pool.get_all_pending_invitations().await?),
             vec!["inv-5"]
         );
+        Ok(())
+    }
+
+    async fn history_floor(pool: &SqlitePool) -> Result<i64> {
+        Ok(
+            sqlx::query_scalar("SELECT complete_after FROM invitation_history_floor")
+                .fetch_one(pool)
+                .await?,
+        )
+    }
+
+    async fn set_history_floor(pool: &SqlitePool, value: i64) -> Result {
+        sqlx::query("UPDATE invitation_history_floor SET complete_after = ?")
+            .bind(value)
+            .execute(pool)
+            .await?;
+        Ok(())
+    }
+
+    /// A prune records the newest answer that it deletes.
+    #[sqlx::test(migrator = "MIGRATOR")]
+    async fn test_prune_records_the_newest_lost_answer(pool: SqlitePool) -> Result {
+        set_history_floor(&pool, 0).await?;
+        let invitations: Vec<_> = (0..4)
+            .map(|i| test_invitation(&format!("inv-{i}"), "coord-1", 1000))
+            .collect();
+        save_invitations(&pool, &invitations).await?;
+        for (i, handled_at) in [(0, 5003), (1, 5001), (2, 5002)] {
+            mark_handled(
+                &pool,
+                &format!("inv-{i}"),
+                InvitationOutcome::Declined,
+                handled_at,
+            )
+            .await?;
+        }
+
+        let mut tx = pool.begin_transaction().await?;
+        assert_eq!(tx.prune_handled_invitations(3).await?, 0);
+        assert_eq!(tx.prune_handled_invitations(1).await?, 2);
+        Commitable::commit(tx).await?;
+
+        assert_eq!(history_floor(&pool).await?, 5002);
+        Ok(())
+    }
+
+    /// A write that replaces an answered invitation loses the answer, so the
+    /// floor moves to the answer's time. A write over a pending one does not.
+    #[sqlx::test(migrator = "MIGRATOR")]
+    async fn test_replacing_an_answer_moves_the_history_floor(pool: SqlitePool) -> Result {
+        set_history_floor(&pool, 0).await?;
+        let invitation = test_invitation("inv-1", "coord-1", 1000);
+        save_invitations(&pool, std::slice::from_ref(&invitation)).await?;
+        save_invitations(&pool, std::slice::from_ref(&invitation)).await?;
+        assert_eq!(history_floor(&pool).await?, 0);
+
+        mark_handled(&pool, "inv-1", InvitationOutcome::Declined, 5000).await?;
+        save_invitations(&pool, &[invitation]).await?;
+
+        assert_eq!(history_floor(&pool).await?, 5000);
         Ok(())
     }
 

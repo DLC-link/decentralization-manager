@@ -36,6 +36,7 @@ pub(crate) use governance::{
 pub(crate) use governance::{get_party_credentials, packages};
 // Server startup forces the governance action counter through this.
 pub(crate) use governance::register_metrics as register_governance_metrics;
+#[cfg(test)]
 pub(crate) use invitations::MAX_HANDLED_INVITATIONS;
 pub(crate) use invitations::{
     accept_invitation, decline_invitation, get_invitation_dar, get_invitations,
