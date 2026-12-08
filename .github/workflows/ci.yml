@@ -348,3 +348,5 @@ jobs:
         run: cd governance-utility-onboarding-test && ~/.dpm/bin/dpm test
       - name: Test governance-utility-credential
         run: cd governance-utility-credential-test && ~/.dpm/bin/dpm test
+      - name: Test multisig-proposal
+        run: cd multisig-proposal-test && ~/.dpm/bin/dpm test
