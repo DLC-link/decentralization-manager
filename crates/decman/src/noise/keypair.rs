@@ -71,7 +71,7 @@ impl NoiseKeypair {
         // Tighten permissions BEFORE reading so any existing overly-permissive
         // file is locked down before we leak its bytes onto our heap. Also
         // runs here (not just in `load_or_generate_keypair`) so every other
-        // caller — workflow handlers, noise/client.rs, noise/server.rs — picks
+        // caller — workflow handlers, noise/client.rs, the noise/server module — picks
         // up the chmod even on the direct `from_file` path.
         #[cfg(unix)]
         ensure_key_file_permissions(path).await?;
