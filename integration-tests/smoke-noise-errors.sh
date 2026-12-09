@@ -160,7 +160,7 @@ T8.2  Peers stay active during a workflow
     keeps the workflow path well-behaved; a stuck or failing workflow would
     indicate a regression.
   - PackagesPanel's peer indicators read `peer.reachable` from the on-demand
-    fetch_peer_packages probe (parties.rs:785), not from the heartbeat's
+    fetch_peer_packages probe (handlers/packages.rs), not from the heartbeat's
     peer_status map. So the panel test is more about UX continuity than the
     heartbeat itself.
 
