@@ -19,7 +19,7 @@ use crate::{
     server::{RequestDarPayload, WorkflowKind},
     utils,
     workflow::{
-        peer_retry_tests::{
+        peer::retry_tests::{
             COORDINATOR_RUN, DarReply, DarServer, PeerRun, Script, assert_reported, chunked_meta,
             run_script,
         },
