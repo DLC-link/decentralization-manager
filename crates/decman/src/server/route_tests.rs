@@ -8,12 +8,15 @@
 //! their own and check that:
 //! - each route keeps the method and path that `ROUTES` lists;
 //! - the router hands each route to a handler;
+//! - each route is an admin, a tenant or an open route, and only one;
 //! - each admin route refuses a caller without a principal, and one without
 //!   the admin role;
 //! - each tenant route refuses a call that the key check did not admit.
 //!
 //! The tests reach each handler as `handlers::<name>`, the path that
 //! `start_server` mounts it by, so a lost re-export fails to compile here.
+
+use std::collections::BTreeSet;
 
 use actix_web::{
     App, HttpResponse,
@@ -146,6 +149,69 @@ const ROUTES: [&str; 117] = [
     "POST /workflows/{instance_name}/dismiss",
     "POST /workflows/{instance_name}/invitations/resend",
     "POST /workflows/{instance_name}/retry",
+];
+
+/// The routes whose handlers run no admin or tenant-key check of their own.
+/// The middleware still asks for a token on all but its public paths.
+const OPEN_ROUTES: [&str; 56] = [
+    "GET /add-party/status",
+    "GET /auth-config",
+    "GET /auth/status",
+    "POST /auth/test",
+    "GET /block-list-shards",
+    "GET /change-threshold/status",
+    "GET /contracts/query",
+    "GET /contracts/status",
+    "GET /coupon-reassignment-delegation",
+    "GET /credential-offers",
+    "GET /credentials",
+    "GET /dars/distribute/status",
+    "GET /decentralized-parties",
+    "GET /external-parties",
+    "GET /external-parties/{party_id}/unhost-audit",
+    "GET /former-parties",
+    "GET /governance/audit",
+    "GET /governance/burn-requests",
+    "GET /governance/chain-audit",
+    // Serves every caller. Its handler checks the admin role only to
+    // withhold the proposal payloads from a caller without it.
+    "GET /governance/confirmations",
+    "GET /governance/known-members",
+    "GET /governance/mint-requests",
+    "GET /governance/proposals",
+    "GET /governance/state",
+    "GET /governance/transfer-instructions",
+    "GET /healthz",
+    "GET /holdings",
+    "GET /instruments",
+    "GET /invitations",
+    "GET /invitations/handled",
+    "POST /keys/kms-check",
+    "GET /keys/status",
+    "GET /kick/status",
+    "GET /network-config",
+    "GET /network-info",
+    "GET /node-config",
+    "GET /node-health",
+    "GET /onboarding/status",
+    "GET /open-mining-round",
+    "GET /operator-info",
+    "GET /packages",
+    "GET /packages/compare-peers",
+    "GET /packages/expected-versions",
+    "GET /packages/vetted",
+    "GET /participants-status",
+    "GET /party-config/{dec_party_id}",
+    "GET /provider-configurations",
+    "GET /registrar-service-requests",
+    "GET /reward-status",
+    "GET /rotate-key/status",
+    "GET /services/provider",
+    "GET /services/registrar",
+    "GET /services/user",
+    "GET /transfer-factories",
+    "GET /transfer-preapprovals",
+    "GET /workflows",
 ];
 
 /// Calls `$then!` with the tokens `$args`, then the name of every handler
@@ -333,8 +399,7 @@ async fn configure_a_party(data: &web::Data<AppState>) -> anyhow::Result<()> {
 }
 
 /// A request to each route whose handler refuses a caller without the
-/// admin role, with a body its extractors accept. `GET /governance/confirmations`
-/// is not here: it serves every caller and only withholds payloads.
+/// admin role, with a body its extractors accept.
 fn admin_calls() -> Vec<(&'static str, TestRequest)> {
     let p = party();
     let post = |uri: &str, body: Value| TestRequest::post().uri(uri).set_json(body);
@@ -827,6 +892,54 @@ fn start_server_mounts_the_handlers_these_tests_check() {
     );
 }
 
+/// Each route is an admin route with a request in `admin_calls`, a tenant
+/// route with a request in `tenant_calls`, or an open route, and only one of
+/// them. A new route fails here until it is put in one of the three. The
+/// middleware admits a tenant key on any path under `/v0/tenant/`, so the
+/// tenant routes must be exactly the routes there.
+#[test]
+fn every_route_is_an_admin_a_tenant_or_an_open_route() {
+    let admin: BTreeSet<&str> = admin_calls().into_iter().map(|(route, _)| route).collect();
+    let tenant: BTreeSet<&str> = tenant_calls().into_iter().map(|(route, _)| route).collect();
+    let open: BTreeSet<&str> = OPEN_ROUTES.into_iter().collect();
+    let routes: BTreeSet<&str> = ROUTES.into_iter().collect();
+
+    assert_eq!(
+        admin.len(),
+        admin_calls().len(),
+        "admin_calls names a route twice"
+    );
+    assert_eq!(
+        tenant.len(),
+        tenant_calls().len(),
+        "tenant_calls names a route twice"
+    );
+    assert_eq!(
+        open.len(),
+        OPEN_ROUTES.len(),
+        "OPEN_ROUTES names a route twice"
+    );
+    assert!(
+        admin.is_disjoint(&tenant),
+        "{:?}",
+        admin.intersection(&tenant)
+    );
+    assert!(admin.is_disjoint(&open), "{:?}", admin.intersection(&open));
+    assert!(
+        tenant.is_disjoint(&open),
+        "{:?}",
+        tenant.intersection(&open)
+    );
+    let classified: BTreeSet<&str> = admin.iter().chain(&tenant).chain(&open).copied().collect();
+    assert_eq!(classified, routes);
+
+    let under_tenant_prefix: BTreeSet<&str> = routes
+        .into_iter()
+        .filter(|route| route.contains(" /v0/tenant/"))
+        .collect();
+    assert_eq!(tenant, under_tenant_prefix);
+}
+
 /// Without the middleware no principal is attached, so the admin check in
 /// each handler must refuse the call before the handler acts on it.
 #[actix_web::test]
@@ -837,10 +950,7 @@ async fn every_admin_route_refuses_a_caller_without_a_principal() -> anyhow::Res
         mount_every_route!(App::new().app_data(data).into_utoipa_app()).split_for_parts();
     let app = actix_test::init_service(app).await;
 
-    let calls = admin_calls();
-    assert_eq!(calls.len(), 44);
-    for (route, request) in calls {
-        assert!(ROUTES.contains(&route), "{route} is not a route");
+    for (route, request) in admin_calls() {
         let response = actix_test::call_service(&app, request.to_request()).await;
         let status = response.status();
         let body = actix_test::read_body(response).await;
@@ -895,16 +1005,7 @@ async fn every_tenant_route_refuses_a_call_without_an_admitted_key() -> anyhow::
         mount_every_route!(App::new().app_data(data).into_utoipa_app()).split_for_parts();
     let app = actix_test::init_service(app).await;
 
-    let calls = tenant_calls();
-    let mut called: Vec<&str> = calls.iter().map(|(route, _)| *route).collect();
-    called.sort_unstable();
-    let mut tenant_routes: Vec<&str> = ROUTES
-        .into_iter()
-        .filter(|route| route.contains(" /v0/tenant/"))
-        .collect();
-    tenant_routes.sort_unstable();
-    assert_eq!(called, tenant_routes);
-    for (route, request) in calls {
+    for (route, request) in tenant_calls() {
         let response = actix_test::call_service(&app, request.to_request()).await;
         let status = response.status();
         let body = actix_test::read_body(response).await;
