@@ -68,6 +68,9 @@ const requestsAfterChoosing = async (option: string) => {
 
 // GovernanceSection is large, so give each render room on a loaded CI runner.
 describe("proposal lookups", { timeout: 20_000 }, () => {
+  // This records today's behaviour: the section runs the proposal lookups
+  // in both views. A change that stops the actions view from reading them
+  // may drop the last two paths here.
   it("reads the default type's prefills on mount, in the actions view too", async () => {
     renderSection("actions");
     await waitFor(() => expect(requestedPaths()).toHaveLength(4));
