@@ -18,10 +18,10 @@ interface RequirementRowsProps {
   defaultIssuer: string;
 }
 
-// Requirement-list editor shared by the Create Provider Configuration and
-// Provision Instrument forms. Each row is an issuer party id plus the
-// claims a credential from that issuer must carry, one "property,value"
-// per line. Mirrors the beneficiaries row editor.
+// Requirement-list editor shared by the Create Provider Configuration,
+// Provision Instrument and Update Instrument Configuration forms. Each row
+// is an issuer party id plus the claims a credential from that issuer must
+// carry, one "property,value" per line. Mirrors the beneficiaries row editor.
 export const RequirementRows = ({
   label,
   help,
