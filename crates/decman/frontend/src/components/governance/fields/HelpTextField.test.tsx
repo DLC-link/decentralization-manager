@@ -1,4 +1,5 @@
 import { render, screen } from "@testing-library/react";
+import type { ComponentProps } from "react";
 import { describe, expect, it } from "vitest";
 
 import { HelpTextField } from "./HelpTextField";
@@ -39,5 +40,18 @@ describe("HelpTextField", () => {
     expect(input.getAttribute("min")).toBe("0");
     expect(input.getAttribute("step")).toBe("any");
     expect(screen.getByRole("button", { name: "Help for Amount" })).toBeTruthy();
+  });
+
+  it("does not accept an input slot, which holds the help icon", () => {
+    // tsc -b checks this file, so the build fails if the props type ever
+    // accepts slotProps.input again.
+    const props: ComponentProps<typeof HelpTextField> = {
+      label: "Amount",
+      help: "How much.",
+      // @ts-expect-error The help icon owns slotProps.input.
+      slotProps: { input: { readOnly: true } },
+    };
+
+    expect(props.label).toBe("Amount");
   });
 });
