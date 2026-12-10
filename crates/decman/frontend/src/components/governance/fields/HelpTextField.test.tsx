@@ -44,14 +44,21 @@ describe("HelpTextField", () => {
 
   it("does not accept an input slot, which holds the help icon", () => {
     // tsc -b checks this file, so the build fails if the props type ever
-    // accepts slotProps.input again.
-    const props: ComponentProps<typeof HelpTextField> = {
+    // accepts slotProps.input again, written inline or kept in a variable.
+    const inline: ComponentProps<typeof HelpTextField> = {
       label: "Amount",
       help: "How much.",
       // @ts-expect-error The help icon owns slotProps.input.
       slotProps: { input: { readOnly: true } },
     };
+    const slots = { input: { readOnly: true }, htmlInput: { min: 0 } };
+    const kept: ComponentProps<typeof HelpTextField> = {
+      label: "Amount",
+      help: "How much.",
+      // @ts-expect-error The help icon owns slotProps.input.
+      slotProps: slots,
+    };
 
-    expect(props.label).toBe("Amount");
+    expect([inline.label, kept.label]).toEqual(["Amount", "Amount"]);
   });
 });

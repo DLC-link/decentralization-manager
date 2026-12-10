@@ -3,7 +3,9 @@ import { fieldHelpAdornment } from "../../FieldHelp";
 
 type HelpTextFieldProps = Omit<TextFieldProps, "slotProps"> & {
   /** Every slot but `input`, which holds the help icon. */
-  slotProps?: Omit<NonNullable<TextFieldProps["slotProps"]>, "input">;
+  slotProps?: Omit<NonNullable<TextFieldProps["slotProps"]>, "input"> & {
+    input?: never;
+  };
   label: string;
   /** The text of the help icon's tooltip. */
   help: string;
