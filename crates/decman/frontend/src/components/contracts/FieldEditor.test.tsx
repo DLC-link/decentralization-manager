@@ -89,7 +89,7 @@ describe("FieldEditor optional field", () => {
     expect(screen.getByRole("button", { name: "Help for Disclosure Observers" })).toBeTruthy();
     fireEvent.change(input, { target: { value: "p2::1220" } });
     fireEvent.blur(input);
-    fireEvent.click(screen.getAllByRole("button").at(-1)!);
+    fireEvent.click(within(screen.getByText("p1::1220").parentElement!).getByRole("button"));
 
     expect(onChange.mock.calls).toEqual([
       [{ type: "optional", inner: { type: "party_set", parties: ["p1::1220", "p2::1220"] } }],
@@ -108,8 +108,15 @@ describe("FieldEditor optional field", () => {
     expect(screen.getByRole("button", { name: "Help for Additional Proposers" })).toBeTruthy();
   });
 
-  it("shows no value input for the other inner types", () => {
-    renderOptional({ type: "bool", value: true });
+  it.each<FieldDefinition>([
+    { type: "decentralized_party" },
+    { type: "operator_party" },
+    { type: "participant_party", id: "" },
+    { type: "attestors_set" },
+    { type: "instrument", id: "" },
+    { type: "bool", value: true },
+  ])("shows no value input for an inner $type", (inner) => {
+    renderOptional(inner);
 
     expect(screen.queryByRole("textbox")).toBeNull();
     expect(screen.queryByRole("spinbutton")).toBeNull();
