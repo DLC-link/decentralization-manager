@@ -9,6 +9,8 @@ import { GovernanceSection } from "./GovernanceSection";
 // for, in which order, and what its pickers then offer.
 const ns = "a".repeat(68);
 const self = `gov::${ns}`;
+const registrar = `registrar::${ns}`;
+const otherProvider = `provider::${ns}`;
 const operator = `operator::${ns}`;
 const partyQuery = `?party_id=gov%3A%3A${ns}`;
 
@@ -167,5 +169,90 @@ describe("proposal type list loads", { timeout: 20_000 }, () => {
     // Both pickers fall back to their empty rows.
     expect(pickerRows("RegistrarServiceRequest")[0][0]).toMatch(/^No pending requests/);
     expect(pickerRows("ProviderConfiguration")[0][0]).toMatch(/^No ProviderConfiguration found/);
+  });
+});
+
+describe("Onboard Registrar pickers", { timeout: 20_000 }, () => {
+  const ONBOARD = "5. Onboard Registrar (as Provider)";
+
+  it("offer only the requests naming this party, and every configuration", async () => {
+    stubBackend((path) => {
+      if (path === "/registrar-service-requests") {
+        return json({
+          registrar_service_requests: [
+            {
+              contract_id: "00request-mine-0000aaaa11112222",
+              operator,
+              provider: self,
+              registrar,
+              create_transfer_rule: true,
+              create_allocation_factory: false,
+            },
+            {
+              contract_id: "00request-other-000bbbb33334444",
+              operator,
+              provider: otherProvider,
+              registrar,
+              create_transfer_rule: false,
+              create_allocation_factory: false,
+            },
+          ],
+        });
+      }
+      if (path === "/provider-configurations") {
+        return json({
+          provider_configurations: [
+            { contract_id: "00config-1", operator, provider: self },
+            { contract_id: "00config-2", operator, provider: self },
+          ],
+        });
+      }
+      return undefined;
+    });
+    renderForm();
+
+    await chooseType(ONBOARD);
+    await settle();
+
+    expect(pickerRows("RegistrarServiceRequest")).toEqual([["registrar (…11112222)", false]]);
+    expect(pickerRows("ProviderConfiguration")).toEqual([
+      ["00config-1", false],
+      ["00config-2", false],
+    ]);
+  });
+
+  it("say so while the lists load", async () => {
+    stubBackend();
+    renderForm();
+
+    await chooseType(ONBOARD);
+    await settle();
+
+    expect(pickerRows("RegistrarServiceRequest")).toEqual([["Loading requests…", true]]);
+    expect(pickerRows("ProviderConfiguration")).toEqual([["Loading configurations…", true]]);
+  });
+
+  it("name the step to run when the lists are empty", async () => {
+    stubBackend((path) =>
+      json(
+        path === "/registrar-service-requests"
+          ? { registrar_service_requests: [] }
+          : { provider_configurations: [] },
+      ),
+    );
+    renderForm();
+
+    await chooseType(ONBOARD);
+    await settle();
+
+    expect(pickerRows("RegistrarServiceRequest")).toEqual([
+      [
+        'No pending requests for this provider — the registrar runs "Create Registrar Service Request" first',
+        true,
+      ],
+    ]);
+    expect(pickerRows("ProviderConfiguration")).toEqual([
+      ['No ProviderConfiguration found — run "Create Provider Configuration" first', true],
+    ]);
   });
 });
