@@ -1,7 +1,9 @@
 import { TextField, type TextFieldProps } from "@mui/material";
 import { fieldHelpAdornment } from "../../FieldHelp";
 
-type HelpTextFieldProps = TextFieldProps & {
+type HelpTextFieldProps = Omit<TextFieldProps, "slotProps"> & {
+  /** Every slot but `input`, which holds the help icon. */
+  slotProps?: Omit<NonNullable<TextFieldProps["slotProps"]>, "input">;
   label: string;
   /** The text of the help icon's tooltip. */
   help: string;
@@ -14,7 +16,7 @@ type HelpTextFieldProps = TextFieldProps & {
 
 /**
  * A TextField with a help icon at its end. The icon takes `slotProps.input`,
- * so pass the other slots only.
+ * so the props accept every other slot only.
  */
 export const HelpTextField = ({
   help,
