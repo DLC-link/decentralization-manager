@@ -19,9 +19,7 @@ import {
   Checkbox,
   FormControlLabel,
   ListSubheader,
-  Portal,
 } from "@mui/material";
-import CheckCircleIcon from "@mui/icons-material/CheckCircle";
 import RefreshIcon from "@mui/icons-material/Refresh";
 import {
   API_BASE,
@@ -29,18 +27,23 @@ import {
   TEMPLATE_REGISTRAR_SERVICE,
 } from "../constants";
 import { authenticatedFetch } from "../api";
+import { usePartyList } from "../hooks/usePartyList";
 import { getActionTypeOptions } from "../governanceFormat";
 import { beneficiariesProblem, beneficiaryWeightSum } from "../rewardBeneficiaries";
 import {
   buildBillingParams,
   buildInitialDeposit,
   formatDecimal,
-  offerBillingSummary,
   offerDepositUsd,
   ownedAmulets,
   type AmuletOption,
 } from "../paidCredential";
 import { fieldHelpAdornment, TextHelp } from "./FieldHelp";
+import { ContractSelect } from "./governance/fields/ContractSelect";
+import { CredentialOfferPicker } from "./governance/fields/CredentialOfferPicker";
+import { HelpTextField } from "./governance/fields/HelpTextField";
+import { RequirementRows, type RequirementRow } from "./governance/fields/RequirementRows";
+import { SubmitButton } from "./governance/fields/SubmitButton";
 import type {
   GovernanceResponse,
   ActionType,
@@ -51,15 +54,10 @@ import type {
   ProviderServicesResponse,
   UserServiceInfo,
   UserServicesResponse,
-  CredentialOfferInfo,
   CredentialOffersResponse,
-  CredentialInfo,
   CredentialsResponse,
-  RegistrarServiceInfo,
   RegistrarServicesResponse,
-  RegistrarServiceRequestInfo,
   RegistrarServiceRequestsResponse,
-  ProviderConfigurationInfo,
   ProviderConfigurationsResponse,
   PartyCredentialRequirement,
   ContractWithBlob,
@@ -71,9 +69,7 @@ import type {
   ProposalType,
   InstrumentAllowance,
   InstrumentIdentifier,
-  InstrumentInfo,
   InstrumentsResponse,
-  TransferInstructionInfo,
   TransferInstructionsResponse,
   TokenRequestInfo,
   MintRequestsResponse,
@@ -87,7 +83,6 @@ import type {
   GovernanceStateResponse,
   ActiveCouponReassignmentDelegation,
   CouponReassignmentDelegationSummary,
-  BlockListShardInfo,
   BlockListShardsResponse,
 } from "../types";
 
@@ -133,13 +128,6 @@ const holdingAvailable = (h: Holding): number =>
 /// Default validity window (hours) for a Transfer proposal / two-step offer.
 /// Mirrors the backend default; overridable per-transfer in the form.
 const DEFAULT_TRANSFER_EXPIRY_HOURS = 24;
-
-/** One requirement-editor row. `claims` holds a prefilled row's exact claims. */
-type RequirementRow = {
-  issuer: string;
-  claimsText: string;
-  claims?: { property: string; value: string }[];
-};
 
 /** The editor's "property,value" text for a list of required claims. */
 const requiredClaimsText = (claims: { property: string; value: string }[]) =>
@@ -352,8 +340,16 @@ export const GovernanceSection = ({
   const [userServices, setUserServices] = useState<UserServiceInfo[]>([]);
   // Pending CredentialOffer contracts visible to this party. Powers the
   // CredentialOffer dropdowns on the Accept Free Credential forms.
-  const [credentialOffers, setCredentialOffers] = useState<CredentialOfferInfo[]>([]);
-  const [credentialOffersLoading, setCredentialOffersLoading] = useState(false);
+  const {
+    items: credentialOffers,
+    loading: credentialOffersLoading,
+    load: fetchCredentialOffers,
+  } = usePartyList<CredentialOffersResponse>({
+    path: `${API_BASE}/credential-offers`,
+    partyId,
+    field: "credential_offers",
+    what: "credential offers",
+  });
   // Amulets this party owns. Powers the deposit picker on the Accept Paid
   // Credential form.
   const [ownAmulets, setOwnAmulets] = useState<AmuletOption[]>([]);
@@ -362,41 +358,111 @@ export const GovernanceSection = ({
   // Typed `MintRequest`/`BurnRequest` rows so the Accept dropdowns can show
   // holder → amount instrument (…cid) — mirroring the Accept Transfer UX —
   // instead of just the contract id slug.
-  const [mintRequestContracts, setMintRequestContracts] = useState<TokenRequestInfo[]>([]);
-  const [burnRequestContracts, setBurnRequestContracts] = useState<TokenRequestInfo[]>([]);
-  const [mintRequestsLoading, setMintRequestsLoading] = useState(false);
-  const [burnRequestsLoading, setBurnRequestsLoading] = useState(false);
+  const {
+    items: mintRequestContracts,
+    loading: mintRequestsLoading,
+    load: fetchOpenMintRequests,
+  } = usePartyList<MintRequestsResponse>({
+    path: `${API_BASE}/governance/mint-requests`,
+    partyId,
+    field: "mint_requests",
+    what: "mint requests",
+  });
+  const {
+    items: burnRequestContracts,
+    loading: burnRequestsLoading,
+    load: fetchOpenBurnRequests,
+  } = usePartyList<BurnRequestsResponse>({
+    path: `${API_BASE}/governance/burn-requests`,
+    partyId,
+    field: "burn_requests",
+    what: "burn requests",
+  });
   // `Credential` contracts visible to this party. Powers the issuer
   // credential picker on the Accept Mint/Burn Request forms.
-  const [availableCredentials, setAvailableCredentials] = useState<CredentialInfo[]>([]);
-  const [credentialsLoading, setCredentialsLoading] = useState(false);
-  // Block list shards visible to this party. Power the shard picker on the
-  // Accept Mint/Burn Request forms.
-  const [availableBlockListShards, setAvailableBlockListShards] = useState<BlockListShardInfo[]>([]);
-  const [blockListShardsLoading, setBlockListShardsLoading] = useState(false);
+  const {
+    items: availableCredentials,
+    loading: credentialsLoading,
+    load: fetchCredentials,
+  } = usePartyList<CredentialsResponse>({
+    path: `${API_BASE}/credentials`,
+    partyId,
+    field: "credentials",
+    what: "credentials",
+  });
+  // Block list shards (`StoredBlockListPartyShas`) visible to this party.
+  // Power the shard picker on the Accept Mint/Burn Request forms.
+  const {
+    items: availableBlockListShards,
+    loading: blockListShardsLoading,
+    load: fetchBlockListShards,
+  } = usePartyList<BlockListShardsResponse>({
+    path: `${API_BASE}/block-list-shards`,
+    partyId,
+    field: "block_list_shards",
+    what: "block list shards",
+  });
   // Pending `RegistrarServiceRequest` and `ProviderConfiguration` contracts.
   // Power the pickers on the Onboard Registrar form.
-  const [registrarServiceRequests, setRegistrarServiceRequests] = useState<RegistrarServiceRequestInfo[]>([]);
-  const [registrarServiceRequestsLoading, setRegistrarServiceRequestsLoading] = useState(false);
+  const {
+    items: registrarServiceRequests,
+    loading: registrarServiceRequestsLoading,
+    load: fetchRegistrarServiceRequests,
+  } = usePartyList<RegistrarServiceRequestsResponse>({
+    path: `${API_BASE}/registrar-service-requests`,
+    partyId,
+    field: "registrar_service_requests",
+    what: "registrar service requests",
+  });
   // Typed `RegistrarService` contracts. Power the Provision Instrument
   // picker, which needs the registrar field to filter out services this
   // decparty co-signed as the provider.
-  const [availableRegistrarServices, setAvailableRegistrarServices] = useState<RegistrarServiceInfo[]>([]);
-  const [registrarServicesLoading, setRegistrarServicesLoading] = useState(false);
-  const [providerConfigurations, setProviderConfigurations] = useState<ProviderConfigurationInfo[]>([]);
-  const [providerConfigurationsLoading, setProviderConfigurationsLoading] = useState(false);
+  const {
+    items: availableRegistrarServices,
+    loading: registrarServicesLoading,
+    load: fetchRegistrarServices,
+  } = usePartyList<RegistrarServicesResponse>({
+    path: `${API_BASE}/services/registrar`,
+    partyId,
+    field: "services",
+    what: "registrar services",
+  });
+  const {
+    items: providerConfigurations,
+    loading: providerConfigurationsLoading,
+    load: fetchProviderConfigurations,
+  } = usePartyList<ProviderConfigurationsResponse>({
+    path: `${API_BASE}/provider-configurations`,
+    partyId,
+    field: "provider_configurations",
+    what: "provider configurations",
+  });
   // InstrumentConfiguration contracts fetched from /instruments. Each one
   // represents a token the governance party can mint/burn against and exposes
   // its parsed instrument_admin + instrument_id, so we can drive a real
   // dropdown without the frontend having to decode contract blobs.
-  const [availableInstruments, setAvailableInstruments] = useState<InstrumentInfo[]>([]);
-  const [instrumentsLoading, setInstrumentsLoading] = useState(false);
+  const {
+    items: availableInstruments,
+    loading: instrumentsLoading,
+    load: fetchInstruments,
+  } = usePartyList<InstrumentsResponse>({
+    path: `${API_BASE}/instruments`,
+    partyId,
+    field: "instruments",
+    what: "instruments",
+  });
   // Open TransferInstruction contracts addressed to this dec-party. Powers the
   // Accept Transfer proposal dropdown.
-  const [openTransferInstructions, setOpenTransferInstructions] = useState<
-    TransferInstructionInfo[]
-  >([]);
-  const [transferInstructionsLoading, setTransferInstructionsLoading] = useState(false);
+  const {
+    items: openTransferInstructions,
+    loading: transferInstructionsLoading,
+    load: fetchOpenTransferInstructions,
+  } = usePartyList<TransferInstructionsResponse>({
+    path: `${API_BASE}/governance/transfer-instructions`,
+    partyId,
+    field: "transfer_instructions",
+    what: "transfer instructions",
+  });
   // Holdings + TransferFactory contracts power the Transfer Proposal form's
   // instrument dropdown. Holdings define which instruments the user can pick
   // (and the available balance); factories prefill the factory contract id +
@@ -566,121 +632,6 @@ export const GovernanceSection = ({
     }
   }, [proposalType, fetchServices]);
 
-  // Fetch pending `CredentialOffer` contracts so the Accept Free Credential
-  // forms can offer a dropdown instead of a hand-pasted contract id.
-  const fetchCredentialOffers = useCallback(async () => {
-    setCredentialOffersLoading(true);
-    try {
-      const res = await authenticatedFetch(
-        `${API_BASE}/credential-offers?party_id=${encodeURIComponent(partyId)}`,
-      );
-      if (res.ok) {
-        const response: CredentialOffersResponse = await res.json();
-        setCredentialOffers(response.credential_offers);
-      }
-    } catch (e) {
-      console.error("Failed to fetch credential offers:", e);
-    } finally {
-      setCredentialOffersLoading(false);
-    }
-  }, [partyId]);
-
-  // Fetch `Credential` contracts so the Accept Mint/Burn Request forms can
-  // offer an issuer-credential picker instead of hand-pasted contract ids.
-  const fetchCredentials = useCallback(async () => {
-    setCredentialsLoading(true);
-    try {
-      const res = await authenticatedFetch(
-        `${API_BASE}/credentials?party_id=${encodeURIComponent(partyId)}`,
-      );
-      if (res.ok) {
-        const response: CredentialsResponse = await res.json();
-        setAvailableCredentials(response.credentials);
-      }
-    } catch (e) {
-      console.error("Failed to fetch credentials:", e);
-    } finally {
-      setCredentialsLoading(false);
-    }
-  }, [partyId]);
-
-  // Fetch `StoredBlockListPartyShas` contracts so the Accept Mint/Burn
-  // Request forms can offer a shard picker for instruments that check a
-  // block list.
-  const fetchBlockListShards = useCallback(async () => {
-    setBlockListShardsLoading(true);
-    try {
-      const res = await authenticatedFetch(
-        `${API_BASE}/block-list-shards?party_id=${encodeURIComponent(partyId)}`,
-      );
-      if (res.ok) {
-        const response: BlockListShardsResponse = await res.json();
-        setAvailableBlockListShards(response.block_list_shards);
-      }
-    } catch (e) {
-      console.error("Failed to fetch block list shards:", e);
-    } finally {
-      setBlockListShardsLoading(false);
-    }
-  }, [partyId]);
-
-  // Fetch pending `RegistrarServiceRequest` contracts so the Onboard
-  // Registrar form can offer a picker instead of a hand-pasted contract id.
-  const fetchRegistrarServiceRequests = useCallback(async () => {
-    setRegistrarServiceRequestsLoading(true);
-    try {
-      const res = await authenticatedFetch(
-        `${API_BASE}/registrar-service-requests?party_id=${encodeURIComponent(partyId)}`,
-      );
-      if (res.ok) {
-        const response: RegistrarServiceRequestsResponse = await res.json();
-        setRegistrarServiceRequests(response.registrar_service_requests);
-      }
-    } catch (e) {
-      console.error("Failed to fetch registrar service requests:", e);
-    } finally {
-      setRegistrarServiceRequestsLoading(false);
-    }
-  }, [partyId]);
-
-  // Fetch `ProviderConfiguration` contracts so the Onboard Registrar form
-  // can offer a picker instead of a hand-pasted contract id.
-  const fetchProviderConfigurations = useCallback(async () => {
-    setProviderConfigurationsLoading(true);
-    try {
-      const res = await authenticatedFetch(
-        `${API_BASE}/provider-configurations?party_id=${encodeURIComponent(partyId)}`,
-      );
-      if (res.ok) {
-        const response: ProviderConfigurationsResponse = await res.json();
-        setProviderConfigurations(response.provider_configurations);
-      }
-    } catch (e) {
-      console.error("Failed to fetch provider configurations:", e);
-    } finally {
-      setProviderConfigurationsLoading(false);
-    }
-  }, [partyId]);
-
-  // Fetch typed `RegistrarService` contracts so the Provision Instrument
-  // picker can filter on the registrar field.
-  const fetchRegistrarServices = useCallback(async () => {
-    setRegistrarServicesLoading(true);
-    try {
-      const res = await authenticatedFetch(
-        `${API_BASE}/services/registrar?party_id=${encodeURIComponent(partyId)}`,
-      );
-      if (res.ok) {
-        const response: RegistrarServicesResponse = await res.json();
-        setAvailableRegistrarServices(response.services);
-      }
-    } catch (e) {
-      console.error("Failed to fetch registrar services:", e);
-    } finally {
-      setRegistrarServicesLoading(false);
-    }
-  }, [partyId]);
-
   useEffect(() => {
     if (
       proposalType === "accept_free_credential" ||
@@ -823,215 +774,20 @@ export const GovernanceSection = ({
 
   // UserService select shared by the credential proposal forms.
   const renderUserServiceSelect = (help: string) => (
-    <FormControl size="small" fullWidth required>
-      <InputLabel>
-        <TextHelp text={help}>UserService Contract ID</TextHelp>
-      </InputLabel>
-      <Select
-        label="UserService Contract ID"
-        value={proposalUserServiceCid}
-        onChange={(e) => setProposalUserServiceCid(e.target.value)}
-        MenuProps={{ disableScrollLock: true }}
-      >
-        {servicesLoading ? (
-          <MenuItem disabled>Loading services…</MenuItem>
-        ) : userServices.length > 0 ? (
-          userServices.map((svc) => (
-            <MenuItem key={svc.contract_id} value={svc.contract_id}>
-              {svc.contract_id}
-            </MenuItem>
-          ))
-        ) : (
-          <MenuItem disabled>No user services found</MenuItem>
-        )}
-      </Select>
-    </FormControl>
-  );
-
-  // CredentialOffer picker shared by the direct Accept Free Credential action
-  // and the Accept Free and Accept Paid Credential proposal forms. freeSolo
-  // keeps hand-pasting a cid possible when the offer isn't visible to this
-  // participant.
-  const renderCredentialOfferAutocomplete = (
-    value: string,
-    setValue: (v: string) => void,
-    offers: CredentialOfferInfo[] = acceptableCredentialOffers,
-    kind: "free" | "paid" = "free",
-  ) => (
-    <Autocomplete
-      size="small"
-      freeSolo
-      options={offers}
-      value={value}
-      loading={credentialOffersLoading}
-      onChange={(_event, newValue) => {
-        if (typeof newValue === "string" || newValue === null) {
-          setValue(newValue ?? "");
-        } else {
-          setValue(newValue.contract_id);
-        }
-      }}
-      onInputChange={(_event, newValue, reason) => {
-        // Keep the field in sync when the user types a cid by hand
-        // (freeSolo fallback). `reset` fires when an option is selected;
-        // we already handled that via `onChange`.
-        if (reason === "input") {
-          setValue(newValue);
-        }
-      }}
-      getOptionLabel={(option) =>
-        typeof option === "string" ? option : option.contract_id
-      }
-      isOptionEqualToValue={(option, val) =>
-        typeof val === "string"
-          ? option.contract_id === val
-          : option.contract_id === val.contract_id
-      }
-      renderOption={(props, option) => {
-        if (typeof option === "string") {
-          return <li {...props}>{option}</li>;
-        }
-        const issuerName = option.issuer.split("::")[0];
-        const cidTail = option.contract_id.slice(-8);
-        const billing = offerBillingSummary(option);
-        return (
-          <li {...props} key={option.contract_id}>
-            <Box sx={{ display: "flex", flexDirection: "column", gap: 0.25 }}>
-              <Typography variant="body2">
-                {option.credential_id} — {issuerName} (…{cidTail})
-              </Typography>
-              {option.description && (
-                <Typography variant="caption" color="text.secondary">
-                  {option.description}
-                </Typography>
-              )}
-              {billing && (
-                <Typography variant="caption" color="text.secondary">
-                  {billing}
-                </Typography>
-              )}
-            </Box>
-          </li>
-        );
-      }}
-      renderInput={(params) => (
-        <TextField
-          {...params}
-          label={
-            <TextHelp text="Contract id of the pending CredentialOffer to accept.">
-              CredentialOffer Contract ID
-            </TextHelp>
-          }
-          required
-          helperText={
-            credentialOffersLoading
-              ? "Loading pending offers…"
-              : offers.length === 0
-                ? `No pending ${kind} offers visible — paste a contract id directly if you have one`
-                : "Pick a pending offer, or paste a contract id"
-          }
-        />
-      )}
+    <ContractSelect
+      label="UserService Contract ID"
+      help={help}
+      value={proposalUserServiceCid}
+      onChange={setProposalUserServiceCid}
+      items={userServices}
+      loading={servicesLoading}
+      loadingText="Loading services…"
+      emptyText="No user services found"
     />
   );
 
-  // Requirement-list editor shared by the Create Provider Configuration and
-  // Provision Instrument forms. Each row is an issuer party id plus the
-  // claims a credential from that issuer must carry, one "property,value"
-  // per line. Mirrors the beneficiaries row editor.
-  const renderRequirementRows = (
-    label: string,
-    help: string,
-    rows: RequirementRow[],
-    setRows: (rows: RequirementRow[]) => void,
-  ) => (
-    <>
-      <Typography variant="caption" color="text.secondary" sx={{ display: "block" }}>
-        <TextHelp text={help}>{label} (add issuer + required claims)</TextHelp>
-      </Typography>
-      {rows.map((row, idx) => (
-        <Box key={idx} sx={{ display: "flex", gap: 1, mb: 1, alignItems: "flex-start" }}>
-          <TextField
-            label="Issuer Party"
-            value={row.issuer}
-            onChange={(e) => {
-              const updated = [...rows];
-              updated[idx] = { ...row, issuer: e.target.value };
-              setRows(updated);
-            }}
-            size="small"
-            sx={{ flex: 2 }}
-            slotProps={{
-              input: {
-                endAdornment: fieldHelpAdornment(
-                  "Party id whose credential satisfies this requirement. The governance party mints the credential itself when it is the issuer; other issuers must credential the party out-of-band.",
-                  "Help for Issuer Party",
-                ),
-              },
-            }}
-          />
-          <TextField
-            label="Required claims (one per line: property,value)"
-            value={row.claimsText}
-            onChange={(e) => {
-              const updated = [...rows];
-              updated[idx] = { ...row, claimsText: e.target.value };
-              setRows(updated);
-            }}
-            size="small"
-            sx={{ flex: 3 }}
-            multiline
-            minRows={1}
-            maxRows={4}
-            slotProps={{
-              input: {
-                endAdornment: fieldHelpAdornment(
-                  'Claims the issuer\'s credential must contain. One per line, each formatted as "property,value" (e.g. role,registrar).',
-                  "Help for Required Claims",
-                ),
-              },
-            }}
-          />
-          <Button
-            size="small"
-            color="error"
-            onClick={() => setRows(rows.filter((_, i) => i !== idx))}
-          >
-            Remove
-          </Button>
-        </Box>
-      ))}
-      <Box sx={{ display: "flex", alignItems: "center", gap: 2 }}>
-        <Button
-          size="small"
-          onClick={() => setRows([...rows, { issuer: partyId, claimsText: "" }])}
-        >
-          Add Requirement
-        </Button>
-      </Box>
-    </>
-  );
-
   // Fetch InstrumentConfiguration contracts (a.k.a. "our tokens") for the
-  // proposal types that pick an instrument. The effect below lists them.
-  const fetchInstruments = useCallback(async () => {
-    setInstrumentsLoading(true);
-    try {
-      const res = await authenticatedFetch(
-        `${API_BASE}/instruments?party_id=${encodeURIComponent(partyId)}`,
-      );
-      if (res.ok) {
-        const response: InstrumentsResponse = await res.json();
-        setAvailableInstruments(response.instruments);
-      }
-    } catch (e) {
-      console.error("Failed to fetch instruments:", e);
-    } finally {
-      setInstrumentsLoading(false);
-    }
-  }, [partyId]);
-
-  // Fetch instruments when a proposal type needs them
+  // proposal types that pick an instrument. This effect lists them.
   useEffect(() => {
     if (
       proposalType === "accept_mint_request" ||
@@ -1044,68 +800,11 @@ export const GovernanceSection = ({
     }
   }, [proposalType, fetchInstruments]);
 
-  // Fetch open `TransferInstruction` contracts for the Accept Transfer
-  // proposal dropdown so operators can pick a transfer offer instead of
-  // pasting a contract id.
-  const fetchOpenTransferInstructions = useCallback(async () => {
-    setTransferInstructionsLoading(true);
-    try {
-      const res = await authenticatedFetch(
-        `${API_BASE}/governance/transfer-instructions?party_id=${encodeURIComponent(partyId)}`,
-      );
-      if (res.ok) {
-        const response: TransferInstructionsResponse = await res.json();
-        setOpenTransferInstructions(response.transfer_instructions);
-      }
-    } catch (e) {
-      console.error("Failed to fetch transfer instructions:", e);
-    } finally {
-      setTransferInstructionsLoading(false);
-    }
-  }, [partyId]);
-
   useEffect(() => {
     if (proposalType === "accept_transfer") {
       fetchOpenTransferInstructions();
     }
   }, [proposalType, fetchOpenTransferInstructions]);
-
-  // Pull typed open mint/burn requests for the Accept dropdowns. Mirrors the
-  // Accept Transfer flow above — the backend extracts holder/amount/instrument
-  // from the contract payload so we can render a useful label.
-  const fetchOpenMintRequests = useCallback(async () => {
-    setMintRequestsLoading(true);
-    try {
-      const res = await authenticatedFetch(
-        `${API_BASE}/governance/mint-requests?party_id=${encodeURIComponent(partyId)}`,
-      );
-      if (res.ok) {
-        const response: MintRequestsResponse = await res.json();
-        setMintRequestContracts(response.mint_requests);
-      }
-    } catch (e) {
-      console.error("Failed to fetch mint requests:", e);
-    } finally {
-      setMintRequestsLoading(false);
-    }
-  }, [partyId]);
-
-  const fetchOpenBurnRequests = useCallback(async () => {
-    setBurnRequestsLoading(true);
-    try {
-      const res = await authenticatedFetch(
-        `${API_BASE}/governance/burn-requests?party_id=${encodeURIComponent(partyId)}`,
-      );
-      if (res.ok) {
-        const response: BurnRequestsResponse = await res.json();
-        setBurnRequestContracts(response.burn_requests);
-      }
-    } catch (e) {
-      console.error("Failed to fetch burn requests:", e);
-    } finally {
-      setBurnRequestsLoading(false);
-    }
-  }, [partyId]);
 
   // Fetch holdings + transfer factories for the Transfer Proposal dropdown.
   // Both endpoints are cheap (one ACS query each) and we need them together
@@ -2362,21 +2061,14 @@ export const GovernanceSection = ({
   // proposal forms: both pin the DSO's current AmuletRules.
   const renderAmuletRulesCidField = () => (
     <Box sx={{ display: "flex", gap: 1, alignItems: "center" }}>
-      <TextField
+      <HelpTextField
         label="Amulet Rules CID"
         value={amuletRulesCid}
         onChange={(e) => setAmuletRulesCid(e.target.value)}
         fullWidth
         size="small"
         required
-        slotProps={{
-          input: {
-            endAdornment: fieldHelpAdornment(
-              "Contract id of the DSO's current AmuletRules contract, prefilled from the DSO scan API. Refresh it if the DSO has replaced the contract since this form opened.",
-              "Help for Amulet Rules CID",
-            ),
-          },
-        }}
+        help="Contract id of the DSO's current AmuletRules contract, prefilled from the DSO scan API. Refresh it if the DSO has replaced the contract since this form opened."
       />
       <Tooltip title="Refresh">
         <span>
@@ -2397,23 +2089,16 @@ export const GovernanceSection = ({
       case "governance_add_member":
         return (
           <>
-            <TextField
+            <HelpTextField
               label="Member Party ID"
               value={memberParty}
               onChange={(e) => setMemberParty(e.target.value)}
               size="small"
               fullWidth
               sx={{ mb: 2 }}
-              slotProps={{
-                input: {
-                  endAdornment: fieldHelpAdornment(
-                    "Party id of the new governance member to add to this rules contract.",
-                    "Help for Member Party ID",
-                  ),
-                },
-              }}
+              help="Party id of the new governance member to add to this rules contract."
             />
-            <TextField
+            <HelpTextField
               label="New Threshold"
               type="number"
               value={newThreshold}
@@ -2423,14 +2108,7 @@ export const GovernanceSection = ({
               }}
               size="small"
               fullWidth
-              slotProps={{
-                input: {
-                  endAdornment: fieldHelpAdornment(
-                    "Number of governance member confirmations required to execute an action after this member is added.",
-                    "Help for New Threshold",
-                  ),
-                },
-              }}
+              help="Number of governance member confirmations required to execute an action after this member is added."
             />
           </>
         );
@@ -2444,7 +2122,7 @@ export const GovernanceSection = ({
         return (
           <>
             {members.length > 0 ? (
-              <TextField
+              <HelpTextField
                 select
                 label="Member to remove"
                 value={memberParty}
@@ -2452,23 +2130,16 @@ export const GovernanceSection = ({
                 size="small"
                 fullWidth
                 sx={{ mb: 2 }}
-                slotProps={{
-                  input: {
-                    endAdornment: fieldHelpAdornment(
-                      "Pick which existing governance member to remove from this rules contract.",
-                      "Help for Member to remove",
-                    ),
-                  },
-                }}
+                help="Pick which existing governance member to remove from this rules contract."
               >
                 {members.map((id) => (
                   <MenuItem key={id} value={id}>
                     {id}
                   </MenuItem>
                 ))}
-              </TextField>
+              </HelpTextField>
             ) : (
-              <TextField
+              <HelpTextField
                 label="Member Party ID"
                 value={memberParty}
                 onChange={(e) => setMemberParty(e.target.value)}
@@ -2476,17 +2147,10 @@ export const GovernanceSection = ({
                 fullWidth
                 sx={{ mb: 2 }}
                 helperText="Members list not loaded — paste the party id directly"
-                slotProps={{
-                  input: {
-                    endAdornment: fieldHelpAdornment(
-                      "Party id of the governance member to remove.",
-                      "Help for Member Party ID",
-                    ),
-                  },
-                }}
+                help="Party id of the governance member to remove."
               />
             )}
-            <TextField
+            <HelpTextField
               label="New Threshold"
               type="number"
               value={newThreshold}
@@ -2496,21 +2160,14 @@ export const GovernanceSection = ({
               }}
               size="small"
               fullWidth
-              slotProps={{
-                input: {
-                  endAdornment: fieldHelpAdornment(
-                    "Number of governance member confirmations required to execute an action after this member is removed.",
-                    "Help for New Threshold",
-                  ),
-                },
-              }}
+              help="Number of governance member confirmations required to execute an action after this member is removed."
             />
           </>
         );
       }
       case "governance_set_threshold":
         return (
-          <TextField
+          <HelpTextField
             label="New Threshold"
             type="number"
             value={newThreshold}
@@ -2520,19 +2177,12 @@ export const GovernanceSection = ({
             }}
             size="small"
             fullWidth
-            slotProps={{
-              input: {
-                endAdornment: fieldHelpAdornment(
-                  "Number of governance member confirmations required to execute an action.",
-                  "Help for New Threshold",
-                ),
-              },
-            }}
+            help="Number of governance member confirmations required to execute an action."
           />
         );
       case "governance_set_timeout":
         return (
-          <TextField
+          <HelpTextField
             label="Timeout (microseconds)"
             type="number"
             value={timeoutMicroseconds}
@@ -2543,19 +2193,13 @@ export const GovernanceSection = ({
             size="small"
             fullWidth
             helperText="1 hour = 3,600,000,000 microseconds"
-            slotProps={{
-              input: {
-                endAdornment: fieldHelpAdornment(
-                  "How long a confirmation stays valid before expiring, in microseconds. 1 hour = 3,600,000,000.",
-                  "Help for Timeout",
-                ),
-              },
-            }}
+            help="How long a confirmation stays valid before expiring, in microseconds. 1 hour = 3,600,000,000."
+            helpLabel="Timeout"
           />
         );
       case "governance_set_disclosure_observers":
         return (
-          <TextField
+          <HelpTextField
             label="Disclosure Observers (one party id per line)"
             value={disclosureObserversText}
             onChange={(e) => {
@@ -2568,14 +2212,8 @@ export const GovernanceSection = ({
             minRows={2}
             maxRows={6}
             helperText="This list replaces the current one. Leave it empty to remove every observer."
-            slotProps={{
-              input: {
-                endAdornment: fieldHelpAdornment(
-                  "Parties that can see the rules contract without hosting the governance party. Observers cannot confirm or execute actions.",
-                  "Help for Disclosure Observers",
-                ),
-              },
-            }}
+            help="Parties that can see the rules contract without hosting the governance party. Observers cannot confirm or execute actions."
+            helpLabel="Disclosure Observers"
           />
         );
       default:
@@ -2653,42 +2291,14 @@ export const GovernanceSection = ({
 
               {renderActionFormFields()}
 
-              {(() => {
-                const inlineSubmitBtn = (
-                  <Button
-                    variant="contained"
-                    onClick={handleSubmitAction}
-                    disabled={formLoading || !rulesContractId}
-                    startIcon={
-                      formLoading ? (
-                        <CircularProgress size={16} />
-                      ) : (
-                        <CheckCircleIcon />
-                      )
-                    }
-                  >
-                    Submit Confirmation
-                  </Button>
-                );
-                const portalSubmitBtn = (
-                  <Button
-                    onClick={handleSubmitAction}
-                    disabled={formLoading || !rulesContractId}
-                    startIcon={
-                      formLoading ? <CircularProgress size={16} /> : undefined
-                    }
-                  >
-                    Submit Confirmation
-                  </Button>
-                );
-                return submitPortalEl ? (
-                  <Portal container={submitPortalEl}>{portalSubmitBtn}</Portal>
-                ) : (
-                  <Box sx={{ mt: 2, display: "flex", gap: 1 }}>
-                    {inlineSubmitBtn}
-                  </Box>
-                );
-              })()}
+              <SubmitButton
+                label="Submit Confirmation"
+                loading={formLoading}
+                disabled={formLoading || !rulesContractId}
+                onClick={handleSubmitAction}
+                portalEl={submitPortalEl}
+                inlineBoxSx={{ mt: 2, display: "flex", gap: 1 }}
+              />
             </Box>
           </Collapse>
         </Box>
@@ -2782,7 +2392,7 @@ export const GovernanceSection = ({
                 )}
 
               {proposalType === "generic_vote" && (
-                <TextField
+                <HelpTextField
                   size="small"
                   label="Vote Description"
                   value={proposalDescription}
@@ -2793,14 +2403,7 @@ export const GovernanceSection = ({
                   minRows={2}
                   maxRows={6}
                   helperText="Describe what the governance members are voting on"
-                  slotProps={{
-                    input: {
-                      endAdornment: fieldHelpAdornment(
-                        "Free-form human-readable note describing what governance members are voting on.",
-                        "Help for Vote Description",
-                      ),
-                    },
-                  }}
+                  help="Free-form human-readable note describing what governance members are voting on."
                 />
               )}
 
@@ -2812,37 +2415,23 @@ export const GovernanceSection = ({
                       issuing another would create a duplicate and burn fees again.
                     </Alert>
                   )}
-                  <TextField
+                  <HelpTextField
                     size="small"
                     label="Provider Party"
                     value={proposalProvider}
                     onChange={(e) => setProposalProvider(e.target.value)}
                     fullWidth
                     required
-                    slotProps={{
-                      input: {
-                        endAdornment: fieldHelpAdornment(
-                          "Party id of the app provider that will receive the TransferPreapproval (usually the Splice app provider).",
-                          "Help for Provider Party",
-                        ),
-                      },
-                    }}
+                    help="Party id of the app provider that will receive the TransferPreapproval (usually the Splice app provider)."
                   />
-                  <TextField
+                  <HelpTextField
                     size="small"
                     label="Expected DSO Party"
                     value={proposalExpectedDso}
                     onChange={(e) => setProposalExpectedDso(e.target.value)}
                     fullWidth
                     required
-                    slotProps={{
-                      input: {
-                        endAdornment: fieldHelpAdornment(
-                          "Party id of the Splice DSO; the proposal verifies the AmuletRules contract belongs to this DSO.",
-                          "Help for Expected DSO Party",
-                        ),
-                      },
-                    }}
+                    help="Party id of the Splice DSO; the proposal verifies the AmuletRules contract belongs to this DSO."
                   />
                 </>
               )}
@@ -2856,37 +2445,23 @@ export const GovernanceSection = ({
                       issuing another for the same instrument would likely be redundant.
                     </Alert>
                   )}
-                  <TextField
+                  <HelpTextField
                     size="small"
                     label="Operator Party"
                     value={proposalOperator}
                     onChange={(e) => setProposalOperator(e.target.value)}
                     fullWidth
                     required
-                    slotProps={{
-                      input: {
-                        endAdornment: fieldHelpAdornment(
-                          "Party id of the utility operator that runs the token registrar.",
-                          "Help for Operator Party",
-                        ),
-                      },
-                    }}
+                    help="Party id of the utility operator that runs the token registrar."
                   />
-                  <TextField
+                  <HelpTextField
                     size="small"
                     label="Instrument Admin"
                     value={proposalInstrumentAdmin}
                     onChange={(e) => setProposalInstrumentAdmin(e.target.value)}
                     fullWidth
                     required
-                    slotProps={{
-                      input: {
-                        endAdornment: fieldHelpAdornment(
-                          "Issuer party of the token whose TransferPreapproval is being set up.",
-                          "Help for Instrument Admin",
-                        ),
-                      },
-                    }}
+                    help="Issuer party of the token whose TransferPreapproval is being set up."
                   />
                   <Typography variant="caption" sx={{ display: "block" }} color="text.secondary">
                     <TextHelp text="Optional per-instrument allowance ids that limit which tokens this preapproval covers. Leave empty to cover all.">
@@ -2895,7 +2470,7 @@ export const GovernanceSection = ({
                   </Typography>
                   {proposalInstrumentAllowances.map((a) => (
                     <Box key={a.uid} sx={{ display: "flex", gap: 1, mb: 1 }}>
-                      <TextField
+                      <HelpTextField
                         label="Allowance ID"
                         value={a.id}
                         onChange={(e) =>
@@ -2909,14 +2484,7 @@ export const GovernanceSection = ({
                         }
                         size="small"
                         sx={{ flex: 1 }}
-                        slotProps={{
-                          input: {
-                            endAdornment: fieldHelpAdornment(
-                              "Identifier of an allowed instrument under this preapproval.",
-                              "Help for Allowance ID",
-                            ),
-                          },
-                        }}
+                        help="Identifier of an allowed instrument under this preapproval."
                       />
                       <Button
                         size="small"
@@ -2947,7 +2515,7 @@ export const GovernanceSection = ({
 
               {proposalType === "transfer" && (
                 <>
-                  <TextField
+                  <HelpTextField
                     select
                     size="small"
                     label="Instrument"
@@ -2963,14 +2531,7 @@ export const GovernanceSection = ({
                           ? "No holdings available for this party"
                           : "Pick an instrument — admin, ID, factory CID and expected admin will be prefilled"
                     }
-                    slotProps={{
-                      input: {
-                        endAdornment: fieldHelpAdornment(
-                          "Token to transfer, picked from this party's holdings. Selecting one prefills the matching TransferFactory and expected admin.",
-                          "Help for Instrument",
-                        ),
-                      },
-                    }}
+                    help="Token to transfer, picked from this party's holdings. Selecting one prefills the matching TransferFactory and expected admin."
                   >
                     {transferHoldings.map((h) => {
                       const key = `${h.instrument_admin}::${h.instrument_id}`;
@@ -2995,7 +2556,7 @@ export const GovernanceSection = ({
                         </MenuItem>
                       );
                     })}
-                  </TextField>
+                  </HelpTextField>
                   {selectedHoldingKey &&
                     (() => {
                       const holding = transferHoldings.find(
@@ -3041,23 +2602,16 @@ export const GovernanceSection = ({
                       round closes first, cancel the proposal and propose again.
                     </Alert>
                   )}
-                  <TextField
+                  <HelpTextField
                     size="small"
                     label="Receiver Party"
                     value={proposalReceiver}
                     onChange={(e) => setProposalReceiver(e.target.value)}
                     fullWidth
                     required
-                    slotProps={{
-                      input: {
-                        endAdornment: fieldHelpAdornment(
-                          "Party id that will receive the transferred tokens.",
-                          "Help for Receiver Party",
-                        ),
-                      },
-                    }}
+                    help="Party id that will receive the transferred tokens."
                   />
-                  <TextField
+                  <HelpTextField
                     size="small"
                     label="Amount"
                     value={proposalAmount}
@@ -3067,13 +2621,8 @@ export const GovernanceSection = ({
                     type="number"
                     slotProps={{
                       htmlInput: { min: 0, step: "any" },
-                      input: {
-                        endAdornment: fieldHelpAdornment(
-                          "How much of the selected instrument to transfer. Must be positive and not exceed the available balance.",
-                          "Help for Amount",
-                        ),
-                      },
                     }}
+                    help="How much of the selected instrument to transfer. Must be positive and not exceed the available balance."
                     error={(() => {
                       if (!proposalAmount) return false;
                       const n = Number(proposalAmount);
@@ -3101,7 +2650,7 @@ export const GovernanceSection = ({
                       return "";
                     })()}
                   />
-                  <TextField
+                  <HelpTextField
                     size="small"
                     label="Offer expiry (hours)"
                     value={proposalTransferExpiryHours}
@@ -3112,13 +2661,9 @@ export const GovernanceSection = ({
                     type="number"
                     slotProps={{
                       htmlInput: { min: 1, step: 1 },
-                      input: {
-                        endAdornment: fieldHelpAdornment(
-                          `How long the transfer stays valid (default ${DEFAULT_TRANSFER_EXPIRY_HOURS}h). If the recipient isn't preapproved, this becomes an offer they must accept before it expires; after expiry the escrowed funds are released back to you.`,
-                          "Help for Offer expiry",
-                        ),
-                      },
                     }}
+                    help={`How long the transfer stays valid (default ${DEFAULT_TRANSFER_EXPIRY_HOURS}h). If the recipient isn't preapproved, this becomes an offer they must accept before it expires; after expiry the escrowed funds are released back to you.`}
+                    helpLabel="Offer expiry"
                     error={(() => {
                       const n = Number(proposalTransferExpiryHours);
                       return (
@@ -3146,7 +2691,7 @@ export const GovernanceSection = ({
                     {showTransferAdvanced ? "Hide advanced" : "Show advanced"}
                   </Button>
                   {showTransferAdvanced && (
-                    <TextField
+                    <HelpTextField
                       size="small"
                       label="Input Holding CIDs (comma-separated)"
                       value={proposalInputHoldingCids}
@@ -3155,14 +2700,8 @@ export const GovernanceSection = ({
                       }
                       fullWidth
                       helperText="Optional — pin specific Holding contracts to spend. Leave empty to let the server select your holdings of the chosen instrument automatically (change is returned)."
-                      slotProps={{
-                        input: {
-                          endAdornment: fieldHelpAdornment(
-                            "Optional list of specific Holding contract ids to spend, comma-separated. Leave empty to let the server select your holdings of the chosen instrument automatically; the transfer consumes what it needs and returns change.",
-                            "Help for Input Holding CIDs",
-                          ),
-                        },
-                      }}
+                      help="Optional list of specific Holding contract ids to spend, comma-separated. Leave empty to let the server select your holdings of the chosen instrument automatically; the transfer consumes what it needs and returns change."
+                      helpLabel="Input Holding CIDs"
                     />
                   )}
                 </>
@@ -3283,64 +2822,33 @@ export const GovernanceSection = ({
 
               {proposalType === "setup_utility" && (
                 <>
-                  <FormControl size="small" fullWidth required>
-                    <InputLabel>
-                      <TextHelp text="ProviderService contract this party received from the operator. Required to set up the registrar.">
-                        ProviderService
-                      </TextHelp>
-                    </InputLabel>
-                    <Select
-                      label="ProviderService"
-                      value={proposalProviderServiceCid}
-                      onChange={(e) => setProposalProviderServiceCid(e.target.value)}
-                      MenuProps={{ disableScrollLock: true }}
-                    >
-                      {servicesLoading ? (
-                        <MenuItem disabled>Loading services…</MenuItem>
-                      ) : providerServices.length > 0 ? (
-                        providerServices.map((svc) => (
-                          <MenuItem key={svc.contract_id} value={svc.contract_id}>
-                            {svc.contract_id}
-                          </MenuItem>
-                        ))
-                      ) : (
-                        <MenuItem disabled>
-                          No ProviderService found — run "Create Provider Service Request" first
-                        </MenuItem>
-                      )}
-                    </Select>
-                  </FormControl>
-                  <TextField
+                  <ContractSelect
+                    label="ProviderService"
+                    help="ProviderService contract this party received from the operator. Required to set up the registrar."
+                    value={proposalProviderServiceCid}
+                    onChange={setProposalProviderServiceCid}
+                    items={providerServices}
+                    loading={servicesLoading}
+                    loadingText="Loading services…"
+                    emptyText='No ProviderService found — run "Create Provider Service Request" first'
+                  />
+                  <HelpTextField
                     size="small"
                     label="Operator Party"
                     value={proposalOperator}
                     onChange={(e) => setProposalOperator(e.target.value)}
                     fullWidth
                     required
-                    slotProps={{
-                      input: {
-                        endAdornment: fieldHelpAdornment(
-                          "Party id of the utility operator that issued the ProviderService.",
-                          "Help for Operator Party",
-                        ),
-                      },
-                    }}
+                    help="Party id of the utility operator that issued the ProviderService."
                   />
-                  <TextField
+                  <HelpTextField
                     size="small"
                     label="Instrument ID"
                     value={proposalInstrumentIdText}
                     onChange={(e) => setProposalInstrumentIdText(e.target.value)}
                     fullWidth
                     required
-                    slotProps={{
-                      input: {
-                        endAdornment: fieldHelpAdornment(
-                          "Token name for the instrument this utility will mint and burn (e.g. \"cTM\"). The governance party is the issuer.",
-                          "Help for Instrument ID",
-                        ),
-                      },
-                    }}
+                    help={"Token name for the instrument this utility will mint and burn (e.g. \"cTM\"). The governance party is the issuer."}
                   />
                   <FormControlLabel
                     control={<Checkbox size="small" checked={proposalCreateTransferRule} onChange={(e) => setProposalCreateTransferRule(e.target.checked)} />}
@@ -3370,37 +2878,23 @@ export const GovernanceSection = ({
                       another request will fail when executed.
                     </Alert>
                   )}
-                  <TextField
+                  <HelpTextField
                     size="small"
                     label="Operator Party"
                     value={proposalOperator}
                     onChange={(e) => setProposalOperator(e.target.value)}
                     fullWidth
                     required
-                    slotProps={{
-                      input: {
-                        endAdornment: fieldHelpAdornment(
-                          "Party id of the utility operator that will receive and sign off on this request.",
-                          "Help for Operator Party",
-                        ),
-                      },
-                    }}
+                    help="Party id of the utility operator that will receive and sign off on this request."
                   />
-                  <TextField
+                  <HelpTextField
                     size="small"
                     label="Provider Party"
                     value={proposalProvider}
                     onChange={(e) => setProposalProvider(e.target.value)}
                     fullWidth
                     required
-                    slotProps={{
-                      input: {
-                        endAdornment: fieldHelpAdornment(
-                          "Party id that wants to become a provider on the utility (usually this governance party).",
-                          "Help for Provider Party",
-                        ),
-                      },
-                    }}
+                    help="Party id that wants to become a provider on the utility (usually this governance party)."
                   />
                 </>
               )}
@@ -3414,37 +2908,23 @@ export const GovernanceSection = ({
                       another request will fail when executed.
                     </Alert>
                   )}
-                  <TextField
+                  <HelpTextField
                     size="small"
                     label="Operator Party"
                     value={proposalOperator}
                     onChange={(e) => setProposalOperator(e.target.value)}
                     fullWidth
                     required
-                    slotProps={{
-                      input: {
-                        endAdornment: fieldHelpAdornment(
-                          "Party id of the utility operator that will receive and sign off on this request.",
-                          "Help for Operator Party",
-                        ),
-                      },
-                    }}
+                    help="Party id of the utility operator that will receive and sign off on this request."
                   />
-                  <TextField
+                  <HelpTextField
                     size="small"
                     label="User Party"
                     value={proposalUser}
                     onChange={(e) => setProposalUser(e.target.value)}
                     fullWidth
                     required
-                    slotProps={{
-                      input: {
-                        endAdornment: fieldHelpAdornment(
-                          "Party id that wants to become a user of the utility (usually this governance party).",
-                          "Help for User Party",
-                        ),
-                      },
-                    }}
+                    help="Party id that wants to become a user of the utility (usually this governance party)."
                   />
                 </>
               )}
@@ -3484,20 +2964,13 @@ export const GovernanceSection = ({
                       </li>
                     </Typography>
                   </Alert>
-                  <TextField
+                  <HelpTextField
                     label="DSO Party"
                     value={proposalDelegationDso}
                     onChange={(e) => setProposalDelegationDso(e.target.value)}
                     fullWidth
                     required
-                    slotProps={{
-                      input: {
-                        endAdornment: fieldHelpAdornment(
-                          "The DSO whose coupons this delegation may assign. Anyone can mint a coupon naming themselves DSO, so the automation ignores every coupon whose DSO is not this one. Getting it wrong silently assigns nothing.",
-                          "Help for DSO Party",
-                        ),
-                      },
-                    }}
+                    help="The DSO whose coupons this delegation may assign. Anyone can mint a coupon naming themselves DSO, so the automation ignores every coupon whose DSO is not this one. Getting it wrong silently assigns nothing."
                   />
                   {delegationPicker({
                     label: "Replaces Delegation",
@@ -3598,7 +3071,7 @@ export const GovernanceSection = ({
                                 alignItems: "center",
                               }}
                             >
-                              <TextField
+                              <HelpTextField
                                 label="Weight"
                                 value={b.weight}
                                 onChange={(e) => {
@@ -3608,14 +3081,7 @@ export const GovernanceSection = ({
                                 }}
                                 size="small"
                                 sx={{ width: 110 }}
-                                slotProps={{
-                                  input: {
-                                    endAdornment: fieldHelpAdornment(
-                                      "A whole number. Only the ratio matters: 1/1/1 is equal thirds, 80/20 is four to one. The exact percentage is derived.",
-                                      "Help for Weight",
-                                    ),
-                                  },
-                                }}
+                                help="A whole number. Only the ratio matters: 1/1/1 is equal thirds, 80/20 is four to one. The exact percentage is derived."
                               />
                               <Typography
                                 variant="caption"
@@ -3678,33 +3144,17 @@ export const GovernanceSection = ({
 
               {proposalType === "set_provider_app_reward_beneficiaries" && (
                 <>
-                  <FormControl size="small" fullWidth required>
-                    <InputLabel>
-                      <TextHelp text="Which utility-issued instrument these beneficiaries apply to.">
-                        InstrumentConfiguration
-                      </TextHelp>
-                    </InputLabel>
-                    <Select
-                      label="InstrumentConfiguration"
-                      value={proposalInstrumentConfigurationCid}
-                      onChange={(e) => setProposalInstrumentConfigurationCid(e.target.value)}
-                      MenuProps={{ disableScrollLock: true }}
-                    >
-                      {instrumentsLoading ? (
-                        <MenuItem disabled>Loading instruments…</MenuItem>
-                      ) : availableInstruments.length > 0 ? (
-                        availableInstruments.map((inst) => (
-                          <MenuItem key={inst.contract_id} value={inst.contract_id}>
-                            {inst.instrument_id} ({inst.contract_id.slice(0, 8)}…)
-                          </MenuItem>
-                        ))
-                      ) : (
-                        <MenuItem disabled>
-                          No instruments found — run SetupUtility first
-                        </MenuItem>
-                      )}
-                    </Select>
-                  </FormControl>
+                  <ContractSelect
+                    label="InstrumentConfiguration"
+                    help="Which utility-issued instrument these beneficiaries apply to."
+                    value={proposalInstrumentConfigurationCid}
+                    onChange={setProposalInstrumentConfigurationCid}
+                    items={availableInstruments}
+                    loading={instrumentsLoading}
+                    loadingText="Loading instruments…"
+                    emptyText="No instruments found — run SetupUtility first"
+                    rowLabel={(inst) => <>{inst.instrument_id} ({inst.contract_id.slice(0, 8)}…)</>}
+                  />
                   <FormControlLabel
                     control={<Checkbox size="small" checked={proposalClearBeneficiaries} onChange={(e) => setProposalClearBeneficiaries(e.target.checked)} />}
                     label={
@@ -3729,7 +3179,7 @@ export const GovernanceSection = ({
                           key={idx}
                           sx={{ display: "flex", gap: 1, mb: 1 }}
                         >
-                          <TextField
+                          <HelpTextField
                             label="Beneficiary Party"
                             value={b.beneficiary}
                             onChange={(e) => {
@@ -3742,16 +3192,9 @@ export const GovernanceSection = ({
                             }}
                             size="small"
                             sx={{ flex: 2 }}
-                            slotProps={{
-                              input: {
-                                endAdornment: fieldHelpAdornment(
-                                  "Party id that receives this share of the instrument's app rewards.",
-                                  "Help for Beneficiary Party",
-                                ),
-                              },
-                            }}
+                            help="Party id that receives this share of the instrument's app rewards."
                           />
-                          <TextField
+                          <HelpTextField
                             label="Weight"
                             value={b.weight}
                             onChange={(e) => {
@@ -3761,14 +3204,7 @@ export const GovernanceSection = ({
                             }}
                             size="small"
                             sx={{ flex: 1 }}
-                            slotProps={{
-                              input: {
-                                endAdornment: fieldHelpAdornment(
-                                  "Fraction of rewards this beneficiary gets, as a decimal. All row weights must sum to 1.0.",
-                                  "Help for Weight",
-                                ),
-                              },
-                            }}
+                            help="Fraction of rewards this beneficiary gets, as a decimal. All row weights must sum to 1.0."
                           />
                           <Button
                             size="small"
@@ -3830,31 +3266,14 @@ export const GovernanceSection = ({
 
               {proposalType === "set_enable_result_contracts" && (
                 <>
-                  <FormControl size="small" fullWidth required>
-                    <InputLabel>
-                      <TextHelp text="RegistrarService contract whose result-contract setting will be updated.">
-                        RegistrarService
-                      </TextHelp>
-                    </InputLabel>
-                    <Select
-                      label="RegistrarService"
-                      value={proposalRegistrarServiceCid}
-                      onChange={(e) => setProposalRegistrarServiceCid(e.target.value)}
-                      MenuProps={{ disableScrollLock: true }}
-                    >
-                      {registrarServiceContracts.length > 0 ? (
-                        registrarServiceContracts.map((c) => (
-                          <MenuItem key={c.contract_id} value={c.contract_id}>
-                            {c.contract_id}
-                          </MenuItem>
-                        ))
-                      ) : (
-                        <MenuItem disabled>
-                          No RegistrarService found — run SetupUtility first
-                        </MenuItem>
-                      )}
-                    </Select>
-                  </FormControl>
+                  <ContractSelect
+                    label="RegistrarService"
+                    help="RegistrarService contract whose result-contract setting will be updated."
+                    value={proposalRegistrarServiceCid}
+                    onChange={setProposalRegistrarServiceCid}
+                    items={registrarServiceContracts}
+                    emptyText="No RegistrarService found — run SetupUtility first"
+                  />
                   <FormControl size="small" fullWidth>
                     <InputLabel>
                       <TextHelp text="Whether the registrar should emit result contracts after operations. Clear sets the value back to None.">
@@ -3875,21 +3294,14 @@ export const GovernanceSection = ({
               )}
 
               {proposalType === "create_delegated_batched_markers_proxy" && (
-                <TextField
+                <HelpTextField
                   size="small"
                   label="Operator Party"
                   value={proposalOperator}
                   onChange={(e) => setProposalOperator(e.target.value)}
                   fullWidth
                   required
-                  slotProps={{
-                    input: {
-                      endAdornment: fieldHelpAdornment(
-                        "Party id of the utility operator that will own the delegated batched markers proxy.",
-                        "Help for Operator Party",
-                      ),
-                    },
-                  }}
+                  help="Party id of the utility operator that will own the delegated batched markers proxy."
                 />
               )}
 
@@ -3898,39 +3310,25 @@ export const GovernanceSection = ({
 
               {proposalType === "setup_minting_delegation" && (
                 <>
-                  <TextField
+                  <HelpTextField
                     size="small"
                     label="Delegate Party"
                     value={proposalDelegate}
                     onChange={(e) => setProposalDelegate(e.target.value)}
                     fullWidth
                     required
-                    slotProps={{
-                      input: {
-                        endAdornment: fieldHelpAdornment(
-                          "Party id of the validator node operator authorized to mint the decentralized party's reward coupons. It accepts the resulting MintingDelegationProposal out-of-band via the wallet API.",
-                          "Help for Delegate Party",
-                        ),
-                      },
-                    }}
+                    help="Party id of the validator node operator authorized to mint the decentralized party's reward coupons. It accepts the resulting MintingDelegationProposal out-of-band via the wallet API."
                   />
-                  <TextField
+                  <HelpTextField
                     size="small"
                     label="DSO Party"
                     value={proposalExpectedDso}
                     onChange={(e) => setProposalExpectedDso(e.target.value)}
                     fullWidth
                     required
-                    slotProps={{
-                      input: {
-                        endAdornment: fieldHelpAdornment(
-                          "Party id of the Splice DSO; the delegation's mint transfers verify the AmuletRules contract belongs to this DSO.",
-                          "Help for DSO Party",
-                        ),
-                      },
-                    }}
+                    help="Party id of the Splice DSO; the delegation's mint transfers verify the AmuletRules contract belongs to this DSO."
                   />
-                  <TextField
+                  <HelpTextField
                     size="small"
                     label="Expires At"
                     type="datetime-local"
@@ -3942,15 +3340,10 @@ export const GovernanceSection = ({
                     required
                     slotProps={{
                       inputLabel: { shrink: true },
-                      input: {
-                        endAdornment: fieldHelpAdornment(
-                          "When the delegation stops being valid. There is no auto-renewal — a new proposal must be voted in before this time to keep collecting rewards.",
-                          "Help for Expires At",
-                        ),
-                      },
                     }}
+                    help="When the delegation stops being valid. There is no auto-renewal — a new proposal must be voted in before this time to keep collecting rewards."
                   />
-                  <TextField
+                  <HelpTextField
                     size="small"
                     label="Amulet Merge Limit"
                     type="number"
@@ -3958,36 +3351,22 @@ export const GovernanceSection = ({
                     onChange={(e) => setProposalAmuletMergeLimit(e.target.value)}
                     fullWidth
                     required
-                    slotProps={{
-                      input: {
-                        endAdornment: fieldHelpAdornment(
-                          "Number of amulet contracts to keep after auto-merging; the delegate merges contracts once there are strictly more than this number. Must be positive.",
-                          "Help for Amulet Merge Limit",
-                        ),
-                      },
-                    }}
+                    help="Number of amulet contracts to keep after auto-merging; the delegate merges contracts once there are strictly more than this number. Must be positive."
                   />
-                  <TextField
+                  <HelpTextField
                     size="small"
                     label="Description"
                     value={proposalDescription}
                     onChange={(e) => setProposalDescription(e.target.value)}
                     fullWidth
                     required
-                    slotProps={{
-                      input: {
-                        endAdornment: fieldHelpAdornment(
-                          "Free-form note recorded on the proposal, e.g. why this delegation is being set up.",
-                          "Help for Description",
-                        ),
-                      },
-                    }}
+                    help="Free-form note recorded on the proposal, e.g. why this delegation is being set up."
                   />
                 </>
               )}
 
               {proposalType === "accept_external_party_setup" && (
-                <TextField
+                <HelpTextField
                   size="small"
                   label="External Party Setup Proposal Contract Id"
                   value={proposalExternalPartySetupCid}
@@ -3996,14 +3375,7 @@ export const GovernanceSection = ({
                   }
                   fullWidth
                   required
-                  slotProps={{
-                    input: {
-                      endAdornment: fieldHelpAdornment(
-                        "Contract id of the ExternalPartySetupProposal the validator operator created (via POST /api/validator/v0/admin/external-party/setup-proposal). Accepting it creates the decentralized party's ValidatorRight + TransferPreapproval, unblocking reward collection.",
-                        "Help for External Party Setup Proposal Contract Id",
-                      ),
-                    },
-                  }}
+                  help="Contract id of the ExternalPartySetupProposal the validator operator created (via POST /api/validator/v0/admin/external-party/setup-proposal). Accepting it creates the decentralized party's ValidatorRight + TransferPreapproval, unblocking reward collection."
                 />
               )}
 
@@ -4138,33 +3510,18 @@ export const GovernanceSection = ({
                         />
                       )}
                     />
-                    <FormControl size="small" fullWidth required disabled>
-                      <InputLabel>
-                        <TextHelp text="Instrument the request was made against. Derived automatically from the selected request.">
-                          Instrument
-                        </TextHelp>
-                      </InputLabel>
-                      <Select
-                        label="Instrument"
-                        value={proposalInstrumentConfigurationCid}
-                        onChange={(e) => setProposalInstrumentConfigurationCid(e.target.value)}
-                        MenuProps={{ disableScrollLock: true }}
-                      >
-                        {instrumentsLoading ? (
-                          <MenuItem disabled>Loading instruments…</MenuItem>
-                        ) : availableInstruments.length > 0 ? (
-                          availableInstruments.map((inst) => (
-                            <MenuItem key={inst.contract_id} value={inst.contract_id}>
-                              {inst.instrument_id} ({inst.contract_id.slice(0, 8)}…)
-                            </MenuItem>
-                          ))
-                        ) : (
-                          <MenuItem disabled>
-                            No instruments found — run SetupUtility first
-                          </MenuItem>
-                        )}
-                      </Select>
-                    </FormControl>
+                    <ContractSelect
+                      label="Instrument"
+                      help="Instrument the request was made against. Derived automatically from the selected request."
+                      value={proposalInstrumentConfigurationCid}
+                      onChange={setProposalInstrumentConfigurationCid}
+                      items={availableInstruments}
+                      loading={instrumentsLoading}
+                      loadingText="Loading instruments…"
+                      emptyText="No instruments found — run SetupUtility first"
+                      rowLabel={(inst) => <>{inst.instrument_id} ({inst.contract_id.slice(0, 8)}…)</>}
+                      disabled
+                    />
                     <Autocomplete
                       size="small"
                       multiple
@@ -4290,21 +3647,14 @@ export const GovernanceSection = ({
                         )}
                       />
                     )}
-                    <TextField
+                    <HelpTextField
                       size="small"
                       label="Description"
                       value={proposalDescription}
                       onChange={(e) => setProposalDescription(e.target.value)}
                       fullWidth
                       required
-                      slotProps={{
-                        input: {
-                          endAdornment: fieldHelpAdornment(
-                            "Free-form human-readable note explaining why this request is being accepted.",
-                            "Help for Description",
-                          ),
-                        },
-                      }}
+                      help="Free-form human-readable note explaining why this request is being accepted."
                     />
                   </>
                 );
@@ -4316,55 +3666,34 @@ export const GovernanceSection = ({
                   {renderUserServiceSelect(
                     "Contract id of this governance party's UserService, used to issue the credential offer.",
                   )}
-                  <TextField
+                  <HelpTextField
                     size="small"
                     label="Holder Party"
                     value={proposalHolder}
                     onChange={(e) => setProposalHolder(e.target.value)}
                     fullWidth
                     required
-                    slotProps={{
-                      input: {
-                        endAdornment: fieldHelpAdornment(
-                          "Party id that will receive the credential offer.",
-                          "Help for Holder Party",
-                        ),
-                      },
-                    }}
+                    help="Party id that will receive the credential offer."
                   />
-                  <TextField
+                  <HelpTextField
                     size="small"
                     label="Credential ID"
                     value={proposalCredentialId}
                     onChange={(e) => setProposalCredentialId(e.target.value)}
                     fullWidth
                     required
-                    slotProps={{
-                      input: {
-                        endAdornment: fieldHelpAdornment(
-                          "Unique identifier for this credential (free-form string).",
-                          "Help for Credential ID",
-                        ),
-                      },
-                    }}
+                    help="Unique identifier for this credential (free-form string)."
                   />
-                  <TextField
+                  <HelpTextField
                     size="small"
                     label="Description"
                     value={proposalDescription}
                     onChange={(e) => setProposalDescription(e.target.value)}
                     fullWidth
                     required
-                    slotProps={{
-                      input: {
-                        endAdornment: fieldHelpAdornment(
-                          "Free-form human-readable description of what this credential certifies.",
-                          "Help for Description",
-                        ),
-                      },
-                    }}
+                    help="Free-form human-readable description of what this credential certifies."
                   />
-                  <TextField
+                  <HelpTextField
                     size="small"
                     label="Claims (one per line: subject,property,value)"
                     value={proposalCredentialClaimsText}
@@ -4374,94 +3703,53 @@ export const GovernanceSection = ({
                     minRows={2}
                     maxRows={6}
                     helperText='Each line: "<subject>,<property>,<value>"'
-                    slotProps={{
-                      input: {
-                        endAdornment: fieldHelpAdornment(
-                          "Claims baked into the credential. One per line, each formatted as subject,property,value.",
-                          "Help for Claims",
-                        ),
-                      },
-                    }}
+                    help="Claims baked into the credential. One per line, each formatted as subject,property,value."
+                    helpLabel="Claims"
                   />
                   {proposalType === "offer_paid_credential" && (
                     <>
-                      <TextField
+                      <HelpTextField
                         size="small"
                         label="Fee per Day (USD)"
                         value={proposalFeePerDayUsd}
                         onChange={(e) => setProposalFeePerDayUsd(e.target.value)}
                         fullWidth
                         required
-                        slotProps={{
-                          input: {
-                            endAdornment: fieldHelpAdornment(
-                              "The credential's daily fee in USD. Billing takes it from the holder's deposit.",
-                              "Help for Fee per Day (USD)",
-                            ),
-                          },
-                        }}
+                        help="The credential's daily fee in USD. Billing takes it from the holder's deposit."
                       />
-                      <TextField
+                      <HelpTextField
                         size="small"
                         label="Billing Period (minutes)"
                         value={proposalBillingPeriodMinutes}
                         onChange={(e) => setProposalBillingPeriodMinutes(e.target.value)}
                         fullWidth
                         required
-                        slotProps={{
-                          input: {
-                            endAdornment: fieldHelpAdornment(
-                              "Minutes between fee charges. Each charge covers the time since the last one.",
-                              "Help for Billing Period (minutes)",
-                            ),
-                          },
-                        }}
+                        help="Minutes between fee charges. Each charge covers the time since the last one."
                       />
-                      <TextField
+                      <HelpTextField
                         size="small"
                         label="Deposit Target (USD)"
                         value={proposalDepositTargetAmountUsd}
                         onChange={(e) => setProposalDepositTargetAmountUsd(e.target.value)}
                         fullWidth
                         required
-                        slotProps={{
-                          input: {
-                            endAdornment: fieldHelpAdornment(
-                              "The deposit in USD that the holder keeps locked to cover fees. Top-ups refill the deposit to this amount.",
-                              "Help for Deposit Target (USD)",
-                            ),
-                          },
-                        }}
+                        help="The deposit in USD that the holder keeps locked to cover fees. Top-ups refill the deposit to this amount."
                       />
-                      <TextField
+                      <HelpTextField
                         size="small"
                         label="Holder Activity Weight"
                         value={proposalHolderActivityWeight}
                         onChange={(e) => setProposalHolderActivityWeight(e.target.value)}
                         fullWidth
-                        slotProps={{
-                          input: {
-                            endAdornment: fieldHelpAdornment(
-                              "The holder's share of the activity reward, from 0 to 1. The issuer gets the rest. Leave empty for 0.",
-                              "Help for Holder Activity Weight",
-                            ),
-                          },
-                        }}
+                        help="The holder's share of the activity reward, from 0 to 1. The issuer gets the rest. Leave empty for 0."
                       />
-                      <TextField
+                      <HelpTextField
                         size="small"
                         label="Initial Deposit (USD)"
                         value={proposalDepositInitialAmountUsd}
                         onChange={(e) => setProposalDepositInitialAmountUsd(e.target.value)}
                         fullWidth
-                        slotProps={{
-                          input: {
-                            endAdornment: fieldHelpAdornment(
-                              "The USD amount the holder locks on accept. Leave empty to lock the Deposit Target.",
-                              "Help for Initial Deposit (USD)",
-                            ),
-                          },
-                        }}
+                        help="The USD amount the holder locks on accept. Leave empty to lock the Deposit Target."
                       />
                     </>
                   )}
@@ -4473,10 +3761,13 @@ export const GovernanceSection = ({
                   {renderUserServiceSelect(
                     "Contract id of this governance party's UserService, used to accept the credential offer.",
                   )}
-                  {renderCredentialOfferAutocomplete(
-                    proposalCredentialOfferCid,
-                    setProposalCredentialOfferCid,
-                  )}
+                  <CredentialOfferPicker
+                    value={proposalCredentialOfferCid}
+                    setValue={setProposalCredentialOfferCid}
+                    offers={acceptableCredentialOffers}
+                    kind="free"
+                    loading={credentialOffersLoading}
+                  />
                 </>
               )}
 
@@ -4485,12 +3776,13 @@ export const GovernanceSection = ({
                   {renderUserServiceSelect(
                     "Contract id of this governance party's UserService, used to accept the credential offer.",
                   )}
-                  {renderCredentialOfferAutocomplete(
-                    proposalCredentialOfferCid,
-                    setProposalCredentialOfferCid,
-                    acceptablePaidCredentialOffers,
-                    "paid",
-                  )}
+                  <CredentialOfferPicker
+                    value={proposalCredentialOfferCid}
+                    setValue={setProposalCredentialOfferCid}
+                    offers={acceptablePaidCredentialOffers}
+                    kind="paid"
+                    loading={credentialOffersLoading}
+                  />
                   {chosenPaidOffer?.billing_params && chosenDepositUsd ? (
                     <Alert severity="info">
                       This accept locks a deposit of {formatDecimal(chosenDepositUsd)} USD, and
@@ -4556,7 +3848,7 @@ export const GovernanceSection = ({
                   />
                   {renderAmuletRulesCidField()}
                   <Box sx={{ display: "flex", gap: 1, alignItems: "center" }}>
-                    <TextField
+                    <HelpTextField
                       size="small"
                       label="Open Mining Round CID"
                       value={proposalOpenMiningRoundCid}
@@ -4570,14 +3862,7 @@ export const GovernanceSection = ({
                             ? `Round ${openMiningRound.round}, open until ${new Date(openMiningRound.target_closes_at).toLocaleTimeString()}`
                             : undefined
                       }
-                      slotProps={{
-                        input: {
-                          endAdornment: fieldHelpAdornment(
-                            "Contract id of an OpenMiningRound that is open now. DecMan fills in the newest one from scan. You can paste another one.",
-                            "Help for Open Mining Round CID",
-                          ),
-                        },
-                      }}
+                      help="Contract id of an OpenMiningRound that is open now. DecMan fills in the newest one from scan. You can paste another one."
                     />
                     <Tooltip title="Refresh">
                       <span>
@@ -4595,20 +3880,13 @@ export const GovernanceSection = ({
                   {openMiningRoundError && (
                     <Alert severity="warning">{openMiningRoundError}</Alert>
                   )}
-                  <TextField
+                  <HelpTextField
                     size="small"
                     label="Featured App Right CID"
                     value={proposalFeaturedAppRightCid}
                     onChange={(e) => setProposalFeaturedAppRightCid(e.target.value)}
                     fullWidth
-                    slotProps={{
-                      input: {
-                        endAdornment: fieldHelpAdornment(
-                          "Optional FeaturedAppRight of the credential issuer. The deposit transfer is unfeatured, so you can leave this empty.",
-                          "Help for Featured App Right CID",
-                        ),
-                      },
-                    }}
+                    help="Optional FeaturedAppRight of the credential issuer. The deposit transfer is unfeatured, so you can leave this empty."
                   />
                   <Alert severity="info">
                     The proposal pins these Amulets and this open mining round.
@@ -4620,81 +3898,52 @@ export const GovernanceSection = ({
 
               {proposalType === "create_provider_configuration" && (
                 <>
-                  <FormControl size="small" fullWidth required>
-                    <InputLabel>
-                      <TextHelp text="ProviderService contract of this provider decparty. Its provider must be the governance party.">
-                        ProviderService
-                      </TextHelp>
-                    </InputLabel>
-                    <Select
-                      label="ProviderService"
-                      value={proposalProviderServiceCid}
-                      onChange={(e) => setProposalProviderServiceCid(e.target.value)}
-                      MenuProps={{ disableScrollLock: true }}
-                    >
-                      {servicesLoading ? (
-                        <MenuItem disabled>Loading services…</MenuItem>
-                      ) : providerServices.length > 0 ? (
-                        providerServices.map((svc) => (
-                          <MenuItem key={svc.contract_id} value={svc.contract_id}>
-                            {svc.contract_id}
-                          </MenuItem>
-                        ))
-                      ) : (
-                        <MenuItem disabled>
-                          No ProviderService found — run "Create Provider Service Request" first
-                        </MenuItem>
-                      )}
-                    </Select>
-                  </FormControl>
-                  {renderRequirementRows(
-                    "Registrar Requirements",
-                    "Credential requirements a registrar must meet before the provider onboards it. Rows whose issuer is this governance party are minted automatically during Onboard Registrar.",
-                    proposalRegistrarRequirements,
-                    setProposalRegistrarRequirements,
-                  )}
-                  {renderRequirementRows(
-                    "Holder Requirements",
-                    "Credential requirements a token holder must meet on this provider's utility.",
-                    proposalHolderRequirements,
-                    setProposalHolderRequirements,
-                  )}
+                  <ContractSelect
+                    label="ProviderService"
+                    help="ProviderService contract of this provider decparty. Its provider must be the governance party."
+                    value={proposalProviderServiceCid}
+                    onChange={setProposalProviderServiceCid}
+                    items={providerServices}
+                    loading={servicesLoading}
+                    loadingText="Loading services…"
+                    emptyText='No ProviderService found — run "Create Provider Service Request" first'
+                  />
+                  <RequirementRows
+                    label="Registrar Requirements"
+                    help="Credential requirements a registrar must meet before the provider onboards it. Rows whose issuer is this governance party are minted automatically during Onboard Registrar."
+                    rows={proposalRegistrarRequirements}
+                    setRows={setProposalRegistrarRequirements}
+                    defaultIssuer={partyId}
+                  />
+                  <RequirementRows
+                    label="Holder Requirements"
+                    help="Credential requirements a token holder must meet on this provider's utility."
+                    rows={proposalHolderRequirements}
+                    setRows={setProposalHolderRequirements}
+                    defaultIssuer={partyId}
+                  />
                 </>
               )}
 
               {proposalType === "create_registrar_service_request" && (
                 <>
-                  <TextField
+                  <HelpTextField
                     size="small"
                     label="Operator Party"
                     value={proposalOperator}
                     onChange={(e) => setProposalOperator(e.target.value)}
                     fullWidth
                     required
-                    slotProps={{
-                      input: {
-                        endAdornment: fieldHelpAdornment(
-                          "Party id of the utility operator the registrar service runs under.",
-                          "Help for Operator Party",
-                        ),
-                      },
-                    }}
+                    help="Party id of the utility operator the registrar service runs under."
                   />
-                  <TextField
+                  <HelpTextField
                     size="small"
                     label="Provider Party"
                     value={proposalProvider}
                     onChange={(e) => setProposalProvider(e.target.value)}
                     fullWidth
                     required
-                    slotProps={{
-                      input: {
-                        endAdornment: fieldHelpAdornment(
-                          "Party id of the provider decparty this request asks for registrar service. The provider accepts via Onboard Registrar.",
-                          "Help for Provider Party",
-                        ),
-                      },
-                    }}
+                    help="Party id of the provider decparty this request asks for registrar service. The provider accepts via Onboard Registrar."
                   />
                   <FormControlLabel
                     control={<Checkbox size="small" checked={proposalCreateTransferRule} onChange={(e) => setProposalCreateTransferRule(e.target.checked)} />}
@@ -4717,148 +3966,76 @@ export const GovernanceSection = ({
 
               {proposalType === "onboard_registrar" && (
                 <>
-                  <FormControl size="small" fullWidth required>
-                    <InputLabel>
-                      <TextHelp text="ProviderService contract of this provider decparty, used to accept the request.">
-                        ProviderService
-                      </TextHelp>
-                    </InputLabel>
-                    <Select
-                      label="ProviderService"
-                      value={proposalProviderServiceCid}
-                      onChange={(e) => setProposalProviderServiceCid(e.target.value)}
-                      MenuProps={{ disableScrollLock: true }}
-                    >
-                      {servicesLoading ? (
-                        <MenuItem disabled>Loading services…</MenuItem>
-                      ) : providerServices.length > 0 ? (
-                        providerServices.map((svc) => (
-                          <MenuItem key={svc.contract_id} value={svc.contract_id}>
-                            {svc.contract_id}
-                          </MenuItem>
-                        ))
-                      ) : (
-                        <MenuItem disabled>
-                          No ProviderService found — run "Create Provider Service Request" first
-                        </MenuItem>
-                      )}
-                    </Select>
-                  </FormControl>
-                  <FormControl size="small" fullWidth required>
-                    <InputLabel>
-                      <TextHelp text="Pending RegistrarServiceRequest to accept. The request names the registrar to onboard; its provider must be this governance party.">
-                        RegistrarServiceRequest
-                      </TextHelp>
-                    </InputLabel>
-                    <Select
-                      label="RegistrarServiceRequest"
-                      value={proposalRegistrarServiceRequestCid}
-                      onChange={(e) => setProposalRegistrarServiceRequestCid(e.target.value)}
-                      MenuProps={{ disableScrollLock: true }}
-                    >
-                      {registrarServiceRequestsLoading ? (
-                        <MenuItem disabled>Loading requests…</MenuItem>
-                      ) : acceptableRegistrarServiceRequests.length > 0 ? (
-                        acceptableRegistrarServiceRequests.map((req) => (
-                          <MenuItem key={req.contract_id} value={req.contract_id}>
-                            {req.registrar.split("::")[0]} (…{req.contract_id.slice(-8)})
-                          </MenuItem>
-                        ))
-                      ) : (
-                        <MenuItem disabled>
-                          No pending requests for this provider — the registrar runs "Create Registrar Service Request" first
-                        </MenuItem>
-                      )}
-                    </Select>
-                  </FormControl>
-                  <FormControl size="small" fullWidth required>
-                    <InputLabel>
-                      <TextHelp text="ProviderConfiguration holding the registrar requirements to mint and validate against.">
-                        ProviderConfiguration
-                      </TextHelp>
-                    </InputLabel>
-                    <Select
-                      label="ProviderConfiguration"
-                      value={proposalProviderConfigurationCid}
-                      onChange={(e) => setProposalProviderConfigurationCid(e.target.value)}
-                      MenuProps={{ disableScrollLock: true }}
-                    >
-                      {providerConfigurationsLoading ? (
-                        <MenuItem disabled>Loading configurations…</MenuItem>
-                      ) : providerConfigurations.length > 0 ? (
-                        providerConfigurations.map((cfg) => (
-                          <MenuItem key={cfg.contract_id} value={cfg.contract_id}>
-                            {cfg.contract_id}
-                          </MenuItem>
-                        ))
-                      ) : (
-                        <MenuItem disabled>
-                          No ProviderConfiguration found — run "Create Provider Configuration" first
-                        </MenuItem>
-                      )}
-                    </Select>
-                  </FormControl>
+                  <ContractSelect
+                    label="ProviderService"
+                    help="ProviderService contract of this provider decparty, used to accept the request."
+                    value={proposalProviderServiceCid}
+                    onChange={setProposalProviderServiceCid}
+                    items={providerServices}
+                    loading={servicesLoading}
+                    loadingText="Loading services…"
+                    emptyText='No ProviderService found — run "Create Provider Service Request" first'
+                  />
+                  <ContractSelect
+                    label="RegistrarServiceRequest"
+                    help="Pending RegistrarServiceRequest to accept. The request names the registrar to onboard; its provider must be this governance party."
+                    value={proposalRegistrarServiceRequestCid}
+                    onChange={setProposalRegistrarServiceRequestCid}
+                    items={acceptableRegistrarServiceRequests}
+                    loading={registrarServiceRequestsLoading}
+                    loadingText="Loading requests…"
+                    emptyText='No pending requests for this provider — the registrar runs "Create Registrar Service Request" first'
+                    rowLabel={(req) => <>{req.registrar.split("::")[0]} (…{req.contract_id.slice(-8)})</>}
+                  />
+                  <ContractSelect
+                    label="ProviderConfiguration"
+                    help="ProviderConfiguration holding the registrar requirements to mint and validate against."
+                    value={proposalProviderConfigurationCid}
+                    onChange={setProposalProviderConfigurationCid}
+                    items={providerConfigurations}
+                    loading={providerConfigurationsLoading}
+                    loadingText="Loading configurations…"
+                    emptyText='No ProviderConfiguration found — run "Create Provider Configuration" first'
+                  />
                 </>
               )}
 
               {proposalType === "provision_instrument" && (
                 <>
-                  <FormControl size="small" fullWidth required>
-                    <InputLabel>
-                      <TextHelp text="RegistrarService contract of this registrar decparty, used to create the InstrumentConfiguration.">
-                        RegistrarService
-                      </TextHelp>
-                    </InputLabel>
-                    <Select
-                      label="RegistrarService"
-                      value={proposalRegistrarServiceCid}
-                      onChange={(e) => setProposalRegistrarServiceCid(e.target.value)}
-                      MenuProps={{ disableScrollLock: true }}
-                    >
-                      {registrarServicesLoading ? (
-                        <MenuItem disabled>Loading services…</MenuItem>
-                      ) : ownRegistrarServices.length > 0 ? (
-                        ownRegistrarServices.map((svc) => (
-                          <MenuItem key={svc.contract_id} value={svc.contract_id}>
-                            {svc.contract_id}
-                          </MenuItem>
-                        ))
-                      ) : (
-                        <MenuItem disabled>
-                          No RegistrarService for this party — run "Onboard Registrar" first
-                        </MenuItem>
-                      )}
-                    </Select>
-                  </FormControl>
-                  <TextField
+                  <ContractSelect
+                    label="RegistrarService"
+                    help="RegistrarService contract of this registrar decparty, used to create the InstrumentConfiguration."
+                    value={proposalRegistrarServiceCid}
+                    onChange={setProposalRegistrarServiceCid}
+                    items={ownRegistrarServices}
+                    loading={registrarServicesLoading}
+                    loadingText="Loading services…"
+                    emptyText='No RegistrarService for this party — run "Onboard Registrar" first'
+                  />
+                  <HelpTextField
                     size="small"
                     label="Instrument ID"
                     value={proposalInstrumentIdText}
                     onChange={(e) => setProposalInstrumentIdText(e.target.value)}
                     fullWidth
                     required
-                    slotProps={{
-                      input: {
-                        endAdornment: fieldHelpAdornment(
-                          "Token name for the instrument this registrar will manage (e.g. \"cTM\").",
-                          "Help for Instrument ID",
-                        ),
-                      },
-                    }}
+                    help={"Token name for the instrument this registrar will manage (e.g. \"cTM\")."}
                   />
-                  {renderRequirementRows(
-                    "Issuer Requirements",
-                    "Credential requirements an instrument issuer must meet. Rows whose issuer is this governance party are minted automatically for the initial issuers below.",
-                    proposalIssuerRequirements,
-                    setProposalIssuerRequirements,
-                  )}
-                  {renderRequirementRows(
-                    "Holder Requirements",
-                    "Credential requirements a holder of this instrument must meet.",
-                    proposalHolderRequirements,
-                    setProposalHolderRequirements,
-                  )}
-                  <TextField
+                  <RequirementRows
+                    label="Issuer Requirements"
+                    help="Credential requirements an instrument issuer must meet. Rows whose issuer is this governance party are minted automatically for the initial issuers below."
+                    rows={proposalIssuerRequirements}
+                    setRows={setProposalIssuerRequirements}
+                    defaultIssuer={partyId}
+                  />
+                  <RequirementRows
+                    label="Holder Requirements"
+                    help="Credential requirements a holder of this instrument must meet."
+                    rows={proposalHolderRequirements}
+                    setRows={setProposalHolderRequirements}
+                    defaultIssuer={partyId}
+                  />
+                  <HelpTextField
                     size="small"
                     label="Initial Instrument Issuers (one party id per line)"
                     value={proposalInitialInstrumentIssuersText}
@@ -4867,48 +4044,26 @@ export const GovernanceSection = ({
                     multiline
                     minRows={2}
                     maxRows={6}
-                    slotProps={{
-                      input: {
-                        endAdornment: fieldHelpAdornment(
-                          "Parties credentialed as instrument issuers at provisioning, one party id per line. Leave empty to onboard issuers later.",
-                          "Help for Initial Instrument Issuers",
-                        ),
-                      },
-                    }}
+                    help="Parties credentialed as instrument issuers at provisioning, one party id per line. Leave empty to onboard issuers later."
+                    helpLabel="Initial Instrument Issuers"
                   />
                 </>
               )}
 
               {proposalType === "onboard_instrument_issuers" && (
                 <>
-                  <FormControl size="small" fullWidth required>
-                    <InputLabel>
-                      <TextHelp text="InstrumentConfiguration whose issuer requirements the new issuers are credentialed against.">
-                        InstrumentConfiguration
-                      </TextHelp>
-                    </InputLabel>
-                    <Select
-                      label="InstrumentConfiguration"
-                      value={proposalInstrumentConfigurationCid}
-                      onChange={(e) => setProposalInstrumentConfigurationCid(e.target.value)}
-                      MenuProps={{ disableScrollLock: true }}
-                    >
-                      {instrumentsLoading ? (
-                        <MenuItem disabled>Loading instruments…</MenuItem>
-                      ) : ownInstruments.length > 0 ? (
-                        ownInstruments.map((inst) => (
-                          <MenuItem key={inst.contract_id} value={inst.contract_id}>
-                            {inst.instrument_id} ({inst.contract_id.slice(0, 8)}…)
-                          </MenuItem>
-                        ))
-                      ) : (
-                        <MenuItem disabled>
-                          No instruments administered by this party — run "Provision Instrument" first
-                        </MenuItem>
-                      )}
-                    </Select>
-                  </FormControl>
-                  <TextField
+                  <ContractSelect
+                    label="InstrumentConfiguration"
+                    help="InstrumentConfiguration whose issuer requirements the new issuers are credentialed against."
+                    value={proposalInstrumentConfigurationCid}
+                    onChange={setProposalInstrumentConfigurationCid}
+                    items={ownInstruments}
+                    loading={instrumentsLoading}
+                    loadingText="Loading instruments…"
+                    emptyText='No instruments administered by this party — run "Provision Instrument" first'
+                    rowLabel={(inst) => <>{inst.instrument_id} ({inst.contract_id.slice(0, 8)}…)</>}
+                  />
+                  <HelpTextField
                     size="small"
                     label="Instrument Issuers (one party id per line)"
                     value={proposalInstrumentIssuersText}
@@ -4918,46 +4073,23 @@ export const GovernanceSection = ({
                     multiline
                     minRows={2}
                     maxRows={6}
-                    slotProps={{
-                      input: {
-                        endAdornment: fieldHelpAdornment(
-                          "Parties to credential as instrument issuers, one party id per line. At least one is required.",
-                          "Help for Instrument Issuers",
-                        ),
-                      },
-                    }}
+                    help="Parties to credential as instrument issuers, one party id per line. At least one is required."
+                    helpLabel="Instrument Issuers"
                   />
                 </>
               )}
 
               {proposalType === "create_transfer_rule" && (
-                <FormControl size="small" fullWidth required>
-                  <InputLabel>
-                    <TextHelp text="RegistrarService contract of this registrar decparty. The new TransferRule belongs to it. Setup creates the first rule when asked to, so use this to add one later.">
-                      RegistrarService
-                    </TextHelp>
-                  </InputLabel>
-                  <Select
-                    label="RegistrarService"
-                    value={proposalRegistrarServiceCid}
-                    onChange={(e) => setProposalRegistrarServiceCid(e.target.value)}
-                    MenuProps={{ disableScrollLock: true }}
-                  >
-                    {registrarServicesLoading ? (
-                      <MenuItem disabled>Loading services…</MenuItem>
-                    ) : ownRegistrarServices.length > 0 ? (
-                      ownRegistrarServices.map((svc) => (
-                        <MenuItem key={svc.contract_id} value={svc.contract_id}>
-                          {svc.contract_id}
-                        </MenuItem>
-                      ))
-                    ) : (
-                      <MenuItem disabled>
-                        No RegistrarService for this party — run "Setup Utility" or "Onboard Registrar" first
-                      </MenuItem>
-                    )}
-                  </Select>
-                </FormControl>
+                <ContractSelect
+                  label="RegistrarService"
+                  help="RegistrarService contract of this registrar decparty. The new TransferRule belongs to it. Setup creates the first rule when asked to, so use this to add one later."
+                  value={proposalRegistrarServiceCid}
+                  onChange={setProposalRegistrarServiceCid}
+                  items={ownRegistrarServices}
+                  loading={registrarServicesLoading}
+                  loadingText="Loading services…"
+                  emptyText='No RegistrarService for this party — run "Setup Utility" or "Onboard Registrar" first'
+                />
               )}
 
               {proposalType === "update_instrument_configuration" && (
@@ -4968,60 +4100,27 @@ export const GovernanceSection = ({
                     field you clear is cleared on the ledger. The reward
                     beneficiaries stay as they are.
                   </Alert>
-                  <FormControl size="small" fullWidth required>
-                    <InputLabel>
-                      <TextHelp text="RegistrarService contract of this registrar decparty. The update runs through it.">
-                        RegistrarService
-                      </TextHelp>
-                    </InputLabel>
-                    <Select
-                      label="RegistrarService"
-                      value={proposalRegistrarServiceCid}
-                      onChange={(e) => setProposalRegistrarServiceCid(e.target.value)}
-                      MenuProps={{ disableScrollLock: true }}
-                    >
-                      {registrarServicesLoading ? (
-                        <MenuItem disabled>Loading services…</MenuItem>
-                      ) : ownRegistrarServices.length > 0 ? (
-                        ownRegistrarServices.map((svc) => (
-                          <MenuItem key={svc.contract_id} value={svc.contract_id}>
-                            {svc.contract_id}
-                          </MenuItem>
-                        ))
-                      ) : (
-                        <MenuItem disabled>
-                          No RegistrarService for this party — run "Onboard Registrar" first
-                        </MenuItem>
-                      )}
-                    </Select>
-                  </FormControl>
-                  <FormControl size="small" fullWidth required>
-                    <InputLabel>
-                      <TextHelp text="The InstrumentConfiguration to replace. Execution archives it and creates a new one.">
-                        InstrumentConfiguration
-                      </TextHelp>
-                    </InputLabel>
-                    <Select
-                      label="InstrumentConfiguration"
-                      value={proposalInstrumentConfigurationCid}
-                      onChange={(e) => selectConfigurationToUpdate(e.target.value)}
-                      MenuProps={{ disableScrollLock: true }}
-                    >
-                      {instrumentsLoading ? (
-                        <MenuItem disabled>Loading instruments…</MenuItem>
-                      ) : ownInstruments.length > 0 ? (
-                        ownInstruments.map((inst) => (
-                          <MenuItem key={inst.contract_id} value={inst.contract_id}>
-                            {inst.instrument_id} ({inst.contract_id.slice(0, 8)}…)
-                          </MenuItem>
-                        ))
-                      ) : (
-                        <MenuItem disabled>
-                          No instruments administered by this party — run "Provision Instrument" first
-                        </MenuItem>
-                      )}
-                    </Select>
-                  </FormControl>
+                  <ContractSelect
+                    label="RegistrarService"
+                    help="RegistrarService contract of this registrar decparty. The update runs through it."
+                    value={proposalRegistrarServiceCid}
+                    onChange={setProposalRegistrarServiceCid}
+                    items={ownRegistrarServices}
+                    loading={registrarServicesLoading}
+                    loadingText="Loading services…"
+                    emptyText='No RegistrarService for this party — run "Onboard Registrar" first'
+                  />
+                  <ContractSelect
+                    label="InstrumentConfiguration"
+                    help="The InstrumentConfiguration to replace. Execution archives it and creates a new one."
+                    value={proposalInstrumentConfigurationCid}
+                    onChange={selectConfigurationToUpdate}
+                    items={ownInstruments}
+                    loading={instrumentsLoading}
+                    loadingText="Loading instruments…"
+                    emptyText='No instruments administered by this party — run "Provision Instrument" first'
+                    rowLabel={(inst) => <>{inst.instrument_id} ({inst.contract_id.slice(0, 8)}…)</>}
+                  />
                   {configurationToUpdateUnreadable && (
                     <Alert severity="warning">
                       DecMan could not read this configuration&apos;s current
@@ -5029,20 +4128,13 @@ export const GovernanceSection = ({
                     </Alert>
                   )}
                   {blockListProblem && <Alert severity="warning">{blockListProblem}</Alert>}
-                  <TextField
+                  <HelpTextField
                     size="small"
                     label="Instrument ID"
                     value={proposalInstrumentIdText}
                     fullWidth
                     disabled
-                    slotProps={{
-                      input: {
-                        endAdornment: fieldHelpAdornment(
-                          "The instrument's id. Holdings name the instrument by it, so the update cannot change it.",
-                          "Help for Instrument ID",
-                        ),
-                      },
-                    }}
+                    help="The instrument's id. Holdings name the instrument by it, so the update cannot change it."
                   />
                   <Typography variant="caption" color="text.secondary" sx={{ display: "block" }}>
                     <TextHelp text="Other identifiers of the instrument, each with its source party, id and scheme.">
@@ -5091,25 +4183,27 @@ export const GovernanceSection = ({
                       Add Identifier
                     </Button>
                   </Box>
-                  {renderRequirementRows(
-                    "Issuer Requirements",
-                    "Credential requirements an instrument issuer must meet.",
-                    proposalIssuerRequirements,
-                    setProposalIssuerRequirements,
-                  )}
-                  {renderRequirementRows(
-                    "Holder Requirements",
-                    "Credential requirements a holder of this instrument must meet.",
-                    proposalHolderRequirements,
-                    setProposalHolderRequirements,
-                  )}
+                  <RequirementRows
+                    label="Issuer Requirements"
+                    help="Credential requirements an instrument issuer must meet."
+                    rows={proposalIssuerRequirements}
+                    setRows={setProposalIssuerRequirements}
+                    defaultIssuer={partyId}
+                  />
+                  <RequirementRows
+                    label="Holder Requirements"
+                    help="Credential requirements a holder of this instrument must meet."
+                    rows={proposalHolderRequirements}
+                    setRows={setProposalHolderRequirements}
+                    defaultIssuer={partyId}
+                  />
                 </>
               )}
 
               {(proposalType === "provision_instrument" ||
                 proposalType === "onboard_instrument_issuers") && (
                 <>
-                  <TextField
+                  <HelpTextField
                     size="small"
                     label="Credentials Valid From (optional)"
                     type="datetime-local"
@@ -5118,15 +4212,11 @@ export const GovernanceSection = ({
                     fullWidth
                     slotProps={{
                       inputLabel: { shrink: true },
-                      input: {
-                        endAdornment: fieldHelpAdornment(
-                          "When the minted credentials start to be valid. Leave empty for valid from the moment the action executes.",
-                          "Help for Credentials Valid From",
-                        ),
-                      },
                     }}
+                    help="When the minted credentials start to be valid. Leave empty for valid from the moment the action executes."
+                    helpLabel="Credentials Valid From"
                   />
-                  <TextField
+                  <HelpTextField
                     size="small"
                     label="Credentials Valid Until (optional)"
                     type="datetime-local"
@@ -5135,13 +4225,9 @@ export const GovernanceSection = ({
                     fullWidth
                     slotProps={{
                       inputLabel: { shrink: true },
-                      input: {
-                        endAdornment: fieldHelpAdornment(
-                          "When the minted credentials expire. Leave empty for credentials that never expire; ending those takes an Offboard Instrument Issuers vote. The proposal description shows this window to voters, and execution is refused once it has passed.",
-                          "Help for Credentials Valid Until",
-                        ),
-                      },
                     }}
+                    help="When the minted credentials expire. Leave empty for credentials that never expire; ending those takes an Offboard Instrument Issuers vote. The proposal description shows this window to voters, and execution is refused once it has passed."
+                    helpLabel="Credentials Valid Until"
                   />
                 </>
               )}
@@ -5155,7 +4241,7 @@ export const GovernanceSection = ({
                   </Typography>
                   {proposalOffboardRows.map((row, idx) => (
                     <Box key={idx} sx={{ display: "flex", gap: 1, mb: 1, alignItems: "flex-start" }}>
-                      <TextField
+                      <HelpTextField
                         label="Instrument Issuer Party"
                         value={row.party}
                         onChange={(e) => {
@@ -5170,14 +4256,7 @@ export const GovernanceSection = ({
                         }}
                         size="small"
                         sx={{ flex: 2 }}
-                        slotProps={{
-                          input: {
-                            endAdornment: fieldHelpAdornment(
-                              "Party id of the issuer being offboarded. The credential list below filters to credentials whose claims all name this party.",
-                              "Help for Instrument Issuer Party",
-                            ),
-                          },
-                        }}
+                        help="Party id of the issuer being offboarded. The credential list below filters to credentials whose claims all name this party."
                       />
                       <Autocomplete
                         size="small"
@@ -5255,48 +4334,17 @@ export const GovernanceSection = ({
                 </>
               )}
 
-              {(() => {
-                const inlineSubmitBtn = (
-                  <Button
-                    variant="contained"
-                    onClick={handleSubmitProposal}
-                    disabled={
-                      proposalLoading ||
-                      beneficiaryProblem !== null ||
-                      blockListProblem !== null
-                    }
-                    startIcon={
-                      proposalLoading ? (
-                        <CircularProgress size={16} />
-                      ) : (
-                        <CheckCircleIcon />
-                      )
-                    }
-                  >
-                    Submit Proposal
-                  </Button>
-                );
-                const portalSubmitBtn = (
-                  <Button
-                    onClick={handleSubmitProposal}
-                    disabled={
-                      proposalLoading ||
-                      beneficiaryProblem !== null ||
-                      blockListProblem !== null
-                    }
-                    startIcon={
-                      proposalLoading ? <CircularProgress size={16} /> : undefined
-                    }
-                  >
-                    Submit Proposal
-                  </Button>
-                );
-                return submitPortalEl ? (
-                  <Portal container={submitPortalEl}>{portalSubmitBtn}</Portal>
-                ) : (
-                  inlineSubmitBtn
-                );
-              })()}
+              <SubmitButton
+                label="Submit Proposal"
+                loading={proposalLoading}
+                disabled={
+                  proposalLoading ||
+                  beneficiaryProblem !== null ||
+                  blockListProblem !== null
+                }
+                onClick={handleSubmitProposal}
+                portalEl={submitPortalEl}
+              />
             </Box>
           </Collapse>
         </Box>
