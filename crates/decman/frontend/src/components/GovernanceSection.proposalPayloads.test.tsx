@@ -319,4 +319,39 @@ describe("proposal form payloads", { timeout: 20_000 }, () => {
     await waitFor(() => expect(onProposalCreated).toHaveBeenCalledTimes(1));
     expect(field("Vote Description")).toHaveProperty("value", "");
   });
+
+  it("keeps the submit disabled while a proposal posts, across a view switch", async () => {
+    authenticatedFetch.mockImplementation((url: string, init?: RequestInit) => {
+      // The node never answers the propose request, so it stays pending.
+      if (url.includes("/governance/propose") && init?.method === "POST") {
+        return new Promise(() => {});
+      }
+      const answer = answers.find(([path]) => url.includes(path));
+      if (answer) return ok(answer[1]);
+      return new Promise(() => {});
+    });
+    const section = (view: "actions" | "proposals") => (
+      <SnackbarProvider>
+        <GovernanceSection
+          partyId={self}
+          rulesContractId="rules-1"
+          defaultOperatorParty={operator}
+          view={view}
+        />
+      </SnackbarProvider>
+    );
+    const { rerender } = render(section("proposals"));
+    await chooseType("Generic Vote");
+    type("Vote Description", "Raise the fee");
+    submit();
+    await waitFor(() => expect(proposePosts()).toHaveLength(1));
+
+    rerender(section("actions"));
+    rerender(section("proposals"));
+
+    const button = (await screen.findAllByRole("button", { name: /Submit Proposal/ }))[0];
+    expect(button).toHaveProperty("disabled", true);
+    fireEvent.click(button);
+    expect(proposePosts()).toHaveLength(1);
+  });
 });

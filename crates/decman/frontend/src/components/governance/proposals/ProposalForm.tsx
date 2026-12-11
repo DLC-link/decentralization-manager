@@ -1,4 +1,3 @@
-import { useState } from "react";
 import {
   Box,
   Collapse,
@@ -114,6 +113,10 @@ interface ProposalFormProps {
   state: ProposalState;
   rulesContractId: string;
   network?: Network;
+  /** True while the propose request runs. The section owns it, so it
+   * survives a switch to the actions view and back. */
+  proposalLoading: boolean;
+  setProposalLoading: (loading: boolean) => void;
   setError: (error: string | null) => void;
   fetchGovernance: () => Promise<void>;
   onAfterAction?: () => void;
@@ -126,6 +129,8 @@ export const ProposalForm = ({
   state,
   rulesContractId,
   network,
+  proposalLoading,
+  setProposalLoading,
   setError,
   fetchGovernance,
   onAfterAction,
@@ -140,7 +145,6 @@ export const ProposalForm = ({
     beneficiaryProblem,
     blockListProblem,
   } = state;
-  const [proposalLoading, setProposalLoading] = useState(false);
 
   const handleSubmitProposal = async () => {
     if (!rulesContractId) return;

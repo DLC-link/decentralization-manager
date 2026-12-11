@@ -61,6 +61,7 @@ export const GovernanceSection = ({
   // opens with the current values, not hardcoded 2 / 1h.
   const [governanceState, setGovernanceState] =
     useState<GovernanceState | null>(null);
+  const [proposalLoading, setProposalLoading] = useState(false);
 
   // Update rulesContractId when prop changes
   useEffect(() => {
@@ -181,6 +182,8 @@ export const GovernanceSection = ({
           state={proposalState}
           rulesContractId={rulesContractId}
           network={network}
+          proposalLoading={proposalLoading}
+          setProposalLoading={setProposalLoading}
           setError={setError}
           fetchGovernance={fetchGovernance}
           onAfterAction={onAfterAction}
