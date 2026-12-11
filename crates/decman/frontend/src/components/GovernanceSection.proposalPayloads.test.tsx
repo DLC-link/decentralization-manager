@@ -238,6 +238,56 @@ describe("proposal form payloads", { timeout: 20_000 }, () => {
     });
   });
 
+  it("posts the delegation the user picks to replace, and the derived shares", async () => {
+    // Two active delegations: the form preselects the first, so a picker
+    // that stops writing the choice would still post delegation-1.
+    authenticatedFetch.mockImplementation((url: string, init?: RequestInit) => {
+      if (url.includes("/governance/propose") && init?.method === "POST") return ok({});
+      if (url.includes("/coupon-reassignment-delegation")) {
+        return ok({
+          delegations: [
+            { cid: "delegation-1", dso, assigners: [validator], beneficiary_count: 1 },
+            { cid: "delegation-2", dso, assigners: [validator], beneficiary_count: 2 },
+          ],
+        });
+      }
+      const answer = answers.find(([path]) => url.includes(path));
+      if (answer) return ok(answer[1]);
+      return new Promise(() => {});
+    });
+    renderForm();
+    await chooseType("Setup Coupon Reassignment Delegation");
+    await waitFor(() => expect(field("DSO Party")).toHaveProperty("value", dso));
+
+    fireEvent.mouseDown(await screen.findByRole("combobox", { name: /^Replaces Delegation/ }));
+    fireEvent.click(
+      within(screen.getByRole("listbox")).getByRole("option", { name: /^delegation-2…/ }),
+    );
+
+    fireEvent.click(screen.getByRole("button", { name: "Add Assigner" }));
+    type("Assigner 1", validator);
+    fireEvent.click(screen.getByRole("button", { name: "Add Beneficiary" }));
+    fireEvent.click(screen.getByRole("button", { name: "Add Beneficiary" }));
+    type("Beneficiary Party 1", issuer);
+    type("Beneficiary Party 2", self);
+    const weights = screen.getAllByRole("textbox", { name: /^Weight/ });
+    fireEvent.change(weights[0], { target: { value: "2" } });
+    fireEvent.change(weights[1], { target: { value: "1" } });
+    submit();
+
+    // The rounding remainder goes to the larger weight.
+    expect((await postedRequest()).proposal).toEqual({
+      type: "setup_coupon_reassignment_delegation",
+      dso,
+      assigners: [validator],
+      new_beneficiaries: [
+        { beneficiary: issuer, percentage: "0.6666666667" },
+        { beneficiary: self, percentage: "0.3333333333" },
+      ],
+      prior_delegation: "delegation-2",
+    });
+  });
+
   it("posts a free credential offer on the party's user service", async () => {
     renderForm();
     await chooseType("Offer Free Credential");
