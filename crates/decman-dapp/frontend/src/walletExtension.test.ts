@@ -1,6 +1,8 @@
-import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest'
+import { afterEach, beforeAll, beforeEach, describe, expect, test, vi } from 'vitest'
 
+import { activeProposalsRequest } from './checks'
 import { toHex } from './format'
+import { activeContracts, ledgerEnd, throughWallet } from './ledger'
 import { FakeNetwork, FakeParticipant, LedgerRefusal } from './test/fakeParticipants'
 import { FakeWalletExtension, FakeWindow, ORIGIN, newAccount } from './test/fakeWalletExtension'
 import {
@@ -12,11 +14,18 @@ import {
   primaryAccount,
   signTopologyTransactions,
   walletLedgerApi,
+  walletPrepareExecuteAndWait,
   walletRequest,
   walletStatus,
 } from './walletExtension'
+import init from './wasm/decman_dapp'
+import wasm from './wasm/decman_dapp_bg.wasm?url&inline'
 
 let win: FakeWindow
+
+beforeAll(async () => {
+  await init({ module_or_path: wasm })
+})
 
 beforeEach(() => {
   win = new FakeWindow()
@@ -132,6 +141,43 @@ describe('requests', () => {
   })
 })
 
+describe('commands', () => {
+  const command = { ExerciseCommand: { templateId: '#pkg:M:T', contractId: '00ab', choice: 'C', choiceArgument: {} } }
+
+  test('sends one command with a new command id and no actAs, and returns the executed update', async () => {
+    const { fake, extension } = await connected()
+    await connectWallet(extension)
+
+    const first = await walletPrepareExecuteAndWait(extension, command)
+    const second = await walletPrepareExecuteAndWait(extension, command)
+
+    expect(fake.requests.filter((r) => r.method === 'prepareExecuteAndWait').map((r) => r.params)).toEqual([
+      { commandId: first.commandId, commands: [command] },
+      { commandId: second.commandId, commands: [command] },
+    ])
+    expect(first.commandId).not.toBe(second.commandId)
+    expect(fake.executed.map((e) => e.command)).toEqual([command, command])
+    expect(second).toEqual({ commandId: second.commandId, updateId: 'update-2', completionOffset: 2 })
+  })
+
+  test('an answer that does not confirm this command as executed is refused', async () => {
+    const { fake, extension } = await connected()
+    await connectWallet(extension)
+    const payload = { updateId: 'u', completionOffset: 1 }
+    const otherCommand = { tx: { status: 'executed', commandId: 'other', payload } }
+
+    for (const answer of [null, otherCommand]) {
+      fake.executeAnswer = answer
+      await expect(walletPrepareExecuteAndWait(extension, command)).rejects.toThrow(
+        'The wallet did not confirm that the ledger executed the transaction.',
+      )
+    }
+    fake.refuse.add('prepareExecuteAndWait')
+    const refusal = walletPrepareExecuteAndWait(extension, command)
+    await expect(refusal).rejects.toMatchObject({ code: WALLET_ERROR.userRejected })
+  })
+})
+
 describe('ledger API', () => {
   async function withNode() {
     const { fake, extension } = await connected()
@@ -163,6 +209,33 @@ describe('ledger API', () => {
       params: { requestMethod: 'post', resource: '/v2/parties/external/allocate', body },
     })
     expect(node.requests.at(-1)).toEqual({ method: 'POST', path: '/v2/parties/external/allocate', body })
+  })
+
+  test("reads the ledger end and the proposals that the wallet's own party sees", async () => {
+    const { fake, node, extension } = await withNode()
+    node.ledgerEnd = 42
+    node.activeContracts = [{ contractEntry: { JsActiveContract: {} } }]
+    const route = throughWallet(extension)
+
+    const request = activeProposalsRequest(fake.account.partyId, await ledgerEnd(route))
+
+    expect(request).toMatchObject({ activeAtOffset: 42 })
+    expect(await activeContracts(route, request)).toEqual({ contracts: node.activeContracts, possiblyTruncated: false })
+    expect(node.requests.at(-1)).toEqual({ method: 'POST', path: '/v2/state/active-contracts', body: request })
+    await expect(activeContracts(route, activeProposalsRequest('eve::1220ee', 42))).rejects.toThrow(
+      'The wallet does not allow this ledger read.',
+    )
+  })
+
+  test("a read at the gateway's 100-contract limit says that it may leave contracts out", async () => {
+    const { fake, node, extension } = await withNode()
+    const route = throughWallet(extension)
+    const request = activeProposalsRequest(fake.account.partyId, 1)
+
+    node.activeContracts = Array.from({ length: 99 }, () => ({}))
+    expect((await activeContracts(route, request)).possiblyTruncated).toBe(false)
+    node.activeContracts = Array.from({ length: 100 }, () => ({}))
+    expect(await activeContracts(route, request)).toEqual({ contracts: node.activeContracts, possiblyTruncated: true })
   })
 
   test("keeps the participant's answer of a refusal as the error's data", async () => {

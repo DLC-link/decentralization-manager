@@ -4,7 +4,16 @@
 // checks run in WebAssembly.
 import { afterEach, beforeAll, beforeEach, describe, expect, test, vi } from 'vitest'
 
-import { allocationRequests, isValidSignature, planParty, publicKeyNamespace, type PartyProposal } from './checks'
+import {
+  activeProposalsRequest,
+  allocationRequests,
+  createProposalCommand,
+  isValidSignature,
+  parseProposalContract,
+  planParty,
+  publicKeyNamespace,
+  type PartyProposal,
+} from './checks'
 import { shortHex, toHex } from './format'
 import {
   approveAsCovalidator,
@@ -309,6 +318,30 @@ describe('owner signatures', { timeout: 20_000 }, () => {
       'signMessage',
     ])
     expect(stored().verified.has(bob.publicKey)).toBe(true)
+  })
+})
+
+describe('proposal contract', { timeout: 20_000 }, () => {
+  test("a signed proposal's create command reads back as the same party, closing in 7 days", async () => {
+    const { alice, bob } = await owners()
+    const plan = await propose(alice, [bob])
+    const { proposal, topologyVersion, synchronizerId, signatures } = stored().proposal
+    const now = new Date('2026-12-08T12:00:00.000Z')
+
+    const command = createProposalCommand(
+      { proposal, topologyVersion, synchronizerId, initiator: alice.partyId, signature: signatures[0].signature },
+      now,
+    )
+
+    const { createArguments } = command.CreateCommand as { createArguments: Record<string, unknown> }
+    expect(createArguments.deadline).toBe('2026-12-15T12:00:00.000Z')
+    const contract = parseProposalContract(createArguments)
+    expect(contract).toMatchObject({ initiator: alice.partyId, topologyVersion, synchronizerId, completedBy: null })
+    expect(planParty(contract.proposal)).toEqual(plan)
+    expect(activeProposalsRequest(bob.partyId, 7)).toMatchObject({
+      activeAtOffset: 7,
+      eventFormat: { filtersByParty: { [bob.partyId]: {} }, verbose: true },
+    })
   })
 })
 
