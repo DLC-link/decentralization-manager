@@ -35,7 +35,7 @@ import {
   WalletExtensionError,
   connectWallet,
   findWalletExtension,
-  primaryAccountKey,
+  primaryAccount,
   signTopologyTransactions,
   walletStatus,
   type WalletExtension,
@@ -92,7 +92,8 @@ async function ownerWallet(
       if (!connect) throw new Error(`${providerName} is not connected to this site. Sign anything, or log in again.`)
       if (!(await connectWallet(extension)).isConnected) throw new Error(`${providerName} did not connect.`)
     }
-    if ((await primaryAccountKey(extension)) !== owner.publicKey) {
+    const account = await primaryAccount(extension)
+    if (account.publicKey !== owner.publicKey || account.partyId !== owner.partyId) {
       throw new Error(`${providerName} has another account selected. ${selectAccountText(owner)}`)
     }
     return { extension, supportedMessageTypes: status.supportedMessageTypes }
@@ -143,8 +144,9 @@ export function roleOf(plan: PartyPlan, participant: string): 'owner' | 'covalid
   return plan.owners.some((o) => o.participant === participant) ? 'owner' : 'covalidator'
 }
 
-export function ownerName(proposal: Proposal, publicKey: string): string {
-  return proposal.ownerNames[publicKey] ?? shortHex(publicKey)
+/** The party of the owner with `publicKey`. */
+export function ownerParty(plan: PartyPlan, publicKey: string): string {
+  return plan.owners.find((o) => o.publicKey === publicKey)?.partyId ?? shortHex(publicKey)
 }
 
 /** The proposals in which `owner` is an owner. */
@@ -164,16 +166,14 @@ function checkNewPartyId(partyId: string): void {
 /**
  * Checks the proposal, reads the synchronizer and its topology format from
  * the owner's node, builds the transactions the owners sign, and signs them
- * as the proposer. `ownerNames` holds each other owner's name from their
- * signing info.
+ * as the proposer.
  */
-export async function createProposal(
-  owner: Owner,
-  proposal: PartyProposal,
-  ownerNames: Record<string, string>,
-): Promise<void> {
+export async function createProposal(owner: Owner, proposal: PartyProposal): Promise<void> {
   const plan = planParty(proposal)
-  if (!plan.owners.some((o) => o.publicKey === owner.publicKey && o.participant === owner.participantId)) {
+  const isYou = plan.owners.some(
+    (o) => o.publicKey === owner.publicKey && o.partyId === owner.partyId && o.participant === owner.participantId,
+  )
+  if (!isYou) {
     throw new Error('You must be one of the owners, on your own node.')
   }
   checkNewPartyId(plan.partyId)
@@ -193,7 +193,6 @@ export async function createProposal(
     id: crypto.randomUUID(),
     createdAt: now(),
     proposerKey: owner.publicKey,
-    ownerNames: { ...ownerNames, [owner.publicKey]: owner.name },
     proposal,
     plan,
     synchronizerId,
@@ -308,7 +307,7 @@ export function withdrawProposal(id: string, owner: Owner): void {
     if (!untouched(proposal)) throw new Error('A node may already hold the signed bundle. The proposal can only be tried again.')
     if (isComplete(proposal)) throw new Error('Every owner has signed, so the proposal can no longer be withdrawn.')
   }
-  changeProposal(id, (p) => ({ ...p, status: 'withdrawn', endedBy: owner.name }))
+  changeProposal(id, (p) => ({ ...p, status: 'withdrawn', endedBy: owner.partyId }))
 }
 
 /**
@@ -323,7 +322,7 @@ export function rejectProposal(id: string, owner: Owner): void {
   if (verifiedOwners(plan, onboarding, proposal.signatures).has(owner.publicKey)) {
     throw new Error('You have already signed.')
   }
-  changeProposal(id, (p) => ({ ...p, status: 'rejected', endedBy: owner.name }))
+  changeProposal(id, (p) => ({ ...p, status: 'rejected', endedBy: owner.partyId }))
 }
 
 // ---- Hosting ---------------------------------------------------------------
@@ -380,10 +379,10 @@ async function watch(id: string, participant: string, route: ledger.Route, by: O
   if (!current || current.step === 'hosted' || current.step === 'failed') return
   try {
     if (await hostsParty(route, proposal.plan.partyId)) {
-      report(id, participant, { step: 'hosted', detail: 'Hosts the party.', reportedBy: by.name })
+      report(id, participant, { step: 'hosted', detail: 'Hosts the party.', reportedBy: by.partyId })
     }
   } catch (error) {
-    report(id, participant, { step: current.step, detail: `Still waiting: ${failureText(error)}`, reportedBy: by.name })
+    report(id, participant, { step: current.step, detail: `Still waiting: ${failureText(error)}`, reportedBy: by.partyId })
   }
 }
 
@@ -413,7 +412,7 @@ async function submit(id: string, owner: Owner, extension: WalletExtension): Pro
         `Your wallet's node is ${reached}, but the proposal names ${participant} as your node. Use the wallet account you signed with.`,
       )
     }
-    const reportedBy = owner.name
+    const reportedBy = owner.partyId
     if (await hostsParty(node, plan.partyId)) {
       report(id, participant, { step: 'hosted', detail: 'Already hosts the party.', reportedBy })
       return
@@ -503,7 +502,7 @@ export async function approveAsCovalidator(id: string, participant: string, owne
   if (!covalidator) throw new Error(`This browser does not know covalidator ${participant}. Add it on the Settings page.`)
   const requests = requestsOf(proposal)
   const route = ledger.jsonApi(covalidator)
-  const reportedBy = owner.name
+  const reportedBy = owner.partyId
   if (await hostsParty(route, plan.partyId)) {
     report(id, participant, { step: 'hosted', detail: 'Already hosts the party.', reportedBy })
     return

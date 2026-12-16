@@ -36,6 +36,8 @@ pub struct PartyProposal {
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct ProposedOwner {
+    /// The owner's Daml party, from their wallet.
+    pub party_id: String,
     /// The owner's raw 32-byte Ed25519 public key, hex-encoded.
     pub public_key: String,
     /// The participant id of the node that hosts the party for this owner.
@@ -60,6 +62,7 @@ pub struct PartyPlan {
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PlannedOwner {
+    pub party_id: String,
     pub namespace: String,
     pub public_key: String,
     pub participant: String,
@@ -99,6 +102,10 @@ pub fn plan_party(proposal: &PartyProposal) -> Result<PartyPlan, Error> {
     {
         return Err(Error::DuplicateOwner);
     }
+    let parties: HashSet<&str> = owners.iter().map(|owner| owner.party_id.as_str()).collect();
+    if parties.len() != owners.len() {
+        return Err(Error::DuplicateOwnerParty);
+    }
     check_threshold("signing", proposal.signing_threshold, owners.len())?;
     check_threshold("namespace", proposal.namespace_threshold, owners.len())?;
 
@@ -137,7 +144,15 @@ fn plan_owner(number: usize, owner: &ProposedOwner) -> Result<PlannedOwner, Erro
     if participant.is_empty() {
         return Err(Error::MissingParticipant { number });
     }
+    let party_id = owner.party_id.trim();
+    let is_party_id = party_id
+        .split_once(PARTY_ID_DELIMITER)
+        .is_some_and(|(hint, namespace)| !hint.is_empty() && !namespace.is_empty());
+    if !is_party_id || party_id.contains(char::is_whitespace) {
+        return Err(Error::InvalidOwnerParty { number });
+    }
     Ok(PlannedOwner {
+        party_id: party_id.to_owned(),
         namespace: fingerprint_from_public_key(key.as_bytes()).to_string(),
         public_key: hex::encode(key.as_bytes()),
         participant: participant.to_owned(),
@@ -202,10 +217,12 @@ mod tests {
             party_hint: "treasury".to_owned(),
             owners: vec![
                 ProposedOwner {
+                    party_id: "alice::1220a1".to_owned(),
                     public_key: key(1),
                     participant: "participant-a".to_owned(),
                 },
                 ProposedOwner {
+                    party_id: "bob::1220b2".to_owned(),
                     public_key: key(2),
                     participant: "participant-b".to_owned(),
                 },
@@ -275,6 +292,7 @@ mod tests {
         let mut proposal = proposal();
         proposal.owners = (1..=10)
             .map(|seed| ProposedOwner {
+                party_id: format!("owner-{seed}::1220aa"),
                 public_key: key(seed),
                 participant: format!("participant-{seed}"),
             })
@@ -283,6 +301,7 @@ mod tests {
         assert!(plan_party(&proposal).is_ok());
 
         proposal.owners.push(ProposedOwner {
+            party_id: "owner-11::1220aa".to_owned(),
             public_key: key(11),
             participant: "participant-11".to_owned(),
         });
@@ -297,6 +316,27 @@ mod tests {
         let mut proposal = proposal();
         proposal.owners[1].public_key = key(1);
         assert!(matches!(plan_party(&proposal), Err(Error::DuplicateOwner)));
+    }
+
+    #[test]
+    fn rejects_a_bad_or_shared_owner_party() {
+        for party in ["", "alice", "::1220a1", "alice::", "al ice::1220a1"] {
+            let mut proposal = proposal();
+            proposal.owners[1].party_id = party.to_owned();
+            assert!(
+                matches!(
+                    plan_party(&proposal),
+                    Err(Error::InvalidOwnerParty { number: 2 })
+                ),
+                "{party:?}"
+            );
+        }
+        let mut proposal = proposal();
+        proposal.owners[1].party_id = " alice::1220a1 ".to_owned();
+        assert!(matches!(
+            plan_party(&proposal),
+            Err(Error::DuplicateOwnerParty)
+        ));
     }
 
     #[test]

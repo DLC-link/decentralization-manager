@@ -34,7 +34,7 @@ test("a tab hears of another tab's proposal through the storage event", async ()
 
   first.addProposal(proposal('p1'))
   expect(heard).not.toHaveBeenCalled()
-  win.dispatchEvent(Object.assign(new Event('storage'), { key: 'decman-dapp-proposals-v1' }))
+  win.dispatchEvent(Object.assign(new Event('storage'), { key: 'decman-dapp-proposals-v2' }))
 
   expect(heard).toHaveBeenCalledOnce()
   expect(second.getProposals().map((p) => p.id)).toEqual(['p1'])

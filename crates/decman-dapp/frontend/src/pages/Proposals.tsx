@@ -1,13 +1,14 @@
 import { useState } from 'react'
 
 import { isValidSignature } from '../checks'
+import { partyHint } from '../format'
 import {
   NOT_CONFIRMED,
   NOT_CONFIRMED_NOTE,
   approveAsCovalidator,
   hostStep,
   isUnconfirmed,
-  ownerName,
+  ownerParty,
   ownersReached,
   partyHosted,
   proposalsOf,
@@ -117,7 +118,9 @@ function ProposalCard({
         failed={open && complete && Object.values(proposal.hosts).some((h) => h.step === 'failed')}
       />
       <div className="chips">
-        <span className="chip">Proposed by {ownerName(proposal, proposal.proposerKey)}</span>
+        <span className="chip" title={ownerParty(plan, proposal.proposerKey)}>
+          Proposed by {partyHint(ownerParty(plan, proposal.proposerKey))}
+        </span>
         <span className="chip">
           Signing {plan.signingThreshold} of {plan.owners.length}
         </span>
@@ -175,11 +178,11 @@ function ProposalCard({
         <tbody>
           {plan.owners.map((o) => {
             const signature = signatureOf(o.publicKey)
-            const name = ownerName(proposal, o.publicKey)
+            const name = partyHint(o.partyId)
             return (
               <tr key={o.publicKey}>
                 <td>
-                  <Person name={o.publicKey === owner.publicKey ? `${name} (you)` : name} />
+                  <Person name={o.publicKey === owner.publicKey ? `${name} (you)` : name} title={o.partyId} />
                 </td>
                 <td>
                   <Uid value={o.participant} />
@@ -201,7 +204,8 @@ function ProposalCard({
       {complete && open && <HostResults proposal={proposal} owner={owner} ownNode={ownNode} />}
       {proposal.endedBy && (
         <p className="muted">
-          {proposal.status === 'withdrawn' ? 'Withdrawn' : 'Rejected'} by {proposal.endedBy}.
+          {proposal.status === 'withdrawn' ? 'Withdrawn' : 'Rejected'} by{' '}
+          <span title={proposal.endedBy}>{partyHint(proposal.endedBy)}</span>.
         </p>
       )}
       {isUnconfirmed(proposal) && <p className="warning">{NOT_CONFIRMED_NOTE}</p>}
@@ -270,7 +274,7 @@ function HostResults({ proposal, owner, ownNode }: { proposal: Proposal; owner: 
     roleOf(plan, participant) === 'owner'
       ? plan.owners
           .filter((o) => o.participant === participant)
-          .map((o) => ownerName(proposal, o.publicKey))
+          .map((o) => partyHint(o.partyId))
           .join(', ')
       : (covalidators.find((c) => c.participantId === participant)?.name ?? 'Covalidator')
   return (
@@ -301,7 +305,7 @@ function HostResults({ proposal, owner, ownNode }: { proposal: Proposal; owner: 
                   <Badge tone={tone}>{label}</Badge>
                 </td>
                 <td className={`detail ${step === 'failed' ? 'error' : 'muted'}`}>
-                  {report ? `${report.detail ?? ''} Reported by ${report.reportedBy}.` : ''}
+                  {report ? `${report.detail ?? ''} Reported by ${partyHint(report.reportedBy)}.` : ''}
                   {!report && participant === ownNode && 'Your tab sends the party to your node by itself.'}
                   {covalidator && (step === 'waiting' || step === 'failed') && (
                     <div>
