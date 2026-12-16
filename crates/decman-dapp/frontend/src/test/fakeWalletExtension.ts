@@ -187,7 +187,7 @@ export class FakeWalletExtension {
     if (!this.connected) throw new RpcError(4100, 'Not connected.')
   }
 
-  /** Checks the params as the wallet does, and records the one command as executed. */
+  /** Checks the params as the wallet does, and runs the one command on the node's ledger as the account's party. */
   private execute(params: unknown): unknown {
     const p = (params ?? {}) as Record<string, unknown>
     const { commandId, commands } = p
@@ -200,7 +200,15 @@ export class FakeWalletExtension {
     }
     this.executed.push({ commandId, command: commands[0] })
     if (this.executeAnswer !== undefined) return this.executeAnswer
-    const completionOffset = this.executed.length
+    if (!this.node) throw new RpcError(-32603, 'Something went wrong in the wallet.')
+    const { ledger } = this.node.network
+    try {
+      ledger.submit(this.account.partyId, commands[0])
+    } catch (e) {
+      if (!(e instanceof LedgerRefusal)) throw e
+      throw new RpcError(-32602, 'The ledger refused the transaction.', e.answer)
+    }
+    const completionOffset = ledger.offset
     const payload = { updateId: `update-${completionOffset}`, completionOffset }
     return { tx: { status: 'executed', commandId, payload } }
   }
