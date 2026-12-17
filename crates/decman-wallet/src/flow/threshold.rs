@@ -20,8 +20,13 @@ use crate::signer::Signer;
 /// a threshold raised to include one is a threshold the party cannot meet.
 ///
 /// # Errors
-/// As [`add_hosts`](super::add_hosts), plus whatever the node returns for a
-/// threshold its hosts cannot field.
+/// Fails before signing if fewer than two hosts are given, if any host cannot
+/// prepare, if the hosts disagree about what to sign, or if the hash count
+/// differs from the transaction count. Fails before anything is sent if a hash
+/// is not base64 or the key cannot sign.
+///
+/// A host that rejects the signed bundle, for example for a threshold its hosts
+/// cannot field, is recorded in its [`HostReport`] rather than aborting the run.
 pub async fn raise_threshold(
     hosts: &[WalletHost],
     key: &dyn Signer,

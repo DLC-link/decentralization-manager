@@ -98,9 +98,16 @@ pub struct AddedHosts {
 /// enforces that last part, not this crate.
 ///
 /// # Errors
-/// Fails before signing if `new_hosts` is empty, if any host cannot prepare, or
-/// if the hosts disagree about what to sign. A host that rejects the bundle
-/// afterwards is recorded in its [`HostReport`] rather than aborting the run.
+/// Fails before signing if `new_hosts` or `current_hosts` is empty, if any
+/// host cannot prepare, if the hosts disagree about what to sign, or if the
+/// hash count differs from the transaction count. Fails before anything is
+/// sent if a hash is not base64 or the key cannot sign.
+///
+/// Fails after signing if the source host rejects the party-signed bundle.
+/// The source can hold the bundle even then, for example after a timeout.
+/// After that nothing aborts the run. A joining host that fails to stage or
+/// publish is recorded in its [`HostReport`]. A failed import or marker clear
+/// sets [`AddedHosts::replicated`] to `false`.
 pub async fn add_hosts(
     current_hosts: &[WalletHost],
     new_hosts: &[WalletHost],
