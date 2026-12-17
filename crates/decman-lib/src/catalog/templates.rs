@@ -16,10 +16,12 @@ use crate::framework::{PackageResolver, TemplateId};
 /// Returns [`Error::PackageNotConfigured`] when `pkgs` has no `governance_core`
 /// ref.
 pub fn governance_rules_template(pkgs: &dyn PackageResolver) -> Result<TemplateId, Error> {
-    let pkg = pkgs
-        .package_ref("governance_core")
-        .ok_or(Error::PackageNotConfigured("governance_core"))?;
-    Ok(TemplateId::new(pkg, "Governance.Rules", "GovernanceRules"))
+    TemplateId::for_package(
+        pkgs,
+        "governance_core",
+        "Governance.Rules",
+        "GovernanceRules",
+    )
 }
 
 /// The `GovernanceSelfConfirmation` template — governance-core's
@@ -30,14 +32,12 @@ pub fn governance_rules_template(pkgs: &dyn PackageResolver) -> Result<TemplateI
 /// Returns [`Error::PackageNotConfigured`] when `pkgs` has no `governance_core`
 /// ref.
 pub fn self_confirmation_template(pkgs: &dyn PackageResolver) -> Result<TemplateId, Error> {
-    let pkg = pkgs
-        .package_ref("governance_core")
-        .ok_or(Error::PackageNotConfigured("governance_core"))?;
-    Ok(TemplateId::new(
-        pkg,
+    TemplateId::for_package(
+        pkgs,
+        "governance_core",
         "Governance.Rules",
         "GovernanceSelfConfirmation",
-    ))
+    )
 }
 
 /// The `GovernanceConfirmation` template — governance-core's domain-action
@@ -48,14 +48,12 @@ pub fn self_confirmation_template(pkgs: &dyn PackageResolver) -> Result<Template
 /// Returns [`Error::PackageNotConfigured`] when `pkgs` has no `governance_core`
 /// ref.
 pub fn domain_confirmation_template(pkgs: &dyn PackageResolver) -> Result<TemplateId, Error> {
-    let pkg = pkgs
-        .package_ref("governance_core")
-        .ok_or(Error::PackageNotConfigured("governance_core"))?;
-    Ok(TemplateId::new(
-        pkg,
+    TemplateId::for_package(
+        pkgs,
+        "governance_core",
         "Governance.Confirmation",
         "GovernanceConfirmation",
-    ))
+    )
 }
 
 /// The `GovernableAction` interface every catalog proposal implements.
@@ -65,14 +63,12 @@ pub fn domain_confirmation_template(pkgs: &dyn PackageResolver) -> Result<Templa
 /// Returns [`Error::PackageNotConfigured`] when `pkgs` has no `governance_action`
 /// ref.
 pub fn governable_action_interface(pkgs: &dyn PackageResolver) -> Result<TemplateId, Error> {
-    let pkg = pkgs
-        .package_ref("governance_action")
-        .ok_or(Error::PackageNotConfigured("governance_action"))?;
-    Ok(TemplateId::new(
-        pkg,
+    TemplateId::for_package(
+        pkgs,
+        "governance_action",
         "Governance.Action",
         "GovernableAction",
-    ))
+    )
 }
 
 /// Governance confirmation template identifiers.
