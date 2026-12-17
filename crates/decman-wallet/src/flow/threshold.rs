@@ -22,8 +22,8 @@ use crate::signer::Signer;
 /// # Errors
 /// Fails before signing if fewer than two hosts are given, if any host cannot
 /// prepare, if the hosts disagree about what to sign, or if the hash count
-/// differs from the transaction count. Fails before anything is sent if a hash
-/// is not base64 or the key cannot sign.
+/// differs from the transaction count. Fails before any signature is sent if a
+/// hash is not base64 or the key cannot sign.
 ///
 /// A host that rejects the signed bundle, for example for a threshold its hosts
 /// cannot field, is recorded in its [`HostReport`] rather than aborting the run.
