@@ -1,7 +1,10 @@
 //! Pins the checks every wallet flow runs between preparing and signing:
 //! the hosts must agree, there must be one hash per transaction, and each
-//! hash must decode. When a check fails, the key must never be asked to sign
-//! and no host may receive a bundle. The three flows are onboarding, adding
+//! hash must decode. When a check fails, no host may receive a bundle. When
+//! the hosts disagree or the hash count is wrong, the key is never asked to
+//! sign. The flows decode and sign one hash at a time, so a later hash that
+//! does not decode stops the flow after the earlier hashes are signed. Those
+//! signatures never leave the wallet. The three flows are onboarding, adding
 //! hosts and raising the threshold.
 //!
 //! The key is the one boundary these tests replace: `CountingSigner` wraps a
@@ -264,6 +267,41 @@ async fn every_flow_refuses_a_hash_that_is_not_base64() {
             other => panic!("{flow:?}: expected Base64, got {other:?}"),
         }
         assert_nothing_signed_or_sent(flow, &[&p1, &p2], &signer).await;
+    }
+}
+
+/// A later hash that is not base64 stops every flow before any bundle is
+/// sent, and the error names the preparer. The key has signed only the valid
+/// first hash by then.
+#[tokio::test]
+async fn every_flow_refuses_a_later_hash_that_is_not_base64() {
+    for flow in FLOWS {
+        let signer = CountingSigner::new();
+        let (p1, p2) = (MockServer::start().await, MockServer::start().await);
+        let prepared = Prepared {
+            hashes: vec![STANDARD.encode(TX_HASHES[0]), "%%not-base64%%".to_string()],
+            ..Prepared::agreed(flow, &signer)
+        };
+        for server in [&p1, &p2] {
+            stub_prepare(flow, server, &prepared).await;
+        }
+
+        let error = flow.run(&[&p1, &p2], &signer).await.expect_err("refused");
+        match &error {
+            Error::Base64 { host, field, .. } => {
+                assert_eq!(host, &url(&p1), "{flow:?}");
+                assert_eq!(*field, "transaction_hash", "{flow:?}");
+            }
+            other => panic!("{flow:?}: expected Base64, got {other:?}"),
+        }
+        assert_eq!(signer.calls(), 1, "{flow:?}: signed beyond the first hash");
+        for server in [&p1, &p2] {
+            assert!(
+                bodies(server, flow.execute_path()).await.is_empty(),
+                "{flow:?}: a bundle reached {}",
+                server.uri()
+            );
+        }
     }
 }
 
