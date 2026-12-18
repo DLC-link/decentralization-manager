@@ -1,0 +1,238 @@
+// The rules of the Canton namespace of WalletConnect, as the DecMan dApp
+// follows them when it acts as a party's wallet toward other dApps.
+//
+// No standard defines Canton over WalletConnect yet. This module follows the
+// convention of Digital Asset's dApp SDK (`@canton-network/dapp-sdk`), whose
+// WalletConnect adapter connects dApps to wallets:
+// - the namespace is `canton`, and a chain is a CAIP-2 id such as `canton:devnet`;
+// - an account is the chain and the URL-encoded party id, `canton:devnet:alice%3A%3A1220...`;
+// - a method is a CIP-103 method with a `canton_` prefix;
+// - `canton_prepareSignExecute` carries a CIP-103 prepare request and answers
+//   with the executed transaction.
+// The convention may change once Canton over WalletConnect is standardized.
+import { partyHint } from '../format'
+
+export const NAMESPACE = 'canton'
+
+export const METHOD = {
+  status: 'canton_status',
+  getActiveNetwork: 'canton_getActiveNetwork',
+  listAccounts: 'canton_listAccounts',
+  getPrimaryAccount: 'canton_getPrimaryAccount',
+  ledgerApi: 'canton_ledgerApi',
+  signMessage: 'canton_signMessage',
+  prepareSignExecute: 'canton_prepareSignExecute',
+} as const
+
+// The dApp SDK sends prepareExecute and prepareExecuteAndWait as
+// prepareSignExecute. Another client may send the CIP-103 names as they are.
+const TRANSACTION_METHODS: ReadonlySet<string> = new Set([
+  METHOD.prepareSignExecute,
+  'canton_prepareExecute',
+  'canton_prepareExecuteAndWait',
+])
+
+const READ_METHODS: ReadonlySet<string> = new Set([
+  METHOD.status,
+  METHOD.getActiveNetwork,
+  METHOD.listAccounts,
+  METHOD.getPrimaryAccount,
+  METHOD.ledgerApi,
+])
+
+/** The CIP-103 event that reports a transaction's state. The dApp gets it even if it did not ask for it. */
+export const TX_CHANGED = 'txChanged'
+
+/** The CIP-103 error codes that the dApp may get. */
+export const RPC_ERROR = {
+  userRejected: 4001,
+  unauthorized: 4100,
+  unsupported: 4200,
+  invalidParams: -32602,
+  internal: -32603,
+} as const
+
+/** WalletConnect's own codes for a refused or ended session. */
+export const SESSION_ERROR = {
+  userRejected: { code: 5000, message: 'User rejected.' },
+  unsupportedNamespace: { code: 5104, message: 'Unsupported namespace key.' },
+  userDisconnected: { code: 6000, message: 'User disconnected.' },
+} as const
+
+/**
+ * The relay refuses large messages. Digital Asset's example wallet answers
+ * with an error above 90,000 characters, and so does this dApp.
+ */
+export const MAX_ANSWER_CHARS = 90_000
+
+/** An error answer for the dApp, with its JSON-RPC code. */
+export class RpcError extends Error {
+  readonly code: number
+
+  constructor(code: number, message: string) {
+    super(message)
+    this.code = code
+  }
+}
+
+export type MethodKind = 'read' | 'transaction' | 'unsupported'
+
+/** How the dApp answers a method: from the ledger, after the owners sign, or not at all. */
+export function methodKind(method: string): MethodKind {
+  if (READ_METHODS.has(method)) return 'read'
+  if (TRANSACTION_METHODS.has(method)) return 'transaction'
+  return 'unsupported'
+}
+
+/** Why the dApp refuses a method that a session may still list. */
+export function unsupportedReason(method: string): string {
+  if (method === METHOD.signMessage) {
+    return 'A party with several owners has no single key, so the DecMan dApp cannot sign a message for it.'
+  }
+  return `The DecMan dApp does not support ${method}.`
+}
+
+export const accountOf = (chain: string, party: string) => `${chain}:${encodeURIComponent(party)}`
+
+/** The party of a `canton:<reference>:<party>` account, or null for any other account. */
+export function partyOfAccount(account: string): string | null {
+  const [namespace, reference, address, ...rest] = account.split(':')
+  if (namespace !== NAMESPACE || !reference || !address || rest.length > 0) return null
+  try {
+    return decodeURIComponent(address)
+  } catch {
+    return null
+  }
+}
+
+/** One namespace of a session proposal, as WalletConnect sends it. */
+export type ProposedNamespace = { chains?: string[]; methods?: string[]; events?: string[] }
+
+/** What a dApp asks for in the Canton namespace, and why the DecMan dApp cannot give it, if it cannot. */
+export type ConnectionAsk = {
+  chains: string[]
+  methods: string[]
+  events: string[]
+  /** Methods that the session will list, but that the DecMan dApp refuses when called. */
+  unsupportedMethods: string[]
+  refusal: string | null
+}
+
+const isCanton = (key: string) => key === NAMESPACE || key.startsWith(`${NAMESPACE}:`)
+const unique = (values: string[]) => [...new Set(values)]
+
+/** The Canton chains, methods and events of a session proposal's namespaces. */
+function cantonPart(namespaces: Record<string, ProposedNamespace> | undefined) {
+  const parts = Object.entries(namespaces ?? {}).filter(([key]) => isCanton(key))
+  // A namespace key can name a chain itself, as in `canton:devnet`.
+  const chains = parts.flatMap(([key, ns]) => (key === NAMESPACE ? (ns.chains ?? []) : [key]))
+  return {
+    chains: unique(chains.filter((chain) => chain.startsWith(`${NAMESPACE}:`))),
+    methods: unique(parts.flatMap(([, ns]) => ns.methods ?? [])),
+    events: unique(parts.flatMap(([, ns]) => ns.events ?? [])),
+  }
+}
+
+/**
+ * Reads a session proposal. The DecMan dApp offers one party on one Canton
+ * chain. It refuses a dApp that requires another namespace or several
+ * Canton chains at once.
+ */
+export function readConnectionAsk(
+  required: Record<string, ProposedNamespace> | undefined,
+  optional: Record<string, ProposedNamespace> | undefined,
+): ConnectionAsk {
+  const must = cantonPart(required)
+  const may = cantonPart(optional)
+  const chains = unique([...must.chains, ...may.chains])
+  const methods = unique([...must.methods, ...may.methods])
+  const ask = {
+    chains,
+    methods,
+    events: unique([...must.events, ...may.events]),
+    unsupportedMethods: methods.filter((method) => methodKind(method) === 'unsupported'),
+  }
+  const others = Object.keys(required ?? {}).filter((key) => !isCanton(key))
+  let refusal: string | null = null
+  if (others.length > 0) {
+    refusal = `The dApp also requires ${others.join(', ')}. The DecMan dApp offers only a Canton party.`
+  } else if (chains.length === 0) {
+    refusal = 'The dApp asks for no Canton network.'
+  } else if (must.chains.length > 1) {
+    refusal = `The dApp requires several Canton networks at once: ${must.chains.join(', ')}. A party lives on one.`
+  }
+  return { ...ask, refusal }
+}
+
+/** The chain that the approval screen offers first: the required one, else the first one asked for. */
+export function defaultChain(ask: ConnectionAsk, required: Record<string, ProposedNamespace> | undefined): string {
+  return cantonPart(required).chains[0] ?? ask.chains[0]
+}
+
+/** The session namespaces that approve `ask` with `party` as the one account on `chain`. */
+export function sessionNamespaces(ask: ConnectionAsk, chain: string, party: string) {
+  if (!ask.chains.includes(chain)) throw new Error(`The dApp did not ask for ${chain}.`)
+  return {
+    [NAMESPACE]: {
+      chains: [chain],
+      accounts: [accountOf(chain, party)],
+      methods: ask.methods,
+      events: unique([...ask.events, TX_CHANGED]),
+    },
+  }
+}
+
+/** The account that a session offers: its chain and party. */
+export function sessionAccount(
+  namespaces: Record<string, { accounts?: string[] }>,
+): { chain: string; party: string } | null {
+  const account = namespaces[NAMESPACE]?.accounts?.[0]
+  const party = account ? partyOfAccount(account) : null
+  if (!account || !party) return null
+  return { chain: account.split(':').slice(0, 2).join(':'), party }
+}
+
+/** The CIP-103 account of a party with several owners. It has no single public key. */
+function walletOf(party: string, chain: string) {
+  return {
+    primary: true,
+    partyId: party,
+    status: 'allocated',
+    hint: partyHint(party),
+    publicKey: '',
+    namespace: party.split('::')[1] ?? '',
+    networkId: chain,
+    signingProviderId: 'decman-dapp',
+  }
+}
+
+/** The answer to a read method that needs no ledger, or undefined for any other method. */
+export function localAnswer(method: string, party: string, chain: string, origin: string): unknown {
+  switch (method) {
+    case METHOD.status:
+      return {
+        provider: { id: 'decman-dapp', providerType: 'remote', url: origin },
+        connection: { isConnected: true, isNetworkConnected: true },
+        network: { networkId: chain },
+      }
+    case METHOD.getActiveNetwork:
+      return { networkId: chain }
+    case METHOD.listAccounts:
+      return [walletOf(party, chain)]
+    case METHOD.getPrimaryAccount:
+      return walletOf(party, chain)
+    default:
+      return undefined
+  }
+}
+
+/** Throws unless an answer fits in one relay message. */
+export function checkAnswerSize(answer: unknown): void {
+  const size = JSON.stringify(answer ?? null).length
+  if (size > MAX_ANSWER_CHARS) {
+    throw new RpcError(
+      RPC_ERROR.internal,
+      `The answer has ${size} characters, more than WalletConnect carries. Ask for less, for example with a narrower filter.`,
+    )
+  }
+}
