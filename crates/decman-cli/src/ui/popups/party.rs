@@ -1,16 +1,19 @@
 //! Party workflow popups: onboard, kick, add party, change threshold and
 //! rotate key.
 
-use ratatui::Frame;
-use ratatui::layout::Rect;
-use ratatui::style::{Color, Modifier, Style};
-use ratatui::text::{Line, Span};
-use ratatui::widgets::{Clear, Paragraph};
+use ratatui::{
+    Frame,
+    layout::Rect,
+    style::{Color, Modifier, Style},
+    text::{Line, Span},
+    widgets::{Clear, Paragraph},
+};
 
-use crate::app::{ChangeThresholdForm, MemberChange, MemberChangeForm, OnboardForm, RotateKeyForm};
-use crate::logo;
-
-use crate::ui::widgets::{centered_rect, dim_line, draw_shadow, popup_block, threshold_line};
+use crate::{
+    app::{ChangeThresholdForm, MemberChange, MemberChangeForm, OnboardForm, RotateKeyForm},
+    logo,
+    ui::widgets::{centered_rect, dim_line, draw_shadow, popup_block, threshold_line},
+};
 
 /// The onboarding (create-party) form popup: a prefix field above a tickable
 /// peer list, with the focused element highlighted.
@@ -164,13 +167,13 @@ pub fn rotate_key_popup(frame: &mut Frame, area: Rect, form: &RotateKeyForm) {
 #[cfg(test)]
 mod tests {
 
-    use crate::app::PeerChoice;
-    use crate::app::{
-        ChangeThresholdForm, MemberChange, MemberChangeForm, OnboardForm, Overlay, RotateKeyForm,
+    use crate::{
+        app::{
+            ChangeThresholdForm, MemberChange, MemberChangeForm, OnboardForm, Overlay, PeerChoice,
+            RotateKeyForm,
+        },
+        ui::{fixtures::render, frame::draw_overlay},
     };
-
-    use crate::ui::fixtures::render;
-    use crate::ui::frame::draw_overlay;
 
     #[test]
     fn onboard_popup_renders_prefix_and_peers() {

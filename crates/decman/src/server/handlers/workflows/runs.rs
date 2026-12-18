@@ -446,22 +446,23 @@ pub(super) async fn kind_status(
 
 #[cfg(test)]
 mod tests {
-    use super::*;
     use std::collections::HashSet;
 
     use actix_web::{App, HttpMessage, http::StatusCode, test as actix_test};
 
+    use super::{
+        super::{
+            listing::retry_workflow,
+            test_support::{
+                admin, in_progress_run, insert_run, pid, post_cancel, register_live_run, state_on,
+                status_of,
+            },
+        },
+        *,
+    };
     use crate::{
         db::MIGRATOR,
         workflow::{self, AddPartyStep, OnboardingStep},
-    };
-
-    use super::super::{
-        listing::retry_workflow,
-        test_support::{
-            admin, in_progress_run, insert_run, pid, post_cancel, register_live_run, state_on,
-            status_of,
-        },
     };
 
     fn started(kind: WorkflowKind) -> u64 {

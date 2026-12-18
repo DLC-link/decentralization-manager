@@ -8,9 +8,13 @@ use base64::Engine;
 use serde::Deserialize;
 use sqlx::SqlitePool;
 
-use crate::server::ledger_paging::AcsCursor;
-
-use crate::server::handlers::token_standard::GovernanceQuery;
+use super::credentials::{get_member_party_id, get_party_threshold, get_party_token, packages};
+// The feed tests use test helpers from the other endpoint groups.
+#[cfg(test)]
+use super::{
+    credentials::get_party_credentials_tests, hiding::hiding_tests, metrics::action_metrics_tests,
+    write::mediator_timeout_tests,
+};
 use crate::{
     canton_id::CantonId,
     config::NetworkConfig,
@@ -19,6 +23,8 @@ use crate::{
     noise::{Message, MessageType, NoiseKeypair, parse_public_key, send_noise_message},
     server::{
         AppState,
+        handlers::token_standard::GovernanceQuery,
+        ledger_paging::AcsCursor,
         middleware::require_admin,
         queries::{
             ExpireTimeouts, GovernanceQueue, apply_hidden, get_governance_confirmations,
@@ -29,14 +35,6 @@ use crate::{
             KnownMember, KnownMembersResponse, ProposalsPageResponse,
         },
     },
-};
-
-use super::credentials::{get_member_party_id, get_party_threshold, get_party_token, packages};
-// The feed tests use test helpers from the other endpoint groups.
-#[cfg(test)]
-use super::{
-    credentials::get_party_credentials_tests, hiding::hiding_tests, metrics::action_metrics_tests,
-    write::mediator_timeout_tests,
 };
 
 // ============================================================================
@@ -635,8 +633,10 @@ mod confirmations_feed_tests {
         transport::{Server, server::TcpIncoming},
     };
 
-    use super::super::hiding::{hide_confirmations, unhide_confirmations};
-    use super::*;
+    use super::{
+        super::hiding::{hide_confirmations, unhide_confirmations},
+        *,
+    };
     use crate::{
         auth::{MockAuthRegistry, WorkflowAuth},
         db::{MIGRATOR, schema::SchemaWrite},

@@ -52,8 +52,6 @@ use canton_proto_rs::com::digitalasset::canton::{
         topology_manager_write_service_client::TopologyManagerWriteServiceClient,
     },
 };
-use tracing::info;
-
 use dec_party_manager::{
     canton_id::CantonId,
     config::NodeConfig,
@@ -67,6 +65,7 @@ use dec_party_manager::{
     },
 };
 use decman_wallet::ExternalKeyPair;
+use tracing::info;
 
 use crate::common::{Fixture, chaos::fresh_prefix, scenario::Scenario};
 

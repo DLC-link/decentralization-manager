@@ -1,10 +1,9 @@
-use bytes::{Buf, BufMut, BytesMut};
-use prost::Message;
-
 use anyhow::Context;
+use bytes::{Buf, BufMut, BytesMut};
 use canton_proto_rs::com::digitalasset::canton::version::v1::{
     UntypedVersionedMessage, untyped_versioned_message,
 };
+use prost::Message;
 
 use crate::error::Result;
 
@@ -249,9 +248,9 @@ fn length_prefixed_slices(data: &[u8], expected_count: usize) -> Result<Vec<&[u8
 
 #[cfg(test)]
 mod tests {
-    use super::*;
-
     use prost_types::Timestamp;
+
+    use super::*;
 
     #[test]
     fn test_encode_decode_length_prefixed() -> Result {

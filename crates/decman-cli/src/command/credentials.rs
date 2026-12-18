@@ -5,9 +5,11 @@ use anyhow::{Context, Result, bail};
 use serde_json::{Value, json};
 
 use super::NodeSettings;
-use crate::api::DecmanClient;
-use crate::auth::run_secret_command;
-use crate::config::{AdminClient, PartyCredentials};
+use crate::{
+    api::DecmanClient,
+    auth::run_secret_command,
+    config::{AdminClient, PartyCredentials},
+};
 
 /// Environment variable that holds the admin client secret for
 /// `auth grant-rights`.

@@ -201,8 +201,10 @@ mod tests {
             time::Duration,
         };
 
-        use super::super::super::test_support::{DAR, dars_run, pid, save};
+        use sqlx::SqlitePool;
+
         use super::super::{
+            super::test_support::{DAR, dars_run, pid, save},
             BundleReads, PeerChunkCache, dar_for_invited_peer, peer_payload_response,
         };
         use crate::{
@@ -218,7 +220,6 @@ mod tests {
                 validation::hash_dar,
             },
         };
-        use sqlx::SqlitePool;
 
         /// Save a DAR run from [`dars_run`] with the bundle its coordinator stores.
         async fn save_dars(pool: &SqlitePool, run: &WorkflowRun) -> anyhow::Result<()> {

@@ -518,9 +518,11 @@ mod old_add_party_coordinator_tests {
     use tokio_noise::handshakes::nn_psk2::Responder;
 
     use super::*;
-    use crate::canton_id::CantonId;
-    use crate::noise::{Message, NoiseKeypair, server::NoiseServer};
-    use crate::workflow::add_party::{self, AddPartyStep};
+    use crate::{
+        canton_id::CantonId,
+        noise::{Message, NoiseKeypair, server::NoiseServer},
+        workflow::add_party::{self, AddPartyStep},
+    };
 
     /// What the scripted coordinator saw of one peer run.
     struct PeerRun {

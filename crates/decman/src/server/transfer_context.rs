@@ -32,8 +32,10 @@ use crate::{
     canton_id::CantonId,
     config::{Network, NodeConfig},
     error::Result,
-    server::event_filters::{interface_filter, party_event_format, wildcard_filter},
-    server::record::{field_contract_id, field_record, record_field},
+    server::{
+        event_filters::{interface_filter, party_event_format, wildcard_filter},
+        record::{field_contract_id, field_record, record_field},
+    },
     utils,
 };
 
@@ -1044,18 +1046,16 @@ mod tests {
 
     mod canton_coin {
         use canton_proto_rs::com::daml::ledger::api::v2::{CreatedEvent, Identifier, Record};
-        use decman_lib::catalog::proposals::custody::{
-            Transfer as TransferPayload, TransferWithContext,
+        use decman_lib::{
+            catalog::proposals::custody::{Transfer as TransferPayload, TransferWithContext},
+            framework::{DamlProtoEncode, encode::TransferValidity},
         };
-        use decman_lib::framework::DamlProtoEncode;
-        use decman_lib::framework::encode::TransferValidity;
         use wiremock::{
             Mock, MockServer, ResponseTemplate,
             matchers::{body_partial_json, method, path},
         };
 
-        use super::super::*;
-        use super::assert_err_contains;
+        use super::{super::*, assert_err_contains};
 
         const NS: &str = "1220c4010d6883f367c7f45d55b2449501620130f9b21e96379f17dea455ac7a5892";
         const FACTORY: &str = "00factory";

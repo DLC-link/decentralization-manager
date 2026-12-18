@@ -6,6 +6,7 @@ use base64::{Engine, engine::general_purpose::STANDARD};
 use serde::Deserialize;
 use sqlx::SqlitePool;
 
+use super::{DarListing, DarsConfig};
 use crate::{
     canton_id::CantonId,
     db::schema::{Commitable, SchemaRead, SchemaWrite},
@@ -17,8 +18,6 @@ use crate::{
         storage::{WorkflowStorage, artifact_kinds},
     },
 };
-
-use super::{DarListing, DarsConfig};
 
 /// Encode DAR files as the `UploadDars` payload, sorted by name so that every
 /// peer receives the same bytes. No files make an empty payload.

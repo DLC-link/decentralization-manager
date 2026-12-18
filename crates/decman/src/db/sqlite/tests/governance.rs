@@ -2,13 +2,14 @@
 
 use sqlx::SqlitePool;
 
-use crate::db::sqlite::connect::MIGRATOR;
+use super::fixtures::qid;
 use crate::{
-    db::schema::{SchemaRead, SchemaWrite},
+    db::{
+        schema::{SchemaRead, SchemaWrite},
+        sqlite::connect::MIGRATOR,
+    },
     error::Result,
 };
-
-use super::fixtures::qid;
 
 #[sqlx::test(migrator = "MIGRATOR")]
 async fn mediator_timeouts_keep_one_observation_per_confirmation(pool: SqlitePool) -> Result {

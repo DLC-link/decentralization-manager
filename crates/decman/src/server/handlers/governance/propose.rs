@@ -4,23 +4,32 @@ use std::time::Instant;
 
 use actix_web::{HttpRequest, HttpResponse, Responder, http::StatusCode, post, web};
 use anyhow::Context;
-
 use canton_common::decimal::DamlDecimal;
 use canton_proto_rs::com::daml::ledger::api::v2::{
     Commands, SubmitAndWaitForTransactionRequest, SubmitAndWaitRequest,
     command_service_client::CommandServiceClient,
 };
-use decman_lib::catalog::commands::build_confirm_proposal;
-use decman_lib::catalog::proposals::custody::{
-    AcceptTransfer, AcceptTransferWithContext, Transfer, TransferWithContext,
+use decman_lib::{
+    catalog::{
+        commands::build_confirm_proposal,
+        proposals::{
+            custody::{AcceptTransfer, AcceptTransferWithContext, Transfer, TransferWithContext},
+            rewards::SetupCouponReassignmentDelegation,
+            utility::WithCredentialIdNonce,
+        },
+        templates::governance_rules_template,
+    },
+    framework::{
+        commands::{build_propose, first_created_contract_id},
+        encode::TransferValidity,
+    },
 };
-use decman_lib::catalog::proposals::rewards::SetupCouponReassignmentDelegation;
-use decman_lib::catalog::proposals::utility::WithCredentialIdNonce;
-use decman_lib::catalog::templates::governance_rules_template;
-use decman_lib::framework::commands::{build_propose, first_created_contract_id};
-use decman_lib::framework::encode::TransferValidity;
 
-use crate::server::handlers::token_standard::fetch_amulet_rules;
+use super::{
+    credentials::{PartySession, packages},
+    metrics::ActionStep,
+    write::{Submitted, WriteRecord, ledger_request, run_write, write_deadline},
+};
 use crate::{
     canton_id::CantonId,
     config::PackageConfig,
@@ -28,6 +37,7 @@ use crate::{
     server::{
         AppState,
         error::ApiError,
+        handlers::token_standard::fetch_amulet_rules,
         ledger_rejection::{LedgerConnectionFailed, submission_failure},
         middleware::require_admin,
         queries::{InputHoldings, resolve_contract_package_ref, select_input_holdings},
@@ -43,12 +53,6 @@ use crate::{
         },
     },
     utils,
-};
-
-use super::{
-    credentials::{PartySession, packages},
-    metrics::ActionStep,
-    write::{Submitted, WriteRecord, ledger_request, run_write, write_deadline},
 };
 
 // ============================================================================
@@ -836,8 +840,9 @@ mod propose_guard_tests {
 #[cfg(test)]
 mod propose_step_tests {
     use common::api::InstrumentId;
-    use decman_lib::catalog::proposals::core::GenericVote;
-    use decman_lib::framework::encode::TRANSFER_VALIDITY_WINDOW_MICROS;
+    use decman_lib::{
+        catalog::proposals::core::GenericVote, framework::encode::TRANSFER_VALIDITY_WINDOW_MICROS,
+    };
 
     use super::*;
 
@@ -914,8 +919,9 @@ mod propose_step_tests {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
     use std::collections::HashSet;
+
+    use super::*;
 
     /// `core_domain` builds its choice from `proposal_cid` and never reads
     /// `action`, so both clients send `governance_set_threshold: 0` as a
@@ -1007,8 +1013,7 @@ mod canton_coin_propose_tests {
         matchers::{body_partial_json, method, path},
     };
 
-    use super::super::actions::execute_failure;
-    use super::*;
+    use super::{super::actions::execute_failure, *};
     use crate::server::scan::ScanUrlNotScanApi;
 
     const NS: &str = "1220c4010d6883f367c7f45d55b2449501620130f9b21e96379f17dea455ac7a5892";

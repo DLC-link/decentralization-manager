@@ -3,11 +3,15 @@
 
 use ratatui::crossterm::event::{KeyCode, KeyEvent};
 
-use crate::app::forms::{pc_field_mut, validate_peer_form};
-use crate::app::overlay::{ChangeThresholdForm, ComposerKind, ComposerPick, DeployForm, GovView};
-use crate::app::overlay::{GrantForm, IdpMode, MemberChangeForm, NetworkEditState, OnboardForm};
-use crate::app::overlay::{Overlay, PartyConfigForm, PcRow, PeerChoice, PeerForm, RotateKeyForm};
-use crate::app::state::App;
+use crate::app::{
+    forms::{pc_field_mut, validate_peer_form},
+    overlay::{
+        ChangeThresholdForm, ComposerKind, ComposerPick, DeployForm, GovView, GrantForm, IdpMode,
+        MemberChangeForm, NetworkEditState, OnboardForm, Overlay, PartyConfigForm, PcRow,
+        PeerChoice, PeerForm, RotateKeyForm,
+    },
+    state::App,
+};
 
 /// What an overlay key resolves to, applied after the borrow of the overlay
 /// ends.
@@ -424,12 +428,15 @@ impl PartyConfigForm {
 mod tests {
     use std::sync::mpsc::{self, Receiver};
 
-    use crate::api::{AuthStatusKind, PartyAuthStatus, PeerEntry};
-    use crate::app::overlay::{Dar, GovItem, GovOp};
-    use crate::app::worker::Request;
-    use crate::composer::{Composer, ComposerField, ComposerSubmit, FieldKind};
-
     use super::*;
+    use crate::{
+        api::{AuthStatusKind, PartyAuthStatus, PeerEntry},
+        app::{
+            overlay::{Dar, GovItem, GovOp},
+            worker::Request,
+        },
+        composer::{Composer, ComposerField, ComposerSubmit, FieldKind},
+    };
 
     fn app_with(overlay: Overlay) -> (App, Receiver<Request>) {
         let (requests, request_rx) = mpsc::channel();

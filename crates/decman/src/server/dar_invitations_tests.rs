@@ -16,9 +16,9 @@ use crate::{
         MIGRATOR,
         schema::{Commitable, SchemaWrite},
     },
-    server::handlers::MAX_HANDLED_INVITATIONS,
     server::{
         InvitationDelivery, InvitationOutcome,
+        handlers::MAX_HANDLED_INVITATIONS,
         peer_listener::{WorkflowTriggers, handle_incoming_connection},
         peer_status::LastSeen,
     },

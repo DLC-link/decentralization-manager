@@ -10,6 +10,11 @@ use canton_proto_rs::com::digitalasset::canton::{
 };
 use sqlx::SqlitePool;
 
+use super::{
+    reads::{fetch_p2p_mapping, fetch_party_to_key_mapping},
+    requests::{head_state_query, synchronizer_store_id},
+    retry::authorize_while,
+};
 use crate::{
     canton_id::CantonId,
     config::NodeConfig,
@@ -17,12 +22,6 @@ use crate::{
     error::Result,
     server::WorkflowInstance,
     utils,
-};
-
-use super::{
-    reads::{fetch_p2p_mapping, fetch_party_to_key_mapping},
-    requests::{head_state_query, synchronizer_store_id},
-    retry::authorize_while,
 };
 
 /// The status a member sends once it has signed the legacy mapping's removal.

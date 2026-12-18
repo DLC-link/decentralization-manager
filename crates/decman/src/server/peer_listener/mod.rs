@@ -11,11 +11,11 @@ mod replies;
 mod test_support;
 mod triggers;
 
-pub(super) use heartbeat::run_heartbeat;
-pub(super) use triggers::WorkflowTriggers;
 // The peer failure tests drive a connection directly.
 #[cfg(test)]
 pub(super) use connection::handle_incoming_connection;
 // The workflow tests check receipts through crate::server.
 #[cfg(test)]
 pub(crate) use connection::validate_add_party_receipt;
+pub(super) use heartbeat::run_heartbeat;
+pub(super) use triggers::WorkflowTriggers;

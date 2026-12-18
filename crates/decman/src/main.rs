@@ -2,10 +2,9 @@ mod cli;
 
 use std::{path::PathBuf, process::ExitCode};
 
+use cli::{Cli, Commands, Parser};
 use dec_party_manager::{config::NodeConfig, db, error::Result, utils};
 use tracing_subscriber::{filter::EnvFilter, prelude::*};
-
-use cli::{Cli, Commands, Parser};
 
 /// Extract the --dir / -d value from raw args before clap parses,
 /// so we can load the .env file from that directory first.

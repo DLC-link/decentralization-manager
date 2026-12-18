@@ -3,9 +3,10 @@
 use anyhow::Result;
 use serde_json::{Value, json};
 
-use crate::api::{DecmanClient, PartyConfigView, PeerEntry};
-
-use crate::app::overlay::{DeployForm, IdpMode, PartyConfigForm, PcRow, PeerForm};
+use crate::{
+    api::{DecmanClient, PartyConfigView, PeerEntry},
+    app::overlay::{DeployForm, IdpMode, PartyConfigForm, PcRow, PeerForm},
+};
 
 /// Why [`validate_prefix`] refused a party id prefix. The overlay shows the
 /// message.

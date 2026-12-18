@@ -4,6 +4,10 @@ use std::sync::Arc;
 
 use actix_web::{HttpRequest, HttpResponse, Responder, post, web};
 
+use super::{
+    preflight::send_cancel_invites,
+    runs::{mark_run_cancelled, pick_coordinator_run},
+};
 use crate::{
     db::schema::SchemaRead,
     server::{
@@ -14,11 +18,6 @@ use crate::{
             WorkflowRole,
         },
     },
-};
-
-use super::{
-    preflight::send_cancel_invites,
-    runs::{mark_run_cancelled, pick_coordinator_run},
 };
 
 /// Shared cancel logic for the legacy per-kind endpoints. Picks the coordinator
@@ -336,28 +335,29 @@ pub async fn cancel_workflow_instance(
 
 #[cfg(test)]
 mod tests {
-    use super::*;
     use std::time::Duration;
 
     use actix_web::{App, HttpMessage, http::StatusCode, test as actix_test};
     use sqlx::SqlitePool;
 
+    use super::{
+        super::{
+            add_party::cancel_add_party,
+            change_threshold::cancel_change_threshold,
+            rotate_key::cancel_rotate_key,
+            test_support::{
+                admin, in_progress_run, insert_run, pid, post_cancel, register_live_run, state_on,
+                state_with_node, status_of,
+            },
+        },
+        *,
+    };
     use crate::{
         canton_id::CantonId,
         db::MIGRATOR,
         error::Result,
         server::{respawn_coordinator, types::WorkflowRun},
         workflow::{self},
-    };
-
-    use super::super::{
-        add_party::cancel_add_party,
-        change_threshold::cancel_change_threshold,
-        rotate_key::cancel_rotate_key,
-        test_support::{
-            admin, in_progress_run, insert_run, pid, post_cancel, register_live_run, state_on,
-            state_with_node, status_of,
-        },
     };
 
     /// A rotate-key row for a coordinator that waits at the legacy key

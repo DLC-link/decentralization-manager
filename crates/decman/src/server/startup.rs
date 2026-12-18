@@ -15,8 +15,7 @@ use tokio::sync::{Mutex, RwLock, Semaphore, mpsc};
 use utoipa_actix_web::AppExt;
 use utoipa_swagger_ui::SwaggerUi;
 
-use super::routes::api_routes;
-
+use super::{routes::api_routes, state::AppState};
 use crate::{
     auth::{
         AuthRegistry, JwtValidator, MockAuthRegistry, MockValidator, TokenValidator, WorkflowAuth,
@@ -38,8 +37,6 @@ use crate::{
     },
     utils, workflow,
 };
-
-use super::state::AppState;
 
 /// The largest request body the API reads. DAR uploads set it: base64 makes
 /// each DAR a third larger in the request.

@@ -7,8 +7,7 @@ use crate::{
     error::Result,
     utils,
     workflow::{
-        add_party::ARTIFACTS,
-        add_party::AddPartyConfig,
+        add_party::{ARTIFACTS, AddPartyConfig},
         storage::{WorkflowStorage, artifact_kinds},
         topology::{self, PollText, Polled},
     },

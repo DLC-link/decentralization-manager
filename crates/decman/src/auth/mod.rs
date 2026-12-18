@@ -12,11 +12,10 @@ use std::{
 };
 
 use keycloak::login::{ClientCredentialsParams, PasswordParams, RefreshParams};
+pub use mock::{MockAuthRegistry, MockTokenManager};
 use serde::Deserialize;
 use thiserror::Error;
 use tokio::sync::RwLock;
-
-pub use mock::{MockAuthRegistry, MockTokenManager};
 pub use validator::{Principal, TokenValidator, ValidationError};
 pub use validators::{JwtValidator, MockValidator, OidcIntrospectionValidator};
 

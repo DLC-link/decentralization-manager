@@ -7,6 +7,14 @@ use canton_proto_rs::com::digitalasset::canton::crypto::admin::v30::vault_servic
 use serde::Deserialize;
 use sqlx::SqlitePool;
 
+use super::{
+    cache::load_cached_parties,
+    discovery::{
+        Discovery, DiscoveryGate, MAX_PREFIX_LEN, SINGLE_FLIGHT_WAIT, discover_and_cache,
+        discovery_completed_since, is_within_ttl,
+    },
+    owner_keys::resolve_owner_keys_from_peers,
+};
 use crate::{
     canton_id::CantonId,
     config::NodeConfig,
@@ -18,15 +26,6 @@ use crate::{
     },
     utils,
     utils::now_secs,
-};
-
-use super::{
-    cache::load_cached_parties,
-    discovery::{
-        Discovery, DiscoveryGate, MAX_PREFIX_LEN, SINGLE_FLIGHT_WAIT, discover_and_cache,
-        discovery_completed_since, is_within_ttl,
-    },
-    owner_keys::resolve_owner_keys_from_peers,
 };
 
 /// Query parameters for decentralized parties endpoint
@@ -438,9 +437,13 @@ mod tests {
 
     use http::StatusCode;
 
-    use super::super::cache::store_parties_to_db;
-    use super::super::test_support::{a_party, closed_admin_api, host, keys, stub_peer, uid};
-    use super::*;
+    use super::{
+        super::{
+            cache::store_parties_to_db,
+            test_support::{a_party, closed_admin_api, host, keys, stub_peer, uid},
+        },
+        *,
+    };
     use crate::{
         config::{Network, Peer},
         db::{

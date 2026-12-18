@@ -220,13 +220,15 @@ mod tests {
     use serde_json::json;
     use sqlx::SqlitePool;
 
-    use super::super::{
-        acs::tenant_acs_import,
-        add_hosts::{tenant_add_hosts_execute, tenant_add_hosts_execute_on_this_host},
-        onboard::tenant_execute,
-        test_support::own_test_import,
+    use super::{
+        super::{
+            acs::tenant_acs_import,
+            add_hosts::{tenant_add_hosts_execute, tenant_add_hosts_execute_on_this_host},
+            onboard::tenant_execute,
+            test_support::own_test_import,
+        },
+        *,
     };
-    use super::*;
     use crate::{
         canton_id::CantonId,
         db::MIGRATOR,

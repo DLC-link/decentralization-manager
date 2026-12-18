@@ -18,6 +18,7 @@ use anyhow::Context;
 use canton_proto_rs::com::digitalasset::canton::crypto::v30::{SigningKeyUsage, SigningPublicKey};
 use sqlx::SqlitePool;
 
+use super::cancel::cancel_workflow_instance;
 use crate::{
     auth::Principal,
     canton_id::CantonId,
@@ -38,8 +39,6 @@ use crate::{
     },
     utils,
 };
-
-use super::cancel::cancel_workflow_instance;
 
 /// A minimal coordinator run row for `party`, in progress.
 pub(super) fn in_progress_run(instance: &str, party: &CantonId) -> WorkflowRun {

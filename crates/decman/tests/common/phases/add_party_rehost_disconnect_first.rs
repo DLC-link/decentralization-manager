@@ -1249,8 +1249,9 @@ pub(super) async fn reconciliation_interval(config: &NodeConfig) -> anyhow::Resu
 
 #[cfg(test)]
 mod commitment_tests {
-    use super::*;
     use canton_proto_rs::com::digitalasset::canton::admin::participant::v30::Interval;
+
+    use super::*;
 
     fn timestamp(seconds: i64, nanos: i32) -> prost_types::Timestamp {
         prost_types::Timestamp { seconds, nanos }

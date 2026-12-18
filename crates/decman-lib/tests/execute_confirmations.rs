@@ -3,13 +3,15 @@
 //!
 //! Everything here goes through the public API only.
 
-use decman_lib::CantonId;
-use decman_lib::canton_proto_rs::com::daml::ledger::api::v2::{
-    Commands, List, Value, command, value,
+use decman_lib::{
+    CantonId,
+    canton_proto_rs::com::daml::ledger::api::v2::{Commands, List, Value, command, value},
+    catalog::{
+        action::ActionType,
+        commands::{build_execute_proposal, build_execute_self_action},
+    },
+    framework::TemplateId,
 };
-use decman_lib::catalog::action::ActionType;
-use decman_lib::catalog::commands::{build_execute_proposal, build_execute_self_action};
-use decman_lib::framework::TemplateId;
 
 fn party(prefix: &str) -> CantonId {
     let namespace = "1220c4010d6883f367c7f45d55b2449501620130f9b21e96379f17dea455ac7a5892";

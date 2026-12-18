@@ -6,6 +6,7 @@ use std::{
 use anyhow::Context;
 use sqlx::SqlitePool;
 
+use super::{DarsConfig, DarsStep, load_bundle};
 use crate::{
     config::{NetworkConfig, NodeConfig},
     consts::DARS_PEER_JOIN_LIMIT,
@@ -16,8 +17,6 @@ use crate::{
     utils,
     workflow::{CoordinatorSteps, StepFlow, contracts, run_coordinator, state::WorkflowState},
 };
-
-use super::{DarsConfig, DarsStep, load_bundle};
 
 pub async fn start_coordinator(
     node_config: NodeConfig,

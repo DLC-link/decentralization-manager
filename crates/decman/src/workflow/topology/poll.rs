@@ -75,7 +75,8 @@ macro_rules! poll_until {
     };
 }
 
-pub(crate) use {poll_log, poll_until};
+pub(crate) use poll_log;
+pub(crate) use poll_until;
 
 /// The function behind `poll_until!`. Call the macro instead: `log` decides
 /// the tracing target of the poll's log lines.

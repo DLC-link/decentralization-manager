@@ -4,6 +4,7 @@ use anyhow::Context;
 use bytes::Bytes;
 use canton_proto_rs::com::digitalasset::canton::protocol::v30::SignedTopologyTransaction;
 
+use super::NoiseServer;
 use crate::{
     canton_id::CantonId,
     db::schema::SchemaRead,
@@ -21,8 +22,6 @@ use crate::{
         storage::{WorkflowStorage, artifact_kinds},
     },
 };
-
-use super::NoiseServer;
 
 /// How often the source logs ACS export progress, in blocks. The target is
 /// disconnected from every synchronizer for the whole transfer, so both sides
@@ -641,8 +640,7 @@ mod tests {
     use sqlx::SqlitePool;
     use tokio::sync::RwLock;
 
-    use super::super::threshold::tests::kick_peer;
-    use super::*;
+    use super::{super::threshold::tests::kick_peer, *};
     use crate::{
         canton_id::{NAMESPACE_LENGTH, Namespace},
         config::{NetworkConfig, NodeConfig},

@@ -283,12 +283,15 @@ mod clear_acs_import_quarantine_gate_tests {
 
 #[cfg(test)]
 mod tests {
-    use super::super::parties::test_support::stub_peer;
-    use super::*;
-    use crate::{config::NoiseRetryConfig, config::Peer, db::MIGRATOR, db::schema::Commitable};
+    use std::{collections::HashMap, sync::atomic::Ordering};
+
     use http::StatusCode;
-    use std::collections::HashMap;
-    use std::sync::atomic::Ordering;
+
+    use super::{super::parties::test_support::stub_peer, *};
+    use crate::{
+        config::{NoiseRetryConfig, Peer},
+        db::{MIGRATOR, schema::Commitable},
+    };
 
     /// A refusing peer stays `HandshakeFailed` either way. Only a refusal on
     /// another wire version carries a byte, so the hover can tell the two

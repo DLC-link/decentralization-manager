@@ -3,14 +3,13 @@
 
 use actix_web::{HttpResponse, web};
 
+use super::audit::record_refusal;
 use crate::{
     config::NodeConfig,
     server::{
         AppState, middleware::TenantKey, tenant_call_audit::TenantEndpoint, types::ErrorResponse,
     },
 };
-
-use super::audit::record_refusal;
 
 /// Refuse a key that is not an operator key on a party whose namespace is
 /// this node's own.
@@ -80,13 +79,15 @@ mod tests {
     use serde_json::{Value, json};
     use sqlx::SqlitePool;
 
-    use super::super::{
-        tenant_acs_import, tenant_acs_snapshot, tenant_add_hosts_authorize,
-        tenant_add_hosts_execute, tenant_add_hosts_publish, tenant_add_hosts_stage,
-        tenant_local_party_adopt_execute, tenant_local_party_adopt_prepare,
-        tenant_threshold_authorize, tenant_threshold_execute, tenant_unhost,
+    use super::{
+        super::{
+            tenant_acs_import, tenant_acs_snapshot, tenant_add_hosts_authorize,
+            tenant_add_hosts_execute, tenant_add_hosts_publish, tenant_add_hosts_stage,
+            tenant_local_party_adopt_execute, tenant_local_party_adopt_prepare,
+            tenant_threshold_authorize, tenant_threshold_execute, tenant_unhost,
+        },
+        *,
     };
-    use super::*;
     use crate::{
         canton_id::CantonId,
         db::MIGRATOR,

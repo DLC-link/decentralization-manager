@@ -1,7 +1,9 @@
 //! Domain-separated authorization for an add-party owner claim.
 
-use canton_proto_rs::com::digitalasset::canton::crypto::v30::{SigningKeySpec, SigningPublicKey};
-use canton_proto_rs::com::digitalasset::canton::protocol::v30::enums::ParticipantPermission;
+use canton_proto_rs::com::digitalasset::canton::{
+    crypto::v30::{SigningKeySpec, SigningPublicKey},
+    protocol::v30::enums::ParticipantPermission,
+};
 use p256::{
     ecdsa::{DerSignature, VerifyingKey, signature::Verifier},
     pkcs8::DecodePublicKey,
@@ -116,18 +118,19 @@ pub async fn create(
     dns: &[u8],
     p2p: &[u8],
 ) -> Result<OwnerProof> {
+    use canton_proto_rs::com::digitalasset::canton::{
+        crypto::admin::v30::{
+            ListKeysFilters, ListMyKeysRequest, vault_service_client::VaultServiceClient,
+        },
+        protocol::v30::SignedTopologyTransaction,
+    };
+
     use crate::{
         signing::{PreparedTransactionHash, SigningKeyContext, select_signer},
         workflow::{
             onboarding::steps::proposals::create::decode_keys_payload,
             storage::{WorkflowStorage, artifact_kinds},
         },
-    };
-    use canton_proto_rs::com::digitalasset::canton::{
-        crypto::admin::v30::{
-            ListKeysFilters, ListMyKeysRequest, vault_service_client::VaultServiceClient,
-        },
-        protocol::v30::SignedTopologyTransaction,
     };
     let participant = config.participant_id().to_string();
     let keys = storage
@@ -282,8 +285,9 @@ pub async fn record_saved(
     run: &str,
     add: &super::AddPartyConfig,
 ) -> Result {
-    use crate::workflow::storage::{WorkflowStorage, artifact_kinds};
     use canton_proto_rs::com::digitalasset::canton::protocol::v30::SignedTopologyTransaction;
+
+    use crate::workflow::storage::{WorkflowStorage, artifact_kinds};
     if add.owner_proof.is_none() {
         return Ok(());
     }
@@ -307,8 +311,9 @@ pub async fn record_coordinator(
     run: &str,
     add: &super::AddPartyConfig,
 ) -> Result {
-    use crate::workflow::storage::{WorkflowStorage, artifact_kinds};
     use canton_proto_rs::com::digitalasset::canton::protocol::v30::SignedTopologyTransaction;
+
+    use crate::workflow::storage::{WorkflowStorage, artifact_kinds};
     if add.owner_proof.is_none() {
         return Ok(());
     }
@@ -327,8 +332,9 @@ pub async fn record_coordinator(
 
 #[cfg(test)]
 mod tests {
-    use super::*;
     use ed25519_dalek::{Signer, SigningKey};
+
+    use super::*;
 
     #[test]
     fn large_transactions_keep_statement_below_kms_limit() {

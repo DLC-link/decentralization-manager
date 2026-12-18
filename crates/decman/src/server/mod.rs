@@ -51,11 +51,6 @@ mod serde_snapshots;
 pub(crate) mod health;
 pub(crate) mod peer_status;
 
-pub(crate) use package_inventory::fetch_vetted_package_ids;
-#[cfg(test)]
-pub(crate) use peer_listener::validate_add_party_receipt;
-pub(crate) use queries::compare_versions;
-
 // Reached externally as `dec_party_manager::server::NodeConfigResponse` by the
 // `gen-types` binary (a separate crate from this lib), so it must stay `pub`.
 pub use handlers::NodeConfigResponse;
@@ -64,7 +59,6 @@ pub(crate) use handlers::tenant_acs_import as test_tenant_acs_import;
 pub(crate) use handlers::{CoordinatorRequest, mark_run_failed, refresh_cached_owner_keys};
 #[cfg(test)]
 pub(crate) use middleware::AuthMiddleware as TestAuthMiddleware;
-pub(crate) use types::*;
 // These wire DTOs are likewise reached externally as `dec_party_manager::server::…`,
 // by `gen-types` (TS generation) and, for `GovernanceResponse`, by the integration
 // tests under `tests/` — both are separate crates that can only see `pub` items.
@@ -73,12 +67,18 @@ pub use node_health::{
     ComponentHealth, ComponentState, LinkHealth, NodeHealthResponse, NodeHealthStatus,
     ParticipantHealth, SynchronizerHealth, TopologyQueues,
 };
+pub(crate) use package_inventory::fetch_vetted_package_ids;
+#[cfg(test)]
+pub(crate) use peer_listener::validate_add_party_receipt;
+pub(crate) use queries::compare_versions;
+use recovery::recover_in_progress_workflows;
 pub(crate) use recovery::{mark_failed_via_pool, refire_peer, respawn_coordinator};
-pub use startup::{metrics_server, start_server};
 // The DAR upload tests build the API's JSON settings through crate::server.
 #[cfg(test)]
 pub(crate) use startup::{MAX_REQUEST_BODY, json_config};
+pub use startup::{metrics_server, start_server};
 pub use state::AppState;
+pub(crate) use types::*;
 pub use types::{
     AcceptTransferDetails, ActionType, AppRewardBeneficiary, BillingParams, BurnRequestsResponse,
     ConfirmActionRequest, CredentialOfferInfo, CredentialOffersResponse, DomainConfirmation,
@@ -88,5 +88,3 @@ pub use types::{
     TokenRequestInfo, TransferInstructionInfo, TransferInstructionStatus,
     TransferInstructionsResponse, TransferProposalDetails,
 };
-
-use recovery::recover_in_progress_workflows;

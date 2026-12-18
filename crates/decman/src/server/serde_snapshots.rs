@@ -7,31 +7,36 @@ use common::api::{
     Claim, InstrumentAllowance, InstrumentId, InstrumentIdentifier, InstrumentIssuerCredentials,
     PartyCredentialRequirement, RequiredClaim,
 };
-use decman_lib::catalog::proposals::core::GenericVote;
-use decman_lib::catalog::proposals::credential::{
-    AcceptFreeCredential, AcceptPaidCredential, OfferFreeCredential, OfferPaidCredential,
+use decman_lib::catalog::{
+    proposals::{
+        core::GenericVote,
+        credential::{
+            AcceptFreeCredential, AcceptPaidCredential, OfferFreeCredential, OfferPaidCredential,
+        },
+        custody::{AcceptTransfer, SetupCcPreapproval, SetupTokenPreapproval, Transfer},
+        rewards::{
+            AcceptExternalPartySetup, RevokeCouponReassignmentDelegation,
+            SetupCouponReassignmentDelegation, SetupMintingDelegation,
+        },
+        utility::{
+            AcceptBurnRequest, AcceptMintRequest, Burn, CreateDelegatedBatchedMarkersProxy,
+            CreateProviderConfiguration, CreateProviderServiceRequest,
+            CreateRegistrarServiceRequest, CreateTransferRule, CreateUserServiceRequest, Mint,
+            OffboardInstrumentIssuers, OnboardInstrumentIssuers, OnboardRegistrar,
+            ProvisionInstrument, ProvisionProviderService, RequestDevNetFeaturedAppRight,
+            SetEnableResultContracts, SetProviderAppRewardBeneficiaries, SetupUtility,
+            UpdateInstrumentConfiguration,
+        },
+    },
+    types::{AppTransferContextInput, RewardBeneficiary},
 };
-use decman_lib::catalog::proposals::custody::{
-    AcceptTransfer, SetupCcPreapproval, SetupTokenPreapproval, Transfer,
-};
-use decman_lib::catalog::proposals::rewards::{
-    AcceptExternalPartySetup, RevokeCouponReassignmentDelegation,
-    SetupCouponReassignmentDelegation, SetupMintingDelegation,
-};
-use decman_lib::catalog::proposals::utility::{
-    AcceptBurnRequest, AcceptMintRequest, Burn, CreateDelegatedBatchedMarkersProxy,
-    CreateProviderConfiguration, CreateProviderServiceRequest, CreateRegistrarServiceRequest,
-    CreateTransferRule, CreateUserServiceRequest, Mint, OffboardInstrumentIssuers,
-    OnboardInstrumentIssuers, OnboardRegistrar, ProvisionInstrument, ProvisionProviderService,
-    RequestDevNetFeaturedAppRight, SetEnableResultContracts, SetProviderAppRewardBeneficiaries,
-    SetupUtility, UpdateInstrumentConfiguration,
-};
-use decman_lib::catalog::types::{AppTransferContextInput, RewardBeneficiary};
 
-use crate::canton_id::CantonId;
-use crate::server::types::{
-    ActionType, AppRewardBeneficiary, BillingParams, DomainGovernanceAction, GovernanceAction,
-    ProposalType, StuckReason,
+use crate::{
+    canton_id::CantonId,
+    server::types::{
+        ActionType, AppRewardBeneficiary, BillingParams, DomainGovernanceAction, GovernanceAction,
+        ProposalType, StuckReason,
+    },
 };
 
 fn cid(prefix: &str) -> CantonId {

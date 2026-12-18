@@ -1,8 +1,7 @@
 //! The clap arguments and subcommands of every command group except
 //! governance.
 
-use std::path::PathBuf;
-use std::time::Duration;
+use std::{path::PathBuf, time::Duration};
 
 use clap::{Args, Subcommand, ValueEnum};
 

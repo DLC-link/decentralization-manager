@@ -5,14 +5,19 @@ use std::collections::HashSet;
 
 use ratatui::widgets::TableState;
 
-use crate::api::party_name;
-
-use crate::app::forms::validate_prefix;
-use crate::app::overlay::{ChangeThresholdForm, KickCandidate, MemberChange, MemberChangeForm};
-use crate::app::overlay::{OnboardForm, Overlay, PeerChoice, RotateKeyForm};
-use crate::app::state::App;
-use crate::app::tabs::filter_parties;
-use crate::app::worker::Request;
+use crate::{
+    api::party_name,
+    app::{
+        forms::validate_prefix,
+        overlay::{
+            ChangeThresholdForm, KickCandidate, MemberChange, MemberChangeForm, OnboardForm,
+            Overlay, PeerChoice, RotateKeyForm,
+        },
+        state::App,
+        tabs::filter_parties,
+        worker::Request,
+    },
+};
 
 /// Shown when a form must exclude this node but its identity is not known yet.
 const STILL_RESOLVING_SELF: &str = "Still resolving this node's identity — try again in a moment.";
@@ -345,14 +350,20 @@ impl App {
 mod tests {
     use std::sync::mpsc::{self, Receiver};
 
-    use common::canton_id::CantonId;
-    use common::types::{DecentralizedParty, ParticipantInfo, Permission};
+    use common::{
+        canton_id::CantonId,
+        types::{DecentralizedParty, ParticipantInfo, Permission},
+    };
     use ratatui::crossterm::event::{KeyCode, KeyEvent};
 
-    use crate::api::PeerView;
-    use crate::app::overlay::{KickCandidate, MemberChange, MemberChangeForm, Overlay};
-    use crate::app::state::App;
-    use crate::app::worker::Request;
+    use crate::{
+        api::PeerView,
+        app::{
+            overlay::{KickCandidate, MemberChange, MemberChangeForm, Overlay},
+            state::App,
+            worker::Request,
+        },
+    };
 
     const NS: &str = "1220c4010d6883f367c7f45d55b2449501620130f9b21e96379f17dea455ac7a5892";
 

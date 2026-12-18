@@ -22,8 +22,8 @@ use crate::{
     error::Result,
     utils::{self, get_synchronizer_id},
     workflow::{
-        party_replication::ReplicationTarget,
-        party_replication::onboarding_flag::has_onboarding_marker, topology,
+        party_replication::{ReplicationTarget, onboarding_flag::has_onboarding_marker},
+        topology,
     },
 };
 

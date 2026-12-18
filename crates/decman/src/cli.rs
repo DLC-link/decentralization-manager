@@ -2,10 +2,8 @@ mod apply;
 
 use std::path::PathBuf;
 
-use clap::Subcommand;
-
 pub use clap::Parser;
-
+use clap::Subcommand;
 use dec_party_manager::config::Network;
 
 fn parse_positive_usize(s: &str) -> std::result::Result<usize, String> {

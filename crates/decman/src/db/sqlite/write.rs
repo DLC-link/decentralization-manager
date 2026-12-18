@@ -2,13 +2,16 @@
 
 use sqlx::{SqliteConnection, SqlitePool};
 
-use crate::db::{
-    rows::{OwnerKeyRefusal, PendingInvitationRow},
-    schema::{Commitable, SchemaWrite},
-};
-use crate::{canton_id::CantonId, error::Result, server::PendingInvitation};
-
 use super::tx::PURGE_RUNNING_SQL;
+use crate::{
+    canton_id::CantonId,
+    db::{
+        rows::{OwnerKeyRefusal, PendingInvitationRow},
+        schema::{Commitable, SchemaWrite},
+    },
+    error::Result,
+    server::PendingInvitation,
+};
 
 impl SchemaWrite for SqlitePool {
     type Transaction = sqlx::Transaction<'static, sqlx::Sqlite>;

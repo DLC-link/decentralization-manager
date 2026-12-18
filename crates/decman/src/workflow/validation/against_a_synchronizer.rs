@@ -23,9 +23,8 @@ use crate::{
     },
     utils,
     workflow::{
-        onboarding::{
-            steps::generate_keys::encode_keys_payload,
-            steps::proposals::create::compute_decentralized_namespace,
+        onboarding::steps::{
+            generate_keys::encode_keys_payload, proposals::create::compute_decentralized_namespace,
         },
         storage::{WorkflowStorage, artifact_kinds, identity_kinds},
     },

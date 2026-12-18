@@ -4,17 +4,16 @@ use std::collections::HashSet;
 
 use anyhow::Context;
 use base64::Engine;
-
 use canton_proto_rs::com::daml::ledger::api::v2::{CreatedEvent, DisclosedContract, value};
 use decman_lib::framework::record::{
     extract_contract_id, field_contract_id, field_record, record_field,
 };
 
-use crate::server::handlers::token_standard::{AmuletRulesContract, fetch_amulet_rules};
 use crate::{
     config::NodeConfig,
     error::Result,
     server::{
+        handlers::token_standard::{AmuletRulesContract, fetch_amulet_rules},
         scan::{self, OpenMiningRound, ScanNotConfigured},
         transfer_context::{
             amulet_transfer_admin, cc_transfer_disclosures, to_proto_disclosed_contracts,
@@ -203,19 +202,17 @@ fn open_round_disclosure(pinned: &str, rounds: &[OpenMiningRound]) -> Result<Dis
 
 #[cfg(test)]
 mod paid_accept_disclosure_tests {
-    use decman_lib::catalog::types::AppTransferContextInput;
-    use decman_lib::framework::DamlProtoEncode;
+    use actix_web::http::StatusCode;
+    use decman_lib::{
+        catalog::{proposals::credential::AcceptPaidCredential, types::AppTransferContextInput},
+        framework::DamlProtoEncode,
+    };
     use wiremock::{
         Mock, MockServer, ResponseTemplate,
         matchers::{method, path},
     };
 
-    use super::*;
-    use decman_lib::catalog::proposals::credential::AcceptPaidCredential;
-
-    use actix_web::http::StatusCode;
-
-    use super::super::actions::execute_failure;
+    use super::{super::actions::execute_failure, *};
     use crate::server::scan::ScanRefused;
 
     const ROUNDS: &str = include_str!("../../testdata/scan/open_and_issuing_mining_rounds.json");

@@ -71,11 +71,6 @@ use canton_proto_rs::com::{
         topology::admin::v30::{AuthorizeRequest, authorize_request},
     },
 };
-use serde_json::{Value, json};
-use tokio::process::Command as ProcessCommand;
-use tracing::info;
-use uuid::Uuid;
-
 use dec_party_manager::{
     canton_id::CantonId,
     config::NodeConfig,
@@ -87,6 +82,10 @@ use dec_party_manager::{
     },
 };
 use decman_wallet::ExternalKeyPair;
+use serde_json::{Value, json};
+use tokio::process::Command as ProcessCommand;
+use tracing::info;
+use uuid::Uuid;
 
 use crate::common::{
     Fixture, TestTarget,

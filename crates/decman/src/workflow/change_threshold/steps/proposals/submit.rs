@@ -13,8 +13,7 @@ use crate::{
     error::Result,
     utils,
     workflow::{
-        change_threshold::ARTIFACTS,
-        change_threshold::ChangeThresholdConfig,
+        change_threshold::{ARTIFACTS, ChangeThresholdConfig},
         storage::{WorkflowStorage, artifact_kinds},
         thresholds::PartyThresholds,
         topology::{self, PollText, Polled},

@@ -3,9 +3,7 @@ use std::path::PathBuf;
 use anyhow::{Context, Result};
 use clap::{Args, Parser};
 
-use crate::api::AuthSettings;
-use crate::command::Command;
-use crate::config::password_source;
+use crate::{api::AuthSettings, command::Command, config::password_source};
 
 /// Command-line / environment configuration for decman-cli.
 ///
