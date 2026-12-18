@@ -13,6 +13,9 @@ const RESPONSE_FRAME = 'SPLICE_WALLET_RESPONSE'
 /** The message type of a list of base64 topology transactions. */
 export const TOPOLOGY_MESSAGE_TYPE = 'canton-topology-transactions'
 
+/** The message type of one base64 prepared transaction of a shared party. */
+export const PREPARED_TRANSACTION_MESSAGE_TYPE = 'canton-prepared-transaction'
+
 export const WALLET_ERROR = { userRejected: 4001, unauthorized: 4100, unsupported: 4200, disconnected: 4900 } as const
 const INTERNAL_ERROR = -32603
 
@@ -162,6 +165,25 @@ export async function signTopologyTransactions(extension: WalletExtension, trans
   const result = await walletRequest(extension, 'signMessage', {
     message: transactions,
     messageType: TOPOLOGY_MESSAGE_TYPE,
+  })
+  return base64ToHex(isRecord(result) ? result.signature : undefined, 64, 'a signature')
+}
+
+/**
+ * Asks the wallet to sign a shared party's prepared transaction as one of its
+ * owners. The wallet decodes the transaction, shows it, computes its hash
+ * with `hashingSchemeVersion` and signs that hash. It does not submit the
+ * transaction. Returns the 64-byte Ed25519 signature as hex.
+ */
+export async function signPreparedTransaction(
+  extension: WalletExtension,
+  preparedTransaction: string,
+  hashingSchemeVersion: string,
+): Promise<string> {
+  const result = await walletRequest(extension, 'signMessage', {
+    message: preparedTransaction,
+    messageType: PREPARED_TRANSACTION_MESSAGE_TYPE,
+    hashingSchemeVersion,
   })
   return base64ToHex(isRecord(result) ? result.signature : undefined, 64, 'a signature')
 }

@@ -20,18 +20,19 @@ import {
   type PartyPlan,
   type PartyProposal,
   type ProposalChoice,
-  type ProposalSignature,
 } from './checks'
 import { shortHex } from './format'
 import * as ledger from './ledger'
 import {
   getSnapshot,
   hostReport,
+  isComplete,
   refreshProposals,
   setHostReport,
   type HostReport,
   type HostStep,
   type Proposal,
+  verifiedOwners,
 } from './proposalStore'
 import { walletFailure, type Owner } from './session'
 import { covalidatorOf } from './settings'
@@ -78,7 +79,7 @@ export function selectAccountText(owner: Owner): string {
  * another tab may have changed it. Without `connect`, a wallet that is no
  * longer connected stays so, and the user sees no prompt.
  */
-async function ownerWallet(
+export async function ownerWallet(
   owner: Owner,
   { connect }: { connect: boolean },
 ): Promise<{ extension: WalletExtension; supportedMessageTypes: string[] }> {
@@ -150,22 +151,7 @@ export function proposalsOf(proposals: Proposal[], owner: Owner): Proposal[] {
   return proposals.filter((p) => isOwner(p.plan, owner))
 }
 
-/** The owners whose signature on the combined hash verifies. */
-export function verifiedOwners(plan: PartyPlan, onboarding: Onboarding, signatures: ProposalSignature[]): Set<string> {
-  const owners = plan.owners.map((o) => o.publicKey)
-  return new Set(
-    signatures
-      .filter((s) => owners.includes(s.publicKey))
-      .filter((s) => isValidSignature(s.publicKey, onboarding.combinedHash, s.signature))
-      .map((s) => s.publicKey),
-  )
-}
-
-/** The contract says every owner signed, and every signature verifies in the browser. */
-export function isComplete(proposal: Proposal): boolean {
-  const { plan, onboarding, signatures } = proposal
-  return proposal.completedBy !== null && verifiedOwners(plan, onboarding, signatures).size === plan.owners.length
-}
+export { isComplete, verifiedOwners }
 
 /** The contract says every owner signed, but a signature does not verify. Its party must not be used. */
 export function isInvalid(proposal: Proposal): boolean {
@@ -194,7 +180,7 @@ function checkNewPartyId(partyId: string): void {
  * Sends one command as the owner's party, through the owner's wallet, then
  * reads the proposals again. Throws the wallet's own error.
  */
-async function send(owner: Owner, command: LedgerCommand): Promise<void> {
+export async function send(owner: Owner, command: LedgerCommand): Promise<void> {
   const { extension } = await ownerWallet(owner, { connect: true })
   try {
     await walletPrepareExecuteAndWait(extension, command)
@@ -203,7 +189,7 @@ async function send(owner: Owner, command: LedgerCommand): Promise<void> {
   }
 }
 
-const refusedIn = (owner: Owner) => `You refused the transaction in ${owner.providerName}.`
+export const refusedIn = (owner: Owner) => `You refused the transaction in ${owner.providerName}.`
 
 /**
  * Checks the proposal, reads the synchronizer and its topology format from

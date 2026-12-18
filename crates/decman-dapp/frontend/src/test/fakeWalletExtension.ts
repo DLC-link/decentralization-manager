@@ -2,13 +2,14 @@
 // answers the window events and messages the way a CIP-103 wallet
 // extension's content script does. It signs with real Ed25519 keys from
 // WebCrypto, and sends ledgerApi calls to the fake participant of its node.
-import { LedgerRefusal, type FakeParticipant } from './fakeParticipants'
+import { LedgerRefusal, standInHash, type FakeParticipant } from './fakeParticipants'
 
 export const ORIGIN = 'http://localhost:5182'
 
 const REQUEST_FRAME = 'SPLICE_WALLET_REQUEST'
 const RESPONSE_FRAME = 'SPLICE_WALLET_RESPONSE'
 const TOPOLOGY_MESSAGE_TYPE = 'canton-topology-transactions'
+const PREPARED_MESSAGE_TYPE = 'canton-prepared-transaction'
 const LEDGER_API_METHODS = ['get', 'post']
 
 // Canton's hash purposes for one topology transaction and for a set of them.
@@ -24,7 +25,9 @@ export class FakeWindow extends EventTarget {
     if (targetOrigin !== '*' && targetOrigin !== this.location.origin) return
     const copy = structuredClone(data)
     setTimeout(() => {
-      this.dispatchEvent(Object.assign(new Event('message'), { data: copy, origin: this.location.origin, source: this }))
+      this.dispatchEvent(
+        Object.assign(new Event('message'), { data: copy, origin: this.location.origin, source: this }),
+      )
     }, 0)
   }
 }
@@ -72,7 +75,11 @@ async function multiTransactionHash(transactions: Uint8Array[]): Promise<Uint8Ar
   const sorted = [...new Map(hashes.map((h) => [hex(h), h])).entries()]
     .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
     .map(([, hash]) => hash)
-  return sha256(be32(MULTI_TOPOLOGY_TRANSACTION_PURPOSE), be32(sorted.length), ...sorted.flatMap((h) => [be32(h.length), h]))
+  return sha256(
+    be32(MULTI_TOPOLOGY_TRANSACTION_PURPOSE),
+    be32(sorted.length),
+    ...sorted.flatMap((h) => [be32(h.length), h]),
+  )
 }
 
 class RpcError extends Error {
@@ -97,7 +104,7 @@ export class FakeWalletExtension {
   /** The node that the wallet's gateway reaches for ledgerApi. */
   node: FakeParticipant | null = null
   connected = false
-  supportedMessageTypes = [TOPOLOGY_MESSAGE_TYPE]
+  supportedMessageTypes = [TOPOLOGY_MESSAGE_TYPE, PREPARED_MESSAGE_TYPE]
   /** The methods that the user refuses in the wallet window. */
   readonly refuse = new Set<string>()
   /** How long the wallet takes to answer each method. */
@@ -171,10 +178,13 @@ export class FakeWalletExtension {
         return { partyId: this.account.partyId, publicKey: toBase64(this.account.publicKey) }
       case 'signMessage':
         this.checkConnected()
+        if ((params as { messageType?: unknown } | undefined)?.messageType === PREPARED_MESSAGE_TYPE) {
+          return { signature: toBase64(await this.signPrepared(params)) }
+        }
         return { signature: toBase64(await this.signTopology(params)) }
       case 'ledgerApi':
         this.checkConnected()
-        return this.ledgerApi(params)
+        return await this.ledgerApi(params)
       case 'prepareExecuteAndWait':
         this.checkConnected()
         return this.execute(params)
@@ -213,8 +223,46 @@ export class FakeWalletExtension {
     return { tx: { status: 'executed', commandId, payload } }
   }
 
+  /** Whether the account's key signs for `party`, a shared party that is not the account's own. */
+  private coOwns(party: unknown): boolean {
+    return (
+      typeof party === 'string' &&
+      party !== this.account.partyId &&
+      !!this.node?.network.listsKey(party, hex(this.account.publicKey))
+    )
+  }
+
+  /**
+   * The gateway's rules for a shared party: a read names the account's own
+   * party or a party it co-owns, and a prepare or execute acts as one
+   * co-owned party.
+   */
+  private checkShared(resource: string, body: unknown): void {
+    const forbidden = () => new RpcError(4100, 'The wallet does not allow this ledger read.')
+    const b = (body ?? {}) as Record<string, unknown>
+    if (resource === '/v2/interactive-submission/prepare') {
+      if (!Array.isArray(b.actAs) || b.actAs.length !== 1 || !this.coOwns(b.actAs[0])) throw forbidden()
+    }
+    if (resource === '/v2/interactive-submission/executeAndWait') {
+      const signatures = (b.partySignatures as { signatures?: { party?: unknown }[] } | undefined)?.signatures
+      const acting = this.node?.network.prepared.get(String(b.preparedTransaction))?.party
+      if (
+        !Array.isArray(signatures) ||
+        signatures.length !== 1 ||
+        signatures[0].party !== acting ||
+        !this.coOwns(acting)
+      ) {
+        throw forbidden()
+      }
+    }
+    const filters = (body as { eventFormat?: { filtersByParty?: object } } | undefined)?.eventFormat?.filtersByParty
+    if (filters && Object.keys(filters).some((party) => party !== this.account.partyId && !this.coOwns(party))) {
+      throw forbidden()
+    }
+  }
+
   /** Checks the params as the wallet does, and passes the call to the node. */
-  private ledgerApi(params: unknown): unknown {
+  private async ledgerApi(params: unknown): Promise<unknown> {
     const p = (params ?? {}) as Record<string, unknown>
     const { requestMethod, resource, body } = p
     if (typeof requestMethod !== 'string' || typeof resource !== 'string') throw new RpcError(-32602, 'Bad params.')
@@ -224,21 +272,40 @@ export class FakeWalletExtension {
     if (body !== undefined && (typeof body !== 'object' || body === null || Array.isArray(body))) {
       throw new RpcError(-32602, 'The body is not an object.')
     }
-    if (!LEDGER_API_METHODS.includes(requestMethod)) throw new RpcError(4100, 'The wallet does not allow this ledger read.')
-    // The gateway reads contracts only for the wallet's own party.
-    const filters = (body as { eventFormat?: { filtersByParty?: object } } | undefined)?.eventFormat?.filtersByParty
-    if (filters && Object.keys(filters).some((party) => party !== this.account.partyId)) {
+    if (!LEDGER_API_METHODS.includes(requestMethod))
       throw new RpcError(4100, 'The wallet does not allow this ledger read.')
-    }
+    this.checkShared(resource, body)
     if (!this.node) throw new RpcError(-32603, 'Something went wrong in the wallet.')
     try {
-      return this.node.handle(requestMethod.toUpperCase(), resource, body)
+      return await this.node.handle(requestMethod.toUpperCase(), resource, body)
     } catch (e) {
       if (!(e instanceof LedgerRefusal)) throw e
       // The wallet keeps the participant's answer as the error's data.
       if (e.status >= 400 && e.status < 500) throw new RpcError(-32602, 'The ledger refused the read.', e.answer)
       throw new RpcError(-32603, 'Something went wrong in the wallet.', e.answer)
     }
+  }
+
+  /**
+   * Signs a shared party's prepared transaction, as the wallet's W2 signing
+   * does. The wallet computes the hash from the bytes and never takes one
+   * from the site. It refuses a transaction of the account's own party.
+   */
+  private async signPrepared(params: unknown): Promise<Uint8Array> {
+    const p = (params ?? {}) as Record<string, unknown>
+    if (!this.supportedMessageTypes.includes(PREPARED_MESSAGE_TYPE))
+      throw new RpcError(4200, 'Message type not supported.')
+    const allowed = ['message', 'messageType', 'hashingSchemeVersion']
+    if (Object.keys(p).some((key) => !allowed.includes(key)) || typeof p.message !== 'string') {
+      throw new RpcError(-32602, 'Bad params.')
+    }
+    const acting = this.node?.network.prepared.get(p.message)?.party
+    if (acting === this.account.partyId) throw new RpcError(-32602, 'The transaction acts as your own party.')
+    const hash = await standInHash(fromBase64(p.message))
+    const { privateKey } = (this.signingAccount ?? this.account).keys
+    const signature = new Uint8Array(await crypto.subtle.sign({ name: 'Ed25519' }, privateKey, hash))
+    this.signatures.push(signature)
+    return signature
   }
 
   private async signTopology(params: unknown): Promise<Uint8Array> {
