@@ -78,11 +78,11 @@ const NAMESPACE_THRESHOLD: u32 = 3;
 const CONFIRMATION_THRESHOLD: u32 = 1;
 
 const ALLOCATE: &str = "/v2/parties/external/allocate";
-const PREPARE: &str = "/v2/interactive-submission/prepare";
-const EXECUTE: &str = "/v2/interactive-submission/executeAndWait";
+pub(crate) const PREPARE: &str = "/v2/interactive-submission/prepare";
+pub(crate) const EXECUTE: &str = "/v2/interactive-submission/executeAndWait";
 
 /// The `SigningRequest` package. Only the owners' participants get it.
-const PROPOSAL_DAR: &str = "canton-signature-request-0.1.0.dar";
+pub(crate) const PROPOSAL_DAR: &str = "canton-signature-request-0.1.0.dar";
 
 /// The ledger user of the localnet token, which acts for each owner's party.
 const LEDGER_USER: &str = "ledger-api-user";
@@ -93,16 +93,16 @@ const DEADLINE_DAYS: i64 = 7;
 /// A participant cannot prepare a transaction until it knows every
 /// stakeholder's participant and that participant's vetted package, which
 /// other participants announce on the synchronizer.
-const PREPARE_PATIENCE: Duration = Duration::from_secs(60);
+pub(crate) const PREPARE_PATIENCE: Duration = Duration::from_secs(60);
 
 /// An owner: its key, the one-key party that the key controls, and the
 /// participant that hosts that party.
-struct Owner {
-    key: ExternalKeyPair,
-    party: String,
-    participant: String,
+pub(crate) struct Owner {
+    pub(crate) key: ExternalKeyPair,
+    pub(crate) party: String,
+    pub(crate) participant: String,
     /// The JSON Ledger API port of the owner's participant.
-    port: u16,
+    pub(crate) port: u16,
 }
 
 /// The last proposal contract that an owner read: its id and its arguments.
@@ -561,7 +561,7 @@ async fn expect_refusal(
 }
 
 /// The one synchronizer the participant on `port` is connected to.
-async fn connected_synchronizer(f: &Fixture, port: u16) -> anyhow::Result<String> {
+pub(crate) async fn connected_synchronizer(f: &Fixture, port: u16) -> anyhow::Result<String> {
     let answer: Value = f
         .get_json(port, "/v2/state/connected-synchronizers")
         .await?;
@@ -578,7 +578,7 @@ async fn connected_synchronizer(f: &Fixture, port: u16) -> anyhow::Result<String
 }
 
 /// The topology format P1 writes, read the way the dApp reads it.
-async fn probe_format(
+pub(crate) async fn probe_format(
     f: &Fixture,
     synchronizer_id: &str,
     owner: &ExternalKeyPair,
@@ -595,7 +595,10 @@ async fn probe_format(
     Ok(topology_format_of_generated(&answer)?)
 }
 
-fn sign(owner: &ExternalKeyPair, onboarding: &Onboarding) -> anyhow::Result<OwnerSignature> {
+pub(crate) fn sign(
+    owner: &ExternalKeyPair,
+    onboarding: &Onboarding,
+) -> anyhow::Result<OwnerSignature> {
     let message = hex::decode(&onboarding.combined_hash)?;
     Ok(OwnerSignature {
         public_key: hex::encode(owner.public_key_bytes()),
@@ -606,7 +609,7 @@ fn sign(owner: &ExternalKeyPair, onboarding: &Onboarding) -> anyhow::Result<Owne
 /// Allocates a one-key external party for `key` on the participant at
 /// `port`, as a wallet does: the participant builds the topology, and the key
 /// signs its multi-hash.
-async fn allocate_owner_party(
+pub(crate) async fn allocate_owner_party(
     f: &Fixture,
     port: u16,
     synchronizer_id: &str,
@@ -643,7 +646,7 @@ async fn allocate_owner_party(
 }
 
 /// A signature by `key` over `message`, in the JSON Ledger API's form.
-fn signature_by(key: &ExternalKeyPair, message: &[u8]) -> Value {
+pub(crate) fn signature_by(key: &ExternalKeyPair, message: &[u8]) -> Value {
     json!({
         "format": "SIGNATURE_FORMAT_CONCAT",
         "signature": key.sign_b64(message),
@@ -670,7 +673,7 @@ fn prepare_request(owner: &Owner, command: &Value) -> Value {
 /// Runs `command` as `owner`'s party, as the owner's wallet does: the
 /// owner's participant prepares the transaction, the owner's key signs its
 /// hash, and the participant executes it.
-async fn submit_as(f: &Fixture, owner: &Owner, command: &Value) -> anyhow::Result<()> {
+pub(crate) async fn submit_as(f: &Fixture, owner: &Owner, command: &Value) -> anyhow::Result<()> {
     let started = Instant::now();
     let prepared: PreparedSubmission = loop {
         let request = prepare_request(owner, command);
@@ -794,7 +797,7 @@ fn sign_command(owner: &Owner, found: &Found) -> anyhow::Result<Value> {
 }
 
 /// Sends an allocate body and keeps the participant's error text.
-async fn allocate_on(f: &Fixture, port: u16, body: &Value) -> anyhow::Result<()> {
+pub(crate) async fn allocate_on(f: &Fixture, port: u16, body: &Value) -> anyhow::Result<()> {
     let (status, text) = f.post_expect_status(port, ALLOCATE, body).await?;
     anyhow::ensure!(
         status.is_success(),
