@@ -3,6 +3,7 @@ import { useEffect, useState } from 'react'
 import { partyHint, shortUid } from './format'
 import { hasSigned, isComplete, isExpired, pollLedger, proposalsOf } from './onboarding'
 import { useSnapshot } from './proposalStore'
+import { ConnectedDapps } from './pages/ConnectedDapps'
 import { NewParty } from './pages/NewParty'
 import { Login } from './pages/Login'
 import { Parties, PartyDetail } from './pages/Parties'
@@ -12,6 +13,7 @@ import { SigningInfo } from './pages/SigningInfo'
 import { loadOwner, logOut, type Owner } from './session'
 import { clearCovalidators } from './settings'
 import { Avatar, Icon, type IconName } from './ui'
+import { useWalletConnect, useWalletConnectState } from './walletconnect/useWalletConnect'
 
 // While the tab is visible, it checks this often whether the ledger moved,
 // whether its owner's node has a part to take, and whether a host took it.
@@ -84,6 +86,7 @@ const TITLES: Record<string, string> = {
   proposals: 'Proposals',
   parties: 'Parties',
   settings: 'Settings',
+  dapps: 'Connected dApps',
 }
 
 export function App() {
@@ -91,6 +94,8 @@ export function App() {
   const notice = useOwnHosting(owner)
   const { proposals, possiblyTruncated } = useSnapshot()
   const [route, navigate] = useHashRoute()
+  const wc = useWalletConnect(owner)
+  const wcState = useWalletConnectState(wc)
   if (!owner) return <Login onLoggedIn={setOwner} />
 
   const mine = proposalsOf(proposals, owner)
@@ -104,6 +109,7 @@ export function App() {
     ['new', 'New party', 'plus', 0],
     ['proposals', 'Proposals', 'signature', toSign],
     ['parties', 'Parties', 'party', parties],
+    ['dapps', 'Connected dApps', 'wallet', wcState.proposals.length],
     ['settings', 'Settings', 'gear', 0],
   ]
 
@@ -182,6 +188,7 @@ export function App() {
           {route === 'parties' && <Parties owner={owner} onOpenParty={openParty} />}
           {route.startsWith('party/') && <PartyDetail owner={owner} partyId={route.slice('party/'.length)} />}
           {route === 'settings' && <Settings />}
+          {route === 'dapps' && <ConnectedDapps owner={owner} wc={wc} />}
         </div>
       </div>
     </div>
