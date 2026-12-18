@@ -800,3 +800,9 @@ button.tile:hover:not(:disabled) {
 .pair input {
   flex: 1;
 }
+
+/* Short cells keep their words whole. Long ids still wrap anywhere. */
+td.short {
+  overflow-wrap: normal;
+  white-space: nowrap;
+}
