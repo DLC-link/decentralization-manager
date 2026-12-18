@@ -1,18 +1,24 @@
 // The DecMan dApp as a party's wallet over WalletConnect. A fake WalletKit
-// stands in for the relay and the dApp at its other end.
+// stands in for the relay and the dApp at its other end. Reads go through
+// the fake wallet extension to a fake participant.
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest'
 
+import { throughWallet } from '../ledger'
 import { DAPP, SDK_NAMESPACES } from '../test/dappSdk'
+import { FakeNetwork, FakeParticipant } from '../test/fakeParticipants'
+import { FakeWalletExtension, FakeWindow, memoryStorage, newAccount } from '../test/fakeWalletExtension'
 import { FakeWalletKit } from '../test/fakeWalletKit'
-import { memoryStorage } from '../test/fakeWalletExtension'
+import { findWalletExtension } from '../walletExtension'
 import { WalletConnectController } from './controller'
 import { History } from './history'
 import { accountOf } from './protocol'
 
 const PARTY = `shared::1220${'5e'.repeat(32)}`
+const OTHER = `someone::1220${'0f'.repeat(32)}`
 const OWNER = `alice::1220${'a1'.repeat(32)}`
 
 let kit: FakeWalletKit
+let node: FakeParticipant
 let history: History
 let controller: WalletConnectController
 
@@ -20,6 +26,11 @@ function newController(deps: Partial<ConstructorParameters<typeof WalletConnectC
   return new WalletConnectController({
     startWalletKit: async () => kit,
     lockTab: async () => () => {},
+    ownerNode: async () => {
+      const extension = await findWalletExtension('test-wallet')
+      if (!extension) throw new Error('The fake wallet extension did not announce itself.')
+      return throughWallet(extension)
+    },
     history,
     origin: 'https://decman.example',
     ...deps,
@@ -27,7 +38,13 @@ function newController(deps: Partial<ConstructorParameters<typeof WalletConnectC
 }
 
 beforeEach(async () => {
+  const win = new FakeWindow()
+  vi.stubGlobal('window', win)
   vi.stubGlobal('localStorage', memoryStorage())
+  node = new FakeParticipant(new FakeNetwork(), `alice-node::1220${'a1'.repeat(32)}`)
+  const wallet = new FakeWalletExtension(win, 'test-wallet', 'Test Wallet', await newAccount('alice'))
+  wallet.node = node
+  wallet.connected = true
   kit = new FakeWalletKit()
   history = new History(OWNER)
   controller = newController()
@@ -124,6 +141,41 @@ describe('reads', () => {
       jsonrpc: '2.0',
       result: expect.objectContaining({ partyId: PARTY, primary: true, publicKey: '', networkId: 'canton:devnet' }),
     })
+  })
+
+  test("sends a read to the owner's node through the owner's wallet", async () => {
+    const topic = await connect()
+    const id = await kit.request(topic, 'canton_ledgerApi', { requestMethod: 'get', resource: '/v2/state/ledger-end' })
+
+    expect(kit.answerTo(id)).toEqual({ id, jsonrpc: '2.0', result: { offset: 0 } })
+    expect(node.requests).toEqual([{ method: 'GET', path: '/v2/state/ledger-end' }])
+  })
+
+  test("passes on the owner's wallet's refusal of a read as the party", async () => {
+    // The wallet's gateway reads contracts only for the wallet's own party.
+    const topic = await connect()
+    const id = await kit.request(topic, 'canton_ledgerApi', {
+      requestMethod: 'post',
+      resource: '/v2/state/active-contracts',
+      body: { eventFormat: { filtersByParty: { [PARTY]: {} } }, activeAtOffset: 0 },
+    })
+
+    expect(kit.answerTo(id)).toMatchObject({
+      error: { code: -32603, message: expect.stringContaining('does not allow this ledger read') },
+    })
+    expect(node.requests).toEqual([])
+  })
+
+  test("refuses a read as another party, and the owner's node never sees it", async () => {
+    const topic = await connect()
+    const id = await kit.request(topic, 'canton_ledgerApi', {
+      requestMethod: 'post',
+      resource: '/v2/state/active-contracts',
+      body: { eventFormat: { filtersByParty: { [OTHER]: {} } } },
+    })
+
+    expect(kit.answerTo(id)).toMatchObject({ error: { code: 4100 } })
+    expect(node.requests).toEqual([])
   })
 
   test('refuses a request on another chain than the connection', async () => {
