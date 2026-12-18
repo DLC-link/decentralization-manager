@@ -683,6 +683,171 @@ mod launch_tests {
         a_failed_invite_fails_the_run_in(pool, StatusOrder::RowFirstLockingEachAlone).await
     }
 
+    /// What a reader sees of a failed invite while the task's run-row write
+    /// waits on the database.
+    #[derive(Debug, PartialEq)]
+    struct WhileTheRowWaits {
+        /// The status in memory, or `None` while the task holds its lock.
+        status: Option<WorkflowProgress>,
+        /// The error in memory, or `None` while the task holds its lock.
+        error: Option<Option<String>>,
+        /// Whether the run row still has the status it had before the launch.
+        row_unchanged: bool,
+    }
+
+    /// Fail the invites while a second connection holds a write transaction,
+    /// so the task's run-row write waits. Return what a reader sees then.
+    /// After the transaction ends, the run must end failed in memory and in
+    /// its row.
+    ///
+    /// The test runtime runs the task on this thread. The task logs the
+    /// invite failure and then runs without a pause up to its first wait,
+    /// which is the row write. So once the log line shows, the task waits
+    /// on the row write.
+    async fn seen_while_the_row_waits(
+        pool: SqlitePool,
+        order: StatusOrder,
+    ) -> anyhow::Result<WhileTheRowWaits> {
+        const ROW_STATUS: &str =
+            "SELECT CAST(status AS TEXT) FROM workflow_runs WHERE instance_name = ?1";
+        let logs = CapturedLogs::default();
+        let _default = tracing::subscriber::set_default(logs.subscriber());
+        let node = test_node(pool.clone(), &pid(1)?).await?;
+        let instance = registered_run(&pool, &node.data).await?;
+        let mut writer = pool.acquire().await?;
+        let before: String = sqlx::query_scalar(ROW_STATUS)
+            .bind(RUN)
+            .fetch_one(&mut *writer)
+            .await?;
+        sqlx::query("BEGIN IMMEDIATE").execute(&mut *writer).await?;
+
+        launch_coordinator(
+            &node.data,
+            &instance,
+            request(),
+            None,
+            Box::pin(async { Err(anyhow::anyhow!("no route to the peers")) }),
+            RunEnd {
+                order,
+                log: run_log!(),
+                after_success: None,
+            },
+        )
+        .await;
+        let here = module_path!();
+        let failed = format!("ERROR {here}: Failed to send DARs invites: no route to the peers");
+        let mut logged = false;
+        for _ in 0..200 {
+            if logs.lines_at(here)?.contains(&failed) {
+                logged = true;
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        anyhow::ensure!(logged, "the task did not log the invite failure");
+
+        let row: String = sqlx::query_scalar(ROW_STATUS)
+            .bind(RUN)
+            .fetch_one(&mut *writer)
+            .await?;
+        let seen = WhileTheRowWaits {
+            status: instance.http.status.try_read().ok().map(|status| *status),
+            error: instance
+                .http
+                .error
+                .try_read()
+                .ok()
+                .map(|error| error.clone()),
+            row_unchanged: row == before,
+        };
+        sqlx::query("ROLLBACK").execute(&mut *writer).await?;
+        drop(writer);
+        task_ended(&node.data).await?;
+
+        let message = "Failed to send invites: no route to the peers";
+        assert_eq!(*instance.http.status.read().await, WorkflowProgress::Failed);
+        assert_eq!(instance.http.error.read().await.as_deref(), Some(message));
+        let row = pool
+            .get_workflow_run(RUN)
+            .await?
+            .ok_or_else(|| anyhow::anyhow!("the run row is gone"))?;
+        assert_eq!(row.status, WorkflowProgress::Failed);
+        assert_eq!(row.error.as_deref(), Some(message));
+        Ok(seen)
+    }
+
+    fn invite_failure() -> Option<String> {
+        Some("Failed to send invites: no route to the peers".to_string())
+    }
+
+    /// Both orders publish the failure in memory and release the locks
+    /// before the row write.
+    #[sqlx::test(migrator = "MIGRATOR")]
+    async fn a_memory_first_run_shows_the_failure_before_its_row(pool: SqlitePool) -> TestResult {
+        let expected = WhileTheRowWaits {
+            status: Some(WorkflowProgress::Failed),
+            error: Some(invite_failure()),
+            row_unchanged: true,
+        };
+        assert_eq!(
+            seen_while_the_row_waits(pool, StatusOrder::MemoryFirst).await?,
+            expected
+        );
+        Ok(())
+    }
+
+    #[sqlx::test(migrator = "MIGRATOR")]
+    async fn a_row_first_run_shows_an_invite_failure_before_its_row(
+        pool: SqlitePool,
+    ) -> TestResult {
+        let expected = WhileTheRowWaits {
+            status: Some(WorkflowProgress::Failed),
+            error: Some(invite_failure()),
+            row_unchanged: true,
+        };
+        assert_eq!(
+            seen_while_the_row_waits(pool, StatusOrder::RowFirst).await?,
+            expected
+        );
+        Ok(())
+    }
+
+    /// A reader cannot take the status or the error lock until the row write
+    /// ends.
+    #[sqlx::test(migrator = "MIGRATOR")]
+    async fn a_run_that_holds_its_locks_keeps_readers_out_until_its_row_is_written(
+        pool: SqlitePool,
+    ) -> TestResult {
+        let expected = WhileTheRowWaits {
+            status: None,
+            error: None,
+            row_unchanged: true,
+        };
+        assert_eq!(
+            seen_while_the_row_waits(pool, StatusOrder::RowFirstHoldingLocksOnInviteFailure)
+                .await?,
+            expected
+        );
+        Ok(())
+    }
+
+    /// The memory still shows the run in progress while the row write waits.
+    #[sqlx::test(migrator = "MIGRATOR")]
+    async fn a_run_that_locks_each_alone_writes_its_row_before_memory(
+        pool: SqlitePool,
+    ) -> TestResult {
+        let expected = WhileTheRowWaits {
+            status: Some(WorkflowProgress::InProgress),
+            error: Some(None),
+            row_unchanged: true,
+        };
+        assert_eq!(
+            seen_while_the_row_waits(pool, StatusOrder::RowFirstLockingEachAlone).await?,
+            expected
+        );
+        Ok(())
+    }
+
     /// The task writes its log lines through the `run_log!` of the module
     /// that launched the run, so each line has that module as its target.
     #[sqlx::test(migrator = "MIGRATOR")]
