@@ -27,6 +27,7 @@ import {
 } from './test/fakeWalletExtension'
 import {
   TRANSACTION_LIFETIME_MS,
+  closeTransaction,
   executeTransaction,
   prepareAsParty,
   proposeTransaction,
@@ -78,6 +79,7 @@ beforeEach(async () => {
 })
 
 afterEach(() => {
+  vi.useRealTimers()
   vi.unstubAllGlobals()
   vi.restoreAllMocks()
 })
@@ -186,6 +188,26 @@ describe('a shared party transaction', { timeout: 20_000 }, () => {
     expect(getSnapshot().transactions).toEqual([])
     expect(network.ledger.contracts.filter((c) => c.argument.payload.tag === 'SubmitTransaction')).toEqual([])
     expect(transactionOutcome(requestId)).toEqual({ state: 'executed', updateId, marked: true })
+  })
+
+  test('after the deadline nobody runs the transaction, even with every signature, and an owner closes it', async () => {
+    const { alice, bob } = await sharedParty()
+    const requestId = await proposed(alice)
+    select('bob')
+    await signTransaction(current(), bob)
+    expect(transactionOutcome(requestId)).toEqual({ state: 'ready' })
+
+    vi.useFakeTimers({ toFake: ['Date'] })
+    vi.setSystemTime(Date.parse(current().deadline) + 1)
+
+    expect(transactionOutcome(requestId)).toEqual({ state: 'expired' })
+    await expect(executeTransaction(current(), bob)).rejects.toThrow('The deadline has passed')
+    expect(nodeCalls(nodes.bob, '/v2/interactive-submission/executeAndWait')).toEqual([])
+    select('alice')
+    await closeTransaction(current(), alice)
+
+    expect(getSnapshot().transactions).toEqual([])
+    expect(transactionOutcome(requestId)).toEqual({ state: 'gone' })
   })
 
   test('an owner cannot run the transaction before the threshold is met', async () => {

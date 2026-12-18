@@ -45,7 +45,7 @@ export type TransactionOutcome =
   | { state: 'ready' }
   /** This tab ran the transaction. `marked` says whether the request records it. */
   | { state: 'executed'; updateId: string; marked: boolean }
-  /** The deadline passed before the transaction ran. Only Close is left. */
+  /** The deadline passed before the transaction ran. Only Close is left, even if enough owners signed. */
   | { state: 'expired' }
   /**
    * The request is not on the ledger for this tab. Another owner ran,
@@ -103,8 +103,9 @@ export function transactionOutcome(requestId: string): TransactionOutcome {
   if (execution) return { state: 'executed', updateId: execution.updateId, marked: execution.marked }
   const request = transactions.find((t) => t.requestId === requestId)
   if (!request) return { state: 'gone' }
-  if (isReady(request)) return { state: 'ready' }
+  // The deadline is the transaction's max record time, so the node refuses it after that.
   if (isPastDeadline(request)) return { state: 'expired' }
+  if (isReady(request)) return { state: 'ready' }
   return { state: 'signing', signed: verifiedSigners(request).size, threshold: request.signingThreshold }
 }
 
@@ -260,10 +261,12 @@ export async function closeTransaction(request: TransactionRequest, owner: Owner
   await exercise(owner, request.contractId, { choice: 'close', signer: owner.partyId })
 }
 
+const ranAs = ({ partyId, description }: TransactionRequest) => ({ partyId, description })
+
 /** Records on the request that its transaction ran, which archives the request. */
 export async function markExecuted(request: TransactionRequest, owner: Owner, updateId: string): Promise<void> {
   await exercise(owner, request.contractId, { choice: 'markExecuted', actor: owner.partyId, updateId })
-  setExecution(request.requestId, { updateId, marked: true })
+  setExecution(request.requestId, { ...ranAs(request), updateId, marked: true })
 }
 
 // Requests that this tab runs now, so that two clicks do not run one twice.
@@ -277,6 +280,9 @@ const executing = new Set<string>()
  */
 export async function executeTransaction(request: TransactionRequest, owner: Owner): Promise<string> {
   if (!isReady(request)) throw new Error('Not enough owners have signed yet.')
+  if (isPastDeadline(request)) {
+    throw new Error('The deadline has passed, so the node would refuse it. Only Close is left.')
+  }
   const known = getSnapshot().executions[request.requestId]
   if (known) return known.updateId
   if (executing.has(request.requestId)) throw new Error('This tab is running the transaction already.')
@@ -290,7 +296,7 @@ export async function executeTransaction(request: TransactionRequest, owner: Own
     } catch (error) {
       throw new Error(`Your node did not run the transaction. ${message(error)}`)
     }
-    setExecution(request.requestId, { updateId, marked: false })
+    setExecution(request.requestId, { ...ranAs(request), updateId, marked: false })
   } finally {
     executing.delete(request.requestId)
   }
