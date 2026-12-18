@@ -9,6 +9,7 @@ use anyhow::Context;
 use sqlx::SqlitePool;
 use tokio::sync::{Mutex, RwLock};
 
+use super::threshold::resolve_peer_threshold;
 use crate::{
     canton_id::CantonId,
     config::{NetworkConfig, NodeConfig, Peer},
@@ -22,8 +23,6 @@ use crate::{
         storage::{WorkflowStorage, artifact_kinds},
     },
 };
-
-use super::threshold::resolve_peer_threshold;
 
 /// Coordinator server that accepts connections from peers
 pub struct NoiseServer<S: WorkflowStep + 'static> {
@@ -180,9 +179,9 @@ impl<S: WorkflowStep + 'static> NoiseServer<S> {
                     Some(step) => {
                         tracing::info!(
                             "Resuming workflow {instance_name} at step {step:?} \
-                             ({} of {} peers completed)",
-                            run.completed_peers.len(),
-                            expected_peers.len()
+                             ({completed} of {expected} peers completed)",
+                            completed = run.completed_peers.len(),
+                            expected = expected_peers.len()
                         );
                         WorkflowState::from_persisted(
                             db,
@@ -195,9 +194,9 @@ impl<S: WorkflowStep + 'static> NoiseServer<S> {
                     }
                     None => {
                         tracing::warn!(
-                            "Persisted current_step {:?} for {instance_name} is not a valid \
+                            "Persisted current_step {current_step:?} for {instance_name} is not a valid \
                              {kind} step; starting fresh from {initial_step:?}",
-                            run.current_step,
+                            current_step = run.current_step,
                             kind = std::any::type_name::<S>()
                         );
                         WorkflowState::new(
@@ -267,8 +266,9 @@ impl<S: WorkflowStep + 'static> NoiseServer<S> {
                 .await?
                 .with_context(|| {
                     format!(
-                        "Cannot resume {} at {}: {kind} artifact missing",
-                        run.instance_name, run.current_step
+                        "Cannot resume {instance_name} at {current_step}: {kind} artifact missing",
+                        instance_name = run.instance_name,
+                        current_step = run.current_step
                     )
                 })?;
             items.push(proposal);

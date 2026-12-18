@@ -3,8 +3,10 @@
 use std::time::Duration;
 
 use anyhow::{Context, Result, bail};
-use reqwest::blocking::{Client, Response};
-use reqwest::{Method, StatusCode};
+use reqwest::{
+    Method, StatusCode,
+    blocking::{Client, Response},
+};
 use serde::de::DeserializeOwned;
 use serde_json::Value;
 

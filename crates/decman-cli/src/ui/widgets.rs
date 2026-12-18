@@ -1,12 +1,13 @@
 //! Shared widgets, colors and text helpers.
 
-use ratatui::Frame;
-use ratatui::layout::{Alignment, Rect};
-use ratatui::style::{Color, Modifier, Style};
-use ratatui::text::{Line, Span};
-use ratatui::widgets::{Block, BorderType, Clear, Padding, Paragraph, Wrap};
-
 use common::types::Permission;
+use ratatui::{
+    Frame,
+    layout::{Alignment, Rect},
+    style::{Color, Modifier, Style},
+    text::{Line, Span},
+    widgets::{Block, BorderType, Clear, Padding, Paragraph, Wrap},
+};
 
 use crate::logo;
 
@@ -220,10 +221,7 @@ pub fn threshold_line(new_threshold: i32, previous: i32, max: i32) -> Line<'stat
 #[cfg(test)]
 mod tests {
 
-    use ratatui::Terminal;
-    use ratatui::backend::TestBackend;
-
-    use ratatui::layout::Rect;
+    use ratatui::{Terminal, backend::TestBackend, layout::Rect};
 
     use super::*;
 

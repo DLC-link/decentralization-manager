@@ -16,9 +16,10 @@ use crate::{
         MIGRATOR,
         schema::{Commitable, SchemaWrite},
     },
-    server::handlers::MAX_HANDLED_INVITATIONS,
+    noise::server::{ActiveWorkflow, NoiseServer},
     server::{
         InvitationDelivery, InvitationOutcome,
+        handlers::MAX_HANDLED_INVITATIONS,
         peer_listener::{WorkflowTriggers, handle_incoming_connection},
         peer_status::LastSeen,
     },
@@ -948,7 +949,7 @@ async fn a_decline_waits_for_an_invitation_send(db: SqlitePool) -> Result {
     insert_coordinator_run(&db, &node.id(), "inprogress", now_secs()).await?;
     recipients::record_attempt(&db, RUN, &node.id(), Ok(()), 1).await?;
     let (workflows, instance) = start_coordinator();
-    let server = crate::noise::server::NoiseServer::new(
+    let server = NoiseServer::new(
         coordinator.config.clone(),
         NetworkConfig::from_peers(db.get_all_peers().await?),
         db.clone(),
@@ -959,7 +960,7 @@ async fn a_decline_waits_for_an_invitation_send(db: SqlitePool) -> Result {
     )
     .await?;
     *instance.active.write().unwrap_or_else(|e| e.into_inner()) =
-        Some(crate::noise::server::ActiveWorkflow::Dars(Arc::new(server)));
+        Some(ActiveWorkflow::Dars(Arc::new(server)));
     let pending = Arc::new(RwLock::new(Vec::new()));
     let (port, listener) = serve(&coordinator, &db, pending, workflows.clone()).await?;
 

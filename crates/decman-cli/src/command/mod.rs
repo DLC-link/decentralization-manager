@@ -17,16 +17,24 @@ use anyhow::{Result, bail};
 use clap::Subcommand;
 use serde_json::{Value, json};
 
-use self::args::{ApiArgs, AuthCommand, ContractsCommand, DarsCommand, InvitationsCommand};
-use self::args::{LedgerCommand, NodeCommand, PackagesCommand, PartiesCommand};
-use self::args::{PartyConfigCommand, PeersCommand, WorkflowsCommand};
-use self::governance::{GovernanceCommand, run_governance};
-use self::node::{run_api, run_auth, run_contracts, run_dars, run_invitations, run_ledger};
-use self::node::{run_node, run_packages, run_party_config, run_peers, run_workflows};
-use self::parties::run_parties;
-use crate::api::DecmanClient;
+use self::{
+    args::{
+        ApiArgs, AuthCommand, ContractsCommand, DarsCommand, InvitationsCommand, LedgerCommand,
+        NodeCommand, PackagesCommand, PartiesCommand, PartyConfigCommand, PeersCommand,
+        WorkflowsCommand,
+    },
+    governance::{GovernanceCommand, run_governance},
+    node::{
+        run_api, run_auth, run_contracts, run_dars, run_invitations, run_ledger, run_node,
+        run_packages, run_party_config, run_peers, run_workflows,
+    },
+    parties::run_parties,
+};
 pub use crate::api::for_terminal;
-use crate::config::{AdminClient, PartyCredentials};
+use crate::{
+    api::DecmanClient,
+    config::{AdminClient, PartyCredentials},
+};
 
 /// The result of a command: the JSON to print, and whether the command
 /// reached its goal. A workflow that ends failed prints its run and still

@@ -15,16 +15,20 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 use async_trait::async_trait;
 use base64::{Engine, engine::general_purpose::STANDARD};
-use common::api::{HostPermission, TenantThresholdExecuteRequest};
-use common::canton_id::CantonId;
+use common::{
+    api::{HostPermission, TenantThresholdExecuteRequest},
+    canton_id::CantonId,
+};
 use decman_wallet::{
     Error, ExternalKeyPair, Signer, TenantClient, WalletHost, add_hosts, execute_co_validated,
     raise_threshold,
 };
 use ed25519_dalek::{Signature, Verifier, VerifyingKey};
 use serde_json::{Value, json};
-use wiremock::matchers::{method, path};
-use wiremock::{Mock, MockServer, ResponseTemplate};
+use wiremock::{
+    Mock, MockServer, ResponseTemplate,
+    matchers::{method, path},
+};
 
 /// A real key that counts its signatures.
 struct CountingSigner {

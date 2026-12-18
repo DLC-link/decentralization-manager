@@ -1,9 +1,8 @@
 //! The membership-change commands: sign a kick, change-threshold or
 //! add-party proposal pair, and retire legacy keys.
 
-use sqlx::SqlitePool;
-
 use anyhow::Context;
+use sqlx::SqlitePool;
 
 use super::{
     failure::{check_with_one_owner_refresh, record_signature_upload},

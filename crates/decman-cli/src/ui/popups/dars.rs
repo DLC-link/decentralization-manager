@@ -2,19 +2,23 @@
 
 use std::collections::HashSet;
 
-use ratatui::Frame;
-use ratatui::layout::Rect;
-use ratatui::style::{Color, Modifier, Style};
-use ratatui::text::{Line, Span};
-use ratatui::widgets::{Clear, Paragraph};
-
 use common::types::{PackageInfo, PeerPackageComparison};
+use ratatui::{
+    Frame,
+    layout::Rect,
+    style::{Color, Modifier, Style},
+    text::{Line, Span},
+    widgets::{Clear, Paragraph},
+};
 
-use crate::app::PeerChoice;
-use crate::logo;
-
-use crate::ui::tabs::peer_error_label;
-use crate::ui::widgets::{centered_rect, draw_shadow, header_style, popup_block, truncate};
+use crate::{
+    app::PeerChoice,
+    logo,
+    ui::{
+        tabs::peer_error_label,
+        widgets::{centered_rect, draw_shadow, header_style, popup_block, truncate},
+    },
+};
 
 /// The package-checker popup: local count and each peer's sync state.
 pub fn compare_popup(
@@ -178,14 +182,12 @@ pub fn peer_select_popup(
 #[cfg(test)]
 mod tests {
 
-    use common::types::PeerPackageResult;
+    use common::types::{PackageInfo, PeerPackageComparison, PeerPackageResult};
 
-    use common::types::{PackageInfo, PeerPackageComparison};
-
-    use crate::app::Overlay;
-
-    use crate::ui::fixtures::render;
-    use crate::ui::frame::draw_overlay;
+    use crate::{
+        app::Overlay,
+        ui::{fixtures::render, frame::draw_overlay},
+    };
 
     fn pkg(name: &str, version: &str) -> PackageInfo {
         PackageInfo {

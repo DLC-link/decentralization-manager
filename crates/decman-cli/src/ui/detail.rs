@@ -1,20 +1,23 @@
 //! The party detail view and its boxes.
 
-use ratatui::Frame;
-use ratatui::layout::{Constraint, Layout, Rect};
-use ratatui::style::{Color, Style};
-use ratatui::text::{Line, Span};
-use ratatui::widgets::{Cell, Paragraph, Row, Table, TableState};
-
 use common::types::DecentralizedParty;
+use ratatui::{
+    Frame,
+    layout::{Constraint, Layout, Rect},
+    style::{Color, Style},
+    text::{Line, Span},
+    widgets::{Cell, Paragraph, Row, Table, TableState},
+};
 
-use crate::api::{Holding, audit_action, party_name};
-use crate::app::DetailData;
-use crate::logo;
-
-use crate::ui::widgets::{audit_status_color, dim_line, fixed, fixed_right, format_timestamp};
-use crate::ui::widgets::{header_style, highlight_style, permission_color, popup_block};
-use crate::ui::widgets::{truncate, truncate_middle};
+use crate::{
+    api::{Holding, audit_action, party_name},
+    app::DetailData,
+    logo,
+    ui::widgets::{
+        audit_status_color, dim_line, fixed, fixed_right, format_timestamp, header_style,
+        highlight_style, permission_color, popup_block, truncate, truncate_middle,
+    },
+};
 
 /// Draw the party detail view: each section in its own framed box, with the
 /// audit box a selectable table that fills the remaining space.
@@ -319,21 +322,18 @@ fn holding_line(holding: &Holding) -> Line<'_> {
 
 #[cfg(test)]
 mod tests {
-    use common::canton_id::CantonId;
-    use common::types::{AuditLogEntry, ContractInfo, ParticipantInfo};
-
-    use ratatui::Terminal;
-    use ratatui::backend::TestBackend;
-
-    use ratatui::widgets::TableState;
-
-    use common::types::{DecentralizedParty, Permission};
-
-    use crate::api::Holding;
-    use crate::app::DetailData;
+    use common::{
+        canton_id::CantonId,
+        types::{AuditLogEntry, ContractInfo, DecentralizedParty, ParticipantInfo, Permission},
+    };
+    use ratatui::{Terminal, backend::TestBackend, widgets::TableState};
 
     use super::*;
-    use crate::ui::fixtures::{NS2, canton_id};
+    use crate::{
+        api::Holding,
+        app::DetailData,
+        ui::fixtures::{NS2, canton_id},
+    };
 
     #[test]
     fn party_detail_renders_fields() {

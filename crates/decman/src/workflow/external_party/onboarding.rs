@@ -404,8 +404,8 @@ pub async fn prepare_topology(
 
     tracing::info!(
         %party_id,
-        "external-party: generated onboarding topology ({} txs)",
-        response.generated_transactions.len()
+        "external-party: generated onboarding topology ({len} txs)",
+        len = response.generated_transactions.len()
     );
 
     let mut transaction_hashes = Vec::with_capacity(response.generated_transactions.len());
@@ -537,6 +537,7 @@ pub async fn allocate_party(
 
 #[cfg(test)]
 mod tests {
+    use base64::{Engine as _, engine::general_purpose::STANDARD};
     use canton_proto_rs::com::digitalasset::canton::{
         protocol::v30::TopologyTransaction,
         version::v1::{UntypedVersionedMessage, untyped_versioned_message},
@@ -576,7 +577,7 @@ mod tests {
     }
 
     fn participant(tag: u8) -> CantonId {
-        let namespace = format!("1220{}", format!("{tag:02x}").repeat(32));
+        let namespace = format!("1220{digest}", digest = format!("{tag:02x}").repeat(32));
         match CantonId::parse(&format!("participant-{tag}::{namespace}")) {
             Ok(id) => id,
             Err(e) => panic!("test participant id must parse: {e}"),
@@ -724,8 +725,6 @@ mod tests {
 
     #[test]
     fn accepts_a_transaction_canton_really_produced() {
-        use base64::{Engine as _, engine::general_purpose::STANDARD};
-
         let Ok(transaction) = STANDARD.decode(REAL_TRANSACTION_B64) else {
             panic!("the captured fixture must be valid base64");
         };

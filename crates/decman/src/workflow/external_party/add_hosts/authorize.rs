@@ -3,16 +3,7 @@ use canton_proto_rs::com::digitalasset::canton::{
     topology::admin::v30::{AuthorizeRequest, authorize_request},
 };
 use common::api::HostPermission;
-
 use sqlx::SqlitePool;
-
-use crate::{
-    canton_id::CantonId,
-    config::NodeConfig,
-    error::Result,
-    utils,
-    workflow::{topology, topology_version::ProposalFormat},
-};
 
 use super::{
     error::AddHostsError,
@@ -20,6 +11,13 @@ use super::{
     mapping::{add_hosts_mapping, hosts_present},
     relay,
     replication::capture_replication_offsets,
+};
+use crate::{
+    canton_id::CantonId,
+    config::NodeConfig,
+    error::Result,
+    utils,
+    workflow::{topology, topology_version::ProposalFormat},
 };
 
 /// Which half of Canton's "party namespace + the new participant namespace" this
@@ -290,8 +288,10 @@ mod tests {
     fn a_namespace_owner_that_unhosted_can_still_authorize_other_joiners() {
         let owner = test_config(1);
         let mut topology = current();
-        topology.mapping.party =
-            format!("converted::{}", owner.participant_id().namespace.to_hex());
+        topology.mapping.party = format!(
+            "converted::{namespace}",
+            namespace = owner.participant_id().namespace.to_hex()
+        );
         topology
             .mapping
             .participants
@@ -307,8 +307,10 @@ mod tests {
     fn a_namespace_owner_must_stage_when_it_rejoins_or_is_still_onboarding() {
         let owner = test_config(1);
         let mut topology = current();
-        topology.mapping.party =
-            format!("converted::{}", owner.participant_id().namespace.to_hex());
+        topology.mapping.party = format!(
+            "converted::{namespace}",
+            namespace = owner.participant_id().namespace.to_hex()
+        );
         assert!(require_namespace_authorizer(&owner, &topology, &[participant(1)]).is_err());
         topology.mapping.participants[0].onboarding = Some(hosting_participant::Onboarding {});
         assert!(require_namespace_authorizer(&owner, &topology, &[participant(3)]).is_err());

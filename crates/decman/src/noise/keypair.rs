@@ -8,11 +8,15 @@ use secp256k1::{PublicKey, Secp256k1, SecretKey, ecdh::SharedSecret};
 use tokio::io::AsyncWriteExt;
 use zeroize::Zeroizing;
 
+use super::NoiseError;
 use crate::error::Result;
 
-use super::NoiseError;
-
 /// Parse a hex-encoded public key string into a PublicKey
+///
+/// # Errors
+///
+/// Returns `NoiseError::InvalidMessage` if `hex_str` is not valid hex or does
+/// not encode a valid secp256k1 public key.
 pub fn parse_public_key(hex_str: &str) -> Result<PublicKey, NoiseError> {
     let pub_key_bytes = hex::decode(hex_str).map_err(|_| NoiseError::InvalidMessage)?;
     let pub_key = PublicKey::from_slice(&pub_key_bytes).map_err(|_| NoiseError::InvalidMessage)?;
@@ -66,6 +70,14 @@ impl NoiseKeypair {
     }
 
     /// Load keypair from a file (expects hex-encoded secret key)
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the file cannot be read, or on unix if its
+    /// permissions cannot be read or set to 0600. Returns an error if the
+    /// content is not UTF-8 or not hex, or does not decode to exactly 32
+    /// bytes. Returns an error if those bytes are not a valid secp256k1 secret
+    /// key.
     pub async fn from_file<P: AsRef<Path>>(path: P) -> Result<Self> {
         let path = path.as_ref();
         // Tighten permissions BEFORE reading so any existing overly-permissive
@@ -79,19 +91,18 @@ impl NoiseKeypair {
         // never lives in a non-zeroizing `String`. The decoded 32-byte secret
         // is also held in a zeroizing buffer before being moved into
         // `NoiseSecretKey`.
-        let raw = Zeroizing::new(
-            tokio::fs::read(path)
-                .await
-                .with_context(|| format!("Failed to read key file '{}'", path.display()))?,
-        );
+        let raw =
+            Zeroizing::new(tokio::fs::read(path).await.with_context(|| {
+                format!("Failed to read key file '{path}'", path = path.display())
+            })?);
         let hex_str = std::str::from_utf8(&raw)
-            .with_context(|| format!("Key file '{}' is not UTF-8", path.display()))?
+            .with_context(|| format!("Key file '{path}' is not UTF-8", path = path.display()))?
             .trim();
         let decoded = Zeroizing::new(hex::decode(hex_str)?);
         let bytes: [u8; 32] = decoded.as_slice().try_into().map_err(|_| {
             anyhow::anyhow!(
-                "Key file '{}' did not contain 32 bytes of hex",
-                path.display()
+                "Key file '{path}' did not contain 32 bytes of hex",
+                path = path.display()
             )
         })?;
         let secret_key = NoiseSecretKey::from_bytes(bytes)?;
@@ -107,13 +118,23 @@ impl NoiseKeypair {
     ///
     /// On unix, the file is created with mode 0600 atomically — no window
     /// in which the file is readable to other users.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the parent directory cannot be created. Returns an
+    /// error if the key file cannot be written. On unix, also returns an error
+    /// if an existing file cannot be set to 0600. On unix, also returns an
+    /// error if the file cannot be opened or synced to disk.
     pub async fn save_to_file<P: AsRef<Path>>(&self, path: P) -> Result {
         let path = path.as_ref();
 
         if let Some(parent) = path.parent() {
-            tokio::fs::create_dir_all(parent)
-                .await
-                .with_context(|| format!("Failed to create directory '{}'", parent.display()))?;
+            tokio::fs::create_dir_all(parent).await.with_context(|| {
+                format!(
+                    "Failed to create directory '{parent}'",
+                    parent = parent.display()
+                )
+            })?;
         }
 
         let hex_string = self.secret_key.as_hex();
@@ -128,7 +149,10 @@ impl NoiseKeypair {
                 tokio::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600))
                     .await
                     .with_context(|| {
-                        format!("Failed to chmod existing key file '{}'", path.display())
+                        format!(
+                            "Failed to chmod existing key file '{path}'",
+                            path = path.display()
+                        )
                     })?;
             }
             let mut file = tokio::fs::OpenOptions::new()
@@ -138,19 +162,25 @@ impl NoiseKeypair {
                 .mode(0o600)
                 .open(path)
                 .await
-                .with_context(|| format!("Failed to open key file '{}'", path.display()))?;
+                .with_context(|| {
+                    format!("Failed to open key file '{path}'", path = path.display())
+                })?;
             file.write_all(hex_string.as_bytes())
                 .await
-                .with_context(|| format!("Failed to write key file '{}'", path.display()))?;
-            file.sync_all()
-                .await
-                .with_context(|| format!("Failed to sync key file '{}'", path.display()))?;
+                .with_context(|| {
+                    format!("Failed to write key file '{path}'", path = path.display())
+                })?;
+            file.sync_all().await.with_context(|| {
+                format!("Failed to sync key file '{path}'", path = path.display())
+            })?;
         }
         #[cfg(not(unix))]
         {
             tokio::fs::write(path, hex_string.as_bytes())
                 .await
-                .with_context(|| format!("Failed to write key file '{}'", path.display()))?;
+                .with_context(|| {
+                    format!("Failed to write key file '{path}'", path = path.display())
+                })?;
         }
 
         Ok(())
@@ -178,7 +208,7 @@ impl NoiseKeypair {
 async fn ensure_key_file_permissions(path: &Path) -> Result {
     let metadata = tokio::fs::metadata(path)
         .await
-        .with_context(|| format!("Failed to stat key file '{}'", path.display()))?;
+        .with_context(|| format!("Failed to stat key file '{path}'", path = path.display()))?;
     let current_mode = metadata.permissions().mode() & 0o777;
     if current_mode != 0o600 {
         tracing::warn!(
@@ -189,7 +219,7 @@ async fn ensure_key_file_permissions(path: &Path) -> Result {
         perms.set_mode(0o600);
         tokio::fs::set_permissions(path, perms)
             .await
-            .with_context(|| format!("Failed to chmod key file '{}'", path.display()))?;
+            .with_context(|| format!("Failed to chmod key file '{path}'", path = path.display()))?;
     }
     Ok(())
 }
@@ -198,6 +228,12 @@ async fn ensure_key_file_permissions(path: &Path) -> Result {
 ///
 /// If the key file exists, loads it. Otherwise, generates a new keypair and saves it.
 /// This is the primary way to obtain a keypair for the application.
+///
+/// # Errors
+///
+/// Returns an error if an existing key file cannot be loaded, as
+/// `NoiseKeypair::from_file` describes. Returns an error if a new keypair
+/// cannot be saved, as `NoiseKeypair::save_to_file` describes.
 pub async fn load_or_generate_keypair<P: AsRef<Path>>(path: P) -> Result<NoiseKeypair> {
     let path = path.as_ref();
 

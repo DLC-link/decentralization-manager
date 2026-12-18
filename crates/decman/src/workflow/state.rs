@@ -24,6 +24,7 @@ use crate::{
     server::{InvitationAcceptance, WorkflowKind},
     utils,
     workflow::{
+        dars::recipients,
         party_replication::pipe::{ExportSession, PipeBlock},
         storage::WorkflowStorage,
     },
@@ -467,8 +468,8 @@ impl<S: WorkflowStep + 'static> WorkflowState<S> {
     pub async fn peer_connected(&self, peer_id: CantonId) {
         if !self.expected_peers.contains(&peer_id) {
             tracing::warn!(
-                "ignoring connect from unexpected peer {peer_id} (not in expected set for {})",
-                self.instance_name
+                "ignoring connect from unexpected peer {peer_id} (not in expected set for {instance_name})",
+                instance_name = self.instance_name
             );
             return;
         }
@@ -478,10 +479,10 @@ impl<S: WorkflowStep + 'static> WorkflowState<S> {
             let joined = connected.insert(peer_id.clone());
             if joined {
                 tracing::info!(
-                    "Peer connected: {peer_id} ({}/{}, need {} to start)",
-                    connected.len(),
-                    self.expected_peers.len(),
-                    self.peers_quorum()
+                    "Peer connected: {peer_id} ({connected}/{expected}, need {quorum} to start)",
+                    connected = connected.len(),
+                    expected = self.expected_peers.len(),
+                    quorum = self.peers_quorum()
                 );
             }
             joined
@@ -515,8 +516,8 @@ impl<S: WorkflowStep + 'static> WorkflowState<S> {
     ) -> bool {
         if !self.expected_peers.contains(&peer_id) {
             tracing::warn!(
-                "ignoring step completion from unexpected peer {peer_id} (not in expected set for {})",
-                self.instance_name
+                "ignoring step completion from unexpected peer {peer_id} (not in expected set for {instance_name})",
+                instance_name = self.instance_name
             );
             return false;
         }
@@ -531,9 +532,9 @@ impl<S: WorkflowStep + 'static> WorkflowState<S> {
             completed.insert(peer_id.clone());
             let completed_vec: Vec<CantonId> = completed.iter().cloned().collect();
             tracing::info!(
-                "Peer completed step {current:?}: {peer_id} ({}/{})",
-                completed_vec.len(),
-                self.expected_peers.len(),
+                "Peer completed step {current:?}: {peer_id} ({completed}/{expected})",
+                completed = completed_vec.len(),
+                expected = self.expected_peers.len(),
                 current = *current
             );
             // A failed progress write leaves the durable upload available for
@@ -556,8 +557,8 @@ impl<S: WorkflowStep + 'static> WorkflowState<S> {
     ) -> Result {
         anyhow::ensure!(
             self.expected_peers.contains(peer_id),
-            "{peer_id} is not a peer of run {}",
-            self.instance_name
+            "{peer_id} is not a peer of run {instance_name}",
+            instance_name = self.instance_name
         );
         self.db
             .write_artifact(
@@ -598,7 +599,10 @@ impl<S: WorkflowStep + 'static> WorkflowState<S> {
     async fn advance_locked(&self, current: &mut S) {
         let mut completed = self.completed_peers.write().await;
         if let Some(next_step) = current.next() {
-            tracing::info!("Advancing workflow: {:?} -> {next_step:?}", *current);
+            tracing::info!(
+                "Advancing workflow: {current:?} -> {next_step:?}",
+                current = *current
+            );
             *current = next_step;
             completed.clear();
             self.persist_step_progress(next_step, Vec::new()).await;
@@ -613,19 +617,14 @@ impl<S: WorkflowStep + 'static> WorkflowState<S> {
         let now = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .map_or(0, |d| d.as_secs() as i64);
-        if let Err(e) = crate::workflow::dars::recipients::record_acceptance(
-            &self.db,
-            &self.instance_name,
-            peer_id,
-            acceptance,
-            now,
-        )
-        .await
+        if let Err(e) =
+            recipients::record_acceptance(&self.db, &self.instance_name, peer_id, acceptance, now)
+                .await
         {
             tracing::warn!(
-                "Could not record {peer_id} as {} for {}: {e}",
-                acceptance.as_str(),
-                self.instance_name
+                "Could not record {peer_id} as {acceptance} for {instance_name}: {e}",
+                acceptance = acceptance.as_str(),
+                instance_name = self.instance_name
             );
         }
     }
@@ -644,8 +643,8 @@ impl<S: WorkflowStep + 'static> WorkflowState<S> {
             Ok(t) => t,
             Err(e) => {
                 tracing::warn!(
-                    "persist_step_progress: begin_transaction failed for {}: {e}",
-                    self.instance_name
+                    "persist_step_progress: begin_transaction failed for {instance_name}: {e}",
+                    instance_name = self.instance_name
                 );
                 return;
             }
@@ -661,15 +660,15 @@ impl<S: WorkflowStep + 'static> WorkflowState<S> {
             .await
         {
             tracing::warn!(
-                "persist_step_progress: update failed for {}: {e}",
-                self.instance_name
+                "persist_step_progress: update failed for {instance_name}: {e}",
+                instance_name = self.instance_name
             );
             return;
         }
         if let Err(e) = Commitable::commit(tx).await {
             tracing::warn!(
-                "persist_step_progress: commit failed for {}: {e}",
-                self.instance_name
+                "persist_step_progress: commit failed for {instance_name}: {e}",
+                instance_name = self.instance_name
             );
         }
     }
@@ -677,12 +676,17 @@ impl<S: WorkflowStep + 'static> WorkflowState<S> {
 
 #[cfg(test)]
 mod tests {
-    use crate::canton_id::{NAMESPACE_LENGTH, Namespace};
-    use crate::db::MIGRATOR;
-
     // `SqlitePool` and the workflow types come in via `use super::*` (the parent
     // module already imports `sqlx::SqlitePool`).
     use super::*;
+    use crate::{
+        canton_id::{NAMESPACE_LENGTH, Namespace},
+        db::MIGRATOR,
+        workflow::{
+            AddPartyStep, ChangeThresholdStep, ContractsStep, DarsStep, KickStep, OnboardingStep,
+            RotateKeyStep,
+        },
+    };
 
     workflow_steps! {
         /// Minimal three-step workflow used to exercise the generic state machine.
@@ -1100,11 +1104,6 @@ mod tests {
     /// and a resumed run reads the name back. These values must never move.
     #[test]
     fn persisted_step_names_and_indexes_are_pinned() {
-        use crate::workflow::{
-            AddPartyStep, ChangeThresholdStep, ContractsStep, DarsStep, KickStep, OnboardingStep,
-            RotateKeyStep,
-        };
-
         fn pinned<S: WorkflowStep>(expected: &[(S, &str)]) {
             assert_eq!(S::step_total(), expected.len() as i64);
             for (index, (step, name)) in expected.iter().enumerate() {

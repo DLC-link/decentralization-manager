@@ -4,6 +4,7 @@ use anyhow::Context;
 use bytes::Bytes;
 use canton_proto_rs::com::digitalasset::canton::protocol::v30::SignedTopologyTransaction;
 
+use super::NoiseServer;
 use crate::{
     canton_id::CantonId,
     db::schema::SchemaRead,
@@ -14,15 +15,13 @@ use crate::{
     server::{DeclineInvitationPayload, InvitationAcceptance, WorkflowKind, peer_status::bump},
     utils,
     workflow::{
-        add_party::AddPartyConfig,
+        add_party::{AddPartyConfig, COMPLETION_ARTIFACT, COMPLETION_STATUS, owner_proof},
         party_replication::pipe::{PipeBlock, encode_block},
         signature_pairs::split_signed_pair,
         state::WorkflowStep,
         storage::{WorkflowStorage, artifact_kinds},
     },
 };
-
-use super::NoiseServer;
 
 /// How often the source logs ACS export progress, in blocks. The target is
 /// disconnected from every synchronizer for the whole transfer, so both sides
@@ -67,6 +66,17 @@ impl<S: WorkflowStep + 'static> NoiseServer<S> {
     /// Handle a workflow-command message routed from the always-on listener.
     /// These are exactly the workflow arms of the former `handle_request`,
     /// relocated unchanged.
+    ///
+    /// # Errors
+    ///
+    /// Returns `NoiseError::InvalidMessage` if a `GetChunk` request is shorter
+    /// than 4 bytes or names a chunk past the end of the command payload.
+    /// Returns `NoiseError::InvalidMessage` if a `GetNextAcsBlock` request is
+    /// shorter than 8 bytes. Returns an error if the ACS block cannot be served.
+    /// That happens when the caller is not the replication target or no export
+    /// is open. It also happens when the sequence is out of step or the Canton
+    /// export stream fails.
+    /// Other message types never fail; an unsupported one gets an `Error` reply.
     pub async fn handle_command(
         &self,
         peer_id: CantonId,
@@ -265,8 +275,8 @@ impl<S: WorkflowStep + 'static> NoiseServer<S> {
         let chunk_data = &payload[start..end];
 
         tracing::debug!(
-            "Sending chunk {chunk_index} ({start}..{end}, {} bytes)",
-            chunk_data.len()
+            "Sending chunk {chunk_index} ({start}..{end}, {len} bytes)",
+            len = chunk_data.len()
         );
 
         // Build Chunk response: [chunk_index (4 bytes)] [chunk_data (variable)]
@@ -409,7 +419,7 @@ impl<S: WorkflowStep + 'static> NoiseServer<S> {
                     | MessageType::SignChangeThreshold
             ) {
                 let pair = if command == MessageType::SignAddParty {
-                    crate::workflow::add_party::owner_proof::signature_pair(payload)?
+                    owner_proof::signature_pair(payload)?
                 } else {
                     payload.to_vec()
                 };
@@ -471,17 +481,13 @@ impl<S: WorkflowStep + 'static> NoiseServer<S> {
         tracing::info!("Handling status update from {peer_id}: {status}");
 
         if S::kind() == WorkflowKind::AddParty
-            && payload == crate::workflow::add_party::COMPLETION_STATUS
+            && payload == COMPLETION_STATUS
             && self.workflow_state.current_step().await.to_command()
                 == Some(MessageType::Disconnect)
             && self.workflow_state.expected_peers().contains(&peer_id)
             && let Err(error) = self
                 .workflow_state
-                .write_peer_artifact(
-                    crate::workflow::add_party::COMPLETION_ARTIFACT,
-                    &peer_id,
-                    &payload,
-                )
+                .write_peer_artifact(COMPLETION_ARTIFACT, &peer_id, &payload)
                 .await
         {
             tracing::error!("Failed to store completion acknowledgement from {peer_id}: {error:#}");
@@ -525,8 +531,9 @@ impl<S: WorkflowStep + 'static> NoiseServer<S> {
         // Only peers this run actually invited may fail it.
         if !self.peers.iter().any(|p| p.participant_id == peer_id) {
             tracing::warn!(
-                "Ignoring invitation decline from {peer_id}: not a participant of run {}",
-                self.workflow_state.instance_name()
+                "Ignoring invitation decline from {peer_id}: not a participant of run \
+                 {instance_name}",
+                instance_name = self.workflow_state.instance_name()
             );
             return Message::new_empty(MessageType::Ack);
         }
@@ -551,8 +558,8 @@ impl<S: WorkflowStep + 'static> NoiseServer<S> {
         if payload.abandoned {
             let reason = payload.reason.as_deref().unwrap_or("no reason given");
             tracing::warn!(
-                "Peer {peer_id} gave up on run {}: {reason}",
-                self.workflow_state.instance_name()
+                "Peer {peer_id} gave up on run {instance_name}: {reason}",
+                instance_name = self.workflow_state.instance_name()
             );
             self.departed
                 .write()
@@ -608,8 +615,8 @@ impl<S: WorkflowStep + 'static> NoiseServer<S> {
                 send_noise_message(&peer.address, peer.port, &psk, identity_bytes, &message).await
             {
                 tracing::warn!(
-                    "Best-effort CancelInvite to {} after decline failed: {e}",
-                    peer.participant_id
+                    "Best-effort CancelInvite to {participant_id} after decline failed: {e}",
+                    participant_id = peer.participant_id
                 );
             }
         }
@@ -641,15 +648,20 @@ mod tests {
     use sqlx::SqlitePool;
     use tokio::sync::RwLock;
 
-    use super::super::threshold::tests::kick_peer;
-    use super::*;
+    use super::{super::threshold::tests::kick_peer, *};
     use crate::{
         canton_id::{NAMESPACE_LENGTH, Namespace},
         config::{NetworkConfig, NodeConfig},
         db::MIGRATOR,
-        noise::NoiseKeypair,
+        noise::{
+            MAX_CHUNKED_TOTAL_SIZE, NoiseKeypair, check_chunked_metadata,
+            parse_chunked_command_metadata,
+        },
         workflow::{
-            add_party::AddPartyStep, dars::DarsStep, rotate_key::RotateKeyStep,
+            add_party::{AddPartyStep, COMPLETION_ARTIFACT, COMPLETION_STATUS},
+            dars,
+            dars::DarsStep,
+            rotate_key::RotateKeyStep,
             storage::artifact_kinds,
         },
     };
@@ -695,7 +707,7 @@ mod tests {
         assert_eq!(command.msg_type, MessageType::Disconnect);
         for (peer, status) in [
             (&expected, b"late retirement".as_slice()),
-            (&unexpected, crate::workflow::add_party::COMPLETION_STATUS),
+            (&unexpected, COMPLETION_STATUS),
         ] {
             server
                 .handle_command(
@@ -704,29 +716,22 @@ mod tests {
                 )
                 .await?;
             assert!(
-                db.read_artifact(
-                    "completion",
-                    crate::workflow::add_party::COMPLETION_ARTIFACT,
-                    Some(&peer.to_string())
-                )
-                .await?
-                .is_none()
+                db.read_artifact("completion", COMPLETION_ARTIFACT, Some(&peer.to_string()))
+                    .await?
+                    .is_none()
             );
         }
         let reply = server
             .handle_command(
                 expected.clone(),
-                Message::new(
-                    MessageType::StatusUpdate,
-                    crate::workflow::add_party::COMPLETION_STATUS.to_vec(),
-                ),
+                Message::new(MessageType::StatusUpdate, COMPLETION_STATUS.to_vec()),
             )
             .await?;
         assert_eq!(reply.msg_type, MessageType::Ack);
         assert!(
             db.read_artifact(
                 "completion",
-                crate::workflow::add_party::COMPLETION_ARTIFACT,
+                COMPLETION_ARTIFACT,
                 Some(&expected.to_string())
             )
             .await?
@@ -736,10 +741,7 @@ mod tests {
         let failed = server
             .handle_command(
                 expected,
-                Message::new(
-                    MessageType::StatusUpdate,
-                    crate::workflow::add_party::COMPLETION_STATUS.to_vec(),
-                ),
+                Message::new(MessageType::StatusUpdate, COMPLETION_STATUS.to_vec()),
             )
             .await?;
         assert_eq!(failed.msg_type, MessageType::Error);
@@ -1112,10 +1114,6 @@ mod tests {
     async fn a_dar_bundle_above_the_chunked_limit_is_announced_by_its_size(
         pool: SqlitePool,
     ) -> anyhow::Result<()> {
-        use crate::noise::{
-            MAX_CHUNKED_TOTAL_SIZE, check_chunked_metadata, parse_chunked_command_metadata,
-        };
-
         let run = "large-dars";
         let peer = kick_peer(2);
         let step = DarsStep::UploadDars;
@@ -1153,7 +1151,7 @@ mod tests {
         .await?;
         server
             .workflow_state
-            .set_command_payload(crate::workflow::dars::load_bundle(&pool, run).await?)
+            .set_command_payload(dars::load_bundle(&pool, run).await?)
             .await;
 
         let reply = server

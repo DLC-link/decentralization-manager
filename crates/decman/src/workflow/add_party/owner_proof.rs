@@ -1,7 +1,14 @@
 //! Domain-separated authorization for an add-party owner claim.
 
-use canton_proto_rs::com::digitalasset::canton::crypto::v30::{SigningKeySpec, SigningPublicKey};
-use canton_proto_rs::com::digitalasset::canton::protocol::v30::enums::ParticipantPermission;
+use canton_proto_rs::com::digitalasset::canton::{
+    crypto::{
+        admin::v30::{
+            ListKeysFilters, ListMyKeysRequest, vault_service_client::VaultServiceClient,
+        },
+        v30::{SigningKeySpec, SigningPublicKey},
+    },
+    protocol::v30::{SignedTopologyTransaction, enums::ParticipantPermission},
+};
 use p256::{
     ecdsa::{DerSignature, VerifyingKey, signature::Verifier},
     pkcs8::DecodePublicKey,
@@ -10,7 +17,22 @@ use prost::Message;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
-use crate::{error::Result, signing::vault_export::ed25519_public_key, utils::compute_fingerprint};
+use crate::{
+    db::{
+        rows::{DecPartyParticipantRow, DecPartyRow, DecPartyTopologyVersion},
+        schema::{Commitable, SchemaWrite},
+    },
+    error::Result,
+    signing::{
+        PreparedTransactionHash, SigningKeyContext, select_signer, vault_export::ed25519_public_key,
+    },
+    utils::{self, compute_fingerprint},
+    workflow::{
+        onboarding::steps::proposals::create::decode_keys_payload,
+        storage::{WorkflowStorage, artifact_kinds},
+        topology,
+    },
+};
 
 const DOMAIN: &[u8] = b"decman/add-party-owner-proof/v1";
 
@@ -47,6 +69,14 @@ impl OwnerProof {
     }
 
     /// Verify the key holder's authorization for precisely the expected run inputs.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the proof names another participant, party, DNS or
+    /// P2P transaction. Returns an error if the namespace key does not decode
+    /// or its fingerprint differs from `owner`. Returns an error if the key is
+    /// neither Ed25519 nor P-256. Returns an error if the key or signature is
+    /// malformed, or if the signature does not verify.
     pub fn verify(
         &self,
         participant: &str,
@@ -95,6 +125,11 @@ pub struct SignatureUpload {
 }
 
 /// Decode a negotiated upload while preserving legacy signature framing.
+///
+/// # Errors
+///
+/// Returns an error if `payload` decodes as an upload envelope with a version
+/// other than 1.
 pub fn signature_pair(payload: &[u8]) -> Result<Vec<u8>> {
     match serde_json::from_slice::<SignatureUpload>(payload) {
         Ok(upload) => {
@@ -108,6 +143,18 @@ pub fn signature_pair(payload: &[u8]) -> Result<Vec<u8>> {
     }
 }
 
+/// Build this node's owner proof for the signed `dns` and `p2p` proposals,
+/// signed with its namespace key.
+///
+/// # Errors
+///
+/// Returns an error if this node's `PEER_PUBLIC_KEYS` artefact cannot be read,
+/// is missing, does not decode, or holds no namespace key. Returns an error if
+/// the Admin API channel cannot be opened or `ListMyKeys` fails. Returns an
+/// error if the vault does not hold the namespace private key. Returns an
+/// error if `dns` or `p2p` does not decode as a signed topology transaction.
+/// Returns an error if no signer can be built, signing fails, or the signer
+/// returns no signature. Returns an error if the new proof does not verify.
 pub async fn create(
     config: &crate::config::NodeConfig,
     storage: &sqlx::SqlitePool,
@@ -116,19 +163,6 @@ pub async fn create(
     dns: &[u8],
     p2p: &[u8],
 ) -> Result<OwnerProof> {
-    use crate::{
-        signing::{PreparedTransactionHash, SigningKeyContext, select_signer},
-        workflow::{
-            onboarding::steps::proposals::create::decode_keys_payload,
-            storage::{WorkflowStorage, artifact_kinds},
-        },
-    };
-    use canton_proto_rs::com::digitalasset::canton::{
-        crypto::admin::v30::{
-            ListKeysFilters, ListMyKeysRequest, vault_service_client::VaultServiceClient,
-        },
-        protocol::v30::SignedTopologyTransaction,
-    };
     let participant = config.participant_id().to_string();
     let keys = storage
         .read_artifact(run, artifact_kinds::PEER_PUBLIC_KEYS, Some(&participant))
@@ -188,6 +222,19 @@ pub async fn create(
     Ok(proof)
 }
 
+/// Verify the run's owner proof against `dns` and `p2p`, and record the proven
+/// owner key with the party's current topology. Does nothing without a proof.
+///
+/// # Errors
+///
+/// Returns an error if the proof's namespace key does not decode, or if the
+/// proof fails [`OwnerProof::verify`] for this run. Returns an error if the
+/// synchronizer ID cannot be read. Returns an error if the namespace
+/// definition or `PartyToParticipant` head read fails or finds nothing.
+/// Returns an error if the proven key no longer owns the namespace. Returns an
+/// error if the proven participant no longer hosts the party. Returns an error
+/// if the system clock reads before the Unix epoch. Returns an error if the
+/// database transaction or the owner record write fails.
 pub async fn record(
     config: &crate::config::NodeConfig,
     db: &sqlx::SqlitePool,
@@ -195,14 +242,6 @@ pub async fn record(
     dns: &[u8],
     p2p: &[u8],
 ) -> Result {
-    use crate::{
-        db::{
-            rows::{DecPartyParticipantRow, DecPartyRow, DecPartyTopologyVersion},
-            schema::{Commitable, SchemaWrite},
-        },
-        utils,
-        workflow::topology,
-    };
     let Some(proof) = &add.owner_proof else {
         return Ok(());
     };
@@ -276,14 +315,19 @@ pub async fn record(
     Ok(())
 }
 
+/// [`record`] on the DNS and P2P proposals this node signed for run `run`.
+///
+/// # Errors
+///
+/// Returns an error if this node's `SIGNED_ADD_PARTY_DNS` or
+/// `SIGNED_ADD_PARTY_P2P` artefact cannot be read, is missing, or does not
+/// decode. Returns an error in the cases of [`record`].
 pub async fn record_saved(
     config: &crate::config::NodeConfig,
     db: &sqlx::SqlitePool,
     run: &str,
     add: &super::AddPartyConfig,
 ) -> Result {
-    use crate::workflow::storage::{WorkflowStorage, artifact_kinds};
-    use canton_proto_rs::com::digitalasset::canton::protocol::v30::SignedTopologyTransaction;
     if add.owner_proof.is_none() {
         return Ok(());
     }
@@ -301,14 +345,20 @@ pub async fn record_saved(
     record(config, db, add, &dns.transaction, &p2p.transaction).await
 }
 
+/// [`record`] on the DNS and P2P proposals the coordinator stored for run
+/// `run`.
+///
+/// # Errors
+///
+/// Returns an error if the `ADD_PARTY_DNS_PROPOSAL` or
+/// `ADD_PARTY_P2P_PROPOSAL` artefact cannot be read, is missing, or does not
+/// decode. Returns an error in the cases of [`record`].
 pub async fn record_coordinator(
     config: &crate::config::NodeConfig,
     db: &sqlx::SqlitePool,
     run: &str,
     add: &super::AddPartyConfig,
 ) -> Result {
-    use crate::workflow::storage::{WorkflowStorage, artifact_kinds};
-    use canton_proto_rs::com::digitalasset::canton::protocol::v30::SignedTopologyTransaction;
     if add.owner_proof.is_none() {
         return Ok(());
     }
@@ -327,8 +377,10 @@ pub async fn record_coordinator(
 
 #[cfg(test)]
 mod tests {
-    use super::*;
     use ed25519_dalek::{Signer, SigningKey};
+
+    use super::*;
+    use crate::{canton_id::CantonId, db::schema::SchemaRead, signing::vault_export};
 
     #[test]
     fn large_transactions_keep_statement_below_kms_limit() {
@@ -429,9 +481,9 @@ mod tests {
 
     #[sqlx::test(migrator = "crate::db::MIGRATOR")]
     async fn attack_proofs_leave_no_owner_record(db: sqlx::SqlitePool) -> Result {
-        use crate::{canton_id::CantonId, db::schema::SchemaRead};
-        let party = CantonId::parse(&format!("party::{}", "a".repeat(68)))?;
-        let participant = CantonId::parse(&format!("member::{}", "b".repeat(68)))?;
+        let party = CantonId::parse(&format!("party::{namespace}", namespace = "a".repeat(68)))?;
+        let participant =
+            CantonId::parse(&format!("member::{namespace}", namespace = "b".repeat(68)))?;
         let mut add = super::super::AddPartyConfig::new(
             party.clone(),
             participant.clone(),
@@ -493,7 +545,7 @@ mod tests {
             public_key: key,
             kms_key_id: None,
         };
-        let signatures = crate::signing::vault_export::sign_with_seed(
+        let signatures = vault_export::sign_with_seed(
             &[7; 32],
             &[crate::signing::PreparedTransactionHash::new(
                 proof.statement(),

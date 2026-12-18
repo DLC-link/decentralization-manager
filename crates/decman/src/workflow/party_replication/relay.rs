@@ -799,14 +799,21 @@ pub async fn reap_forever(sessions: Arc<RelaySessions>) {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+
+    use tokio::sync::oneshot;
+
     use super::*;
     use crate::{
         canton_id::CantonId,
-        workflow::party_replication::{ArtifactStore, ReplicationArtifacts},
+        workflow::party_replication::{ArtifactStore, ReplicationArtifacts, pipe::PipeTrailer},
     };
 
     fn target(instance: &str) -> ReplicationTarget {
-        let id = |p: &str| match CantonId::parse(&format!("{p}::1220{}", "aa".repeat(32))) {
+        let id = |p: &str| match CantonId::parse(&format!(
+            "{p}::1220{digest}",
+            digest = "aa".repeat(32)
+        )) {
             Ok(id) => id,
             Err(e) => panic!("test id must parse: {e}"),
         };
@@ -944,7 +951,7 @@ mod tests {
     #[tokio::test]
     async fn an_import_still_retiring_blocks_a_hold() -> anyhow::Result<()> {
         let sessions = Arc::new(RelaySessions::new());
-        let (release, released) = tokio::sync::oneshot::channel::<()>();
+        let (release, released) = oneshot::channel::<()>();
         let (blocks, _rx) = mpsc::channel(BLOCK_CHANNEL_CAPACITY);
         sessions.imports.lock().await.insert(
             "run-1".to_string(),
@@ -992,7 +999,7 @@ mod tests {
     async fn a_cancelled_teardown_still_blocks_a_hold_until_the_import_ends() -> anyhow::Result<()>
     {
         let sessions = Arc::new(RelaySessions::new());
-        let (release, released) = tokio::sync::oneshot::channel::<()>();
+        let (release, released) = oneshot::channel::<()>();
         let (blocks, _rx) = mpsc::channel(BLOCK_CHANNEL_CAPACITY);
         sessions.imports.lock().await.insert(
             "run-1".to_string(),
@@ -1037,8 +1044,8 @@ mod tests {
 
     /// An import entry for `run-1` whose task ends when the returned sender
     /// fires.
-    async fn blocked_import(sessions: &RelaySessions) -> tokio::sync::oneshot::Sender<()> {
-        let (release, released) = tokio::sync::oneshot::channel::<()>();
+    async fn blocked_import(sessions: &RelaySessions) -> oneshot::Sender<()> {
+        let (release, released) = oneshot::channel::<()>();
         let (blocks, _rx) = mpsc::channel(BLOCK_CHANNEL_CAPACITY);
         sessions.imports.lock().await.insert(
             "run-1".to_string(),
@@ -1157,7 +1164,7 @@ mod tests {
     #[tokio::test]
     async fn an_opening_export_blocks_a_hold() -> anyhow::Result<()> {
         let sessions = Arc::new(RelaySessions::new());
-        let (release, released) = tokio::sync::oneshot::channel::<()>();
+        let (release, released) = oneshot::channel::<()>();
         let serving = {
             let sessions = Arc::clone(&sessions);
             tokio::spawn(async move {
@@ -1270,17 +1277,17 @@ mod tests {
     /// on the way out. `finished` flips only after that work.
     fn fake_import(
         mut rx: mpsc::Receiver<PipeBlock>,
-        taken: Arc<std::sync::atomic::AtomicUsize>,
-        finished: Arc<std::sync::atomic::AtomicBool>,
+        taken: Arc<AtomicUsize>,
+        finished: Arc<AtomicBool>,
     ) -> tokio::task::JoinHandle<Result<()>> {
         tokio::spawn(async move {
             while rx.recv().await.is_some() {
-                taken.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                taken.fetch_add(1, Ordering::SeqCst);
             }
             // Stands for reconnect-and-verify: the window during which the old
             // import is still touching the participant.
             tokio::time::sleep(Duration::from_millis(50)).await;
-            finished.store(true, std::sync::atomic::Ordering::SeqCst);
+            finished.store(true, Ordering::SeqCst);
             Ok(())
         })
     }
@@ -1307,8 +1314,8 @@ mod tests {
     #[tokio::test]
     async fn retiring_an_import_waits_for_it_to_finish_unwinding() {
         let (tx, rx) = mpsc::channel(BLOCK_CHANNEL_CAPACITY);
-        let taken = Arc::new(std::sync::atomic::AtomicUsize::new(0));
-        let finished = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let taken = Arc::new(AtomicUsize::new(0));
+        let finished = Arc::new(AtomicBool::new(false));
         let task = fake_import(rx, taken.clone(), finished.clone());
 
         if tx
@@ -1326,11 +1333,11 @@ mod tests {
             panic!("retiring a healthy import must not fail: {e}");
         }
         assert!(
-            finished.load(std::sync::atomic::Ordering::SeqCst),
+            finished.load(Ordering::SeqCst),
             "retire returned before the import finished unwinding, so a new import \
              could disconnect the participant underneath it"
         );
-        assert_eq!(taken.load(std::sync::atomic::Ordering::SeqCst), 1);
+        assert_eq!(taken.load(Ordering::SeqCst), 1);
     }
 
     /// The channel is the whole backpressure mechanism: at capacity one, the
@@ -1369,8 +1376,8 @@ mod tests {
         let sessions = RelaySessions::new();
         let target = target("run-1");
         let (tx, rx) = mpsc::channel(BLOCK_CHANNEL_CAPACITY);
-        let taken = Arc::new(std::sync::atomic::AtomicUsize::new(0));
-        let finished = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let taken = Arc::new(AtomicUsize::new(0));
+        let finished = Arc::new(AtomicBool::new(false));
         let task = fake_import(rx, taken.clone(), finished.clone());
         sessions
             .imports
@@ -1383,7 +1390,7 @@ mod tests {
         sessions.discard(&target.instance_name).await;
 
         assert!(
-            finished.load(std::sync::atomic::Ordering::SeqCst),
+            finished.load(Ordering::SeqCst),
             "the previous import must be fully unwound before the registry lets go of it"
         );
         assert!(sessions.imports.lock().await.is_empty());
@@ -1422,7 +1429,7 @@ mod tests {
     async fn gated_import(
         sessions: &RelaySessions,
         ends: &Ends,
-        gate: tokio::sync::oneshot::Receiver<()>,
+        gate: oneshot::Receiver<()>,
     ) -> mpsc::Sender<PipeBlock> {
         let (blocks, mut rx) = mpsc::channel::<PipeBlock>(BLOCK_CHANNEL_CAPACITY);
         let task = tokio::spawn(async move {
@@ -1449,7 +1456,7 @@ mod tests {
     async fn a_discarded_import_reports_that_it_was_abandoned() {
         let sessions = RelaySessions::new();
         let ends = Ends::default();
-        let (open, gate) = tokio::sync::oneshot::channel();
+        let (open, gate) = oneshot::channel();
         drop(gated_import(&sessions, &ends, gate).await);
         drop(open);
 
@@ -1469,7 +1476,7 @@ mod tests {
     async fn a_reaped_import_reports_why_with_its_error() {
         let sessions = RelaySessions::new();
         let ends = Ends::default();
-        let (open, gate) = tokio::sync::oneshot::channel();
+        let (open, gate) = oneshot::channel();
         drop(gated_import(&sessions, &ends, gate).await);
         drop(open);
 
@@ -1493,7 +1500,7 @@ mod tests {
             .await;
         let end = PipeBlock::End {
             seq: 2,
-            trailer: crate::workflow::party_replication::pipe::PipeTrailer {
+            trailer: PipeTrailer {
                 total_len: 0,
                 sha256: String::new(),
             },
@@ -1522,7 +1529,7 @@ mod tests {
     async fn a_cancelled_finish_still_reports_the_end_once() {
         let sessions = Arc::new(RelaySessions::new());
         let ends = Ends::default();
-        let (open, gate) = tokio::sync::oneshot::channel::<()>();
+        let (open, gate) = oneshot::channel::<()>();
         let (blocks, mut rx) = mpsc::channel::<PipeBlock>(BLOCK_CHANNEL_CAPACITY);
         let task = tokio::spawn(async move {
             let _ = gate.await;
@@ -1571,7 +1578,7 @@ mod tests {
     async fn a_final_block_cancelled_before_the_import_takes_it_is_abandoned() {
         let sessions = RelaySessions::new();
         let ends = Ends::default();
-        let (open, gate) = tokio::sync::oneshot::channel();
+        let (open, gate) = oneshot::channel();
         let blocks = gated_import(&sessions, &ends, gate).await;
         // The import is not taking blocks yet, so this one fills the channel.
         if blocks
@@ -1589,7 +1596,7 @@ mod tests {
         }
         let end = PipeBlock::End {
             seq: 3,
-            trailer: crate::workflow::party_replication::pipe::PipeTrailer {
+            trailer: PipeTrailer {
                 total_len: 4,
                 sha256: String::new(),
             },

@@ -1,6 +1,7 @@
 use canton_proto_rs::com::digitalasset::canton::protocol::v30::{
     DecentralizedNamespaceDefinition, PartyToParticipant, SignedTopologyTransaction,
-    TopologyTransaction, enums, topology_mapping,
+    TopologyTransaction, enums,
+    topology_mapping::{self, Mapping},
 };
 
 use crate::{error::Result, utils, workflow::topology_version};
@@ -32,7 +33,10 @@ pub(super) fn decode_add_replace(payload: &[u8]) -> Result<TopologyTransaction> 
             "topology transaction is a {operation:?} operation, not an add-or-replace",
             operation = enums::TopologyChangeOp::try_from(transaction.operation)
                 .map(|op| op.as_str_name().to_string())
-                .unwrap_or_else(|_| format!("unknown ({})", transaction.operation))
+                .unwrap_or_else(|_| format!(
+                    "unknown ({operation})",
+                    operation = transaction.operation
+                ))
         );
     }
 
@@ -64,7 +68,6 @@ pub(super) fn decode_party_to_participant(payload: &[u8]) -> Result<PartyToParti
 /// A short name for a mapping the peer refuses to sign, so the error says what
 /// arrived without dumping the whole protobuf.
 pub(super) fn mapping_name(mapping: &topology_mapping::Mapping) -> &'static str {
-    use topology_mapping::Mapping;
     match mapping {
         Mapping::NamespaceDelegation(_) => "NamespaceDelegation",
         Mapping::DecentralizedNamespaceDefinition(_) => "DecentralizedNamespaceDefinition",

@@ -24,7 +24,7 @@ use crate::{
     utils::now_secs,
     workflow::{
         AddPartyStep, ChangeThresholdStep, ContractsStep, DarsStep, KickStep, OnboardingStep,
-        RotateKeyStep, dars::peer::fetch_dar_from_coordinator, state::WorkflowStep,
+        RotateKeyStep, dars::peer::fetch_dar_from_coordinator, state::WorkflowStep, validation,
     },
 };
 
@@ -698,7 +698,7 @@ pub async fn get_invitation_dar(
         );
         return dar_response(&filename, dar, true);
     };
-    let actual = crate::workflow::validation::hash_dar(&dar);
+    let actual = validation::hash_dar(&dar);
     if actual != expected {
         tracing::warn!(
             "Coordinator served a {filename} that is not the one it invited us to \
@@ -836,7 +836,10 @@ mod handled_invitation_tests {
     use serde_json::{Value, json};
 
     use super::*;
-    use crate::{auth::Principal, db::MIGRATOR, server::InvitationType};
+    use crate::{
+        auth::Principal, db::MIGRATOR, server::InvitationType,
+        workflow::validation::PeerExpectations,
+    };
 
     fn invitation(id: &str) -> PendingInvitation {
         PendingInvitation {
@@ -1244,13 +1247,8 @@ mod handled_invitation_tests {
         let instance = insert_peer_run(&pool, &invite)
             .await
             .ok_or_else(|| anyhow::anyhow!("the peer run was not recorded"))?;
-        let expectations = crate::workflow::validation::PeerExpectations::load(
-            &pool,
-            &instance,
-            &node_config,
-            &coordinator,
-        )
-        .await?;
+        let expectations =
+            PeerExpectations::load(&pool, &instance, &node_config, &coordinator).await?;
 
         assert_eq!(expectations.threshold, Some(1));
         assert_eq!(expectations.confirmation_threshold, Some(3));

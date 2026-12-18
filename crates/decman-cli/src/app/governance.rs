@@ -1,20 +1,21 @@
 //! Governance actions: the composer, the deploy form, the approvals and the
 //! chain audit.
 
+use common::types::DecentralizedParty;
 use serde_json::Value;
 
-use common::types::DecentralizedParty;
-
-use crate::api::{GovConfirmation, party_name};
-use crate::auth::now_secs;
-use crate::composer::{self, Composer, ComposerContext, ComposerSubmit, FieldKind, PickerSource};
-use crate::governance_body::placeholder_action;
-
-use crate::app::forms::build_contracts_request;
-use crate::app::overlay::{ComposerKind, ComposerPick, GovActionRequest, GovItem, GovOp};
-use crate::app::overlay::{GovView, Overlay};
-use crate::app::state::App;
-use crate::app::worker::{Request, confirmation_cids};
+use crate::{
+    api::{GovConfirmation, party_name},
+    app::{
+        forms::build_contracts_request,
+        overlay::{ComposerKind, ComposerPick, GovActionRequest, GovItem, GovOp, GovView, Overlay},
+        state::App,
+        worker::{Request, confirmation_cids},
+    },
+    auth::now_secs,
+    composer::{self, Composer, ComposerContext, ComposerSubmit, FieldKind, PickerSource},
+    governance_body::placeholder_action,
+};
 
 /// Whether the party has a governance rules contract. Mirrors the web
 /// frontend's check.
@@ -368,10 +369,11 @@ mod tests {
 
     use serde_json::json;
 
-    use crate::api::{DomainGovAction, GovAction};
-    use crate::app::fixtures::party;
-
     use super::*;
+    use crate::{
+        api::{DomainGovAction, GovAction},
+        app::fixtures::party,
+    };
 
     fn party_with_templates(templates: &[&str]) -> DecentralizedParty {
         let mut party = party("gov");

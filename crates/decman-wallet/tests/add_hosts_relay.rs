@@ -7,14 +7,16 @@
 //! Every host is a wiremock stub. A shared [`Journal`] records the writes that
 //! every host answers, so the tests also pin the order across hosts.
 
+use std::sync::{Arc, Mutex};
+
 use base64::{Engine, engine::general_purpose::STANDARD};
-use common::api::HostPermission;
-use common::canton_id::CantonId;
+use common::{api::HostPermission, canton_id::CantonId};
 use decman_wallet::{AddedHosts, ExternalKeyPair, TenantClient, WalletHost, add_hosts};
 use serde_json::{Value, json};
-use std::sync::{Arc, Mutex};
-use wiremock::matchers::{body_partial_json, method, path, path_regex, query_param};
-use wiremock::{Mock, MockServer, Request, Respond, ResponseTemplate};
+use wiremock::{
+    Mock, MockServer, Request, Respond, ResponseTemplate,
+    matchers::{body_partial_json, method, path, path_regex, query_param},
+};
 
 const PARTY: &str = "alice::1220aa";
 const BASE_SERIAL: u32 = 4;

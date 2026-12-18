@@ -3,6 +3,10 @@
 use actix_web::{HttpRequest, HttpResponse, Responder, get, post, web};
 use base64::{Engine, engine::general_purpose::STANDARD};
 
+use super::{
+    audit::{audited_write, record_import_end, record_refusal},
+    own_party::require_operator_for_own_party,
+};
 use crate::{
     server::{
         AppState,
@@ -12,23 +16,19 @@ use crate::{
             ErrorResponse, TenantAcsBlockResponse, TenantAcsImportRequest, TenantAcsImportResponse,
         },
     },
-    workflow::external_party::add_hosts::{
-        import_onboarding_ready, import_window_owner, release_import_window_owner,
-        replication_target,
+    workflow::{
+        external_party::add_hosts::{
+            import_onboarding_ready, import_window_owner, release_import_window_owner,
+            replication_target,
+        },
+        party_replication::{
+            ClearOutcome, ReplicationTarget, collect_party_package_ids, open_export_session,
+            pipe::{PipeBlock, PipeTrailer},
+            relay::{AcceptedBlock, ImportEnd, OnImportEnd, ServedBlock},
+            request_onboarding_flag_clear, resume_tenant_import_window,
+        },
+        storage::artifact_kinds,
     },
-    workflow::party_replication::{
-        ClearOutcome, ReplicationTarget, collect_party_package_ids, open_export_session,
-        pipe::{PipeBlock, PipeTrailer},
-        relay::{AcceptedBlock, ImportEnd, OnImportEnd, ServedBlock},
-        request_onboarding_flag_clear, resume_tenant_import_window,
-    },
-};
-
-use crate::workflow::storage::artifact_kinds;
-
-use super::{
-    audit::{audited_write, record_import_end, record_refusal},
-    own_party::require_operator_for_own_party,
 };
 
 // ============================================================================
@@ -304,7 +304,7 @@ pub async fn tenant_acs_import(
 
 /// A relayed block that passed the checks that need no Canton call.
 struct CheckedBlock {
-    replication: crate::workflow::party_replication::ReplicationTarget,
+    replication: ReplicationTarget,
     block: PipeBlock,
 }
 
@@ -595,9 +595,16 @@ fn relay_held_response(party_id: &str) -> HttpResponse {
 
 #[cfg(test)]
 mod tests {
-    use super::super::onboard::tenant_prepare;
-    use super::super::test_support::{own_test_import, test_participant};
-    use super::*;
+    use actix_web::http::header::RETRY_AFTER;
+
+    use super::{
+        super::{
+            onboard::tenant_prepare,
+            test_support::{own_test_import, test_participant},
+        },
+        *,
+    };
+    use crate::server::middleware::AuthMiddleware;
 
     /// A party id that `replication_target` accepts.
     fn valid_party() -> String {
@@ -668,7 +675,7 @@ mod tests {
         let app = actix_web::test::init_service(
             actix_web::App::new()
                 .app_data(metered_state(2).await)
-                .wrap(crate::server::middleware::AuthMiddleware)
+                .wrap(AuthMiddleware)
                 .service(tenant_prepare),
         )
         .await;
@@ -689,10 +696,7 @@ mod tests {
             actix_web::http::StatusCode::TOO_MANY_REQUESTS
         );
         assert!(
-            third
-                .headers()
-                .get(actix_web::http::header::RETRY_AFTER)
-                .is_some(),
+            third.headers().get(RETRY_AFTER).is_some(),
             "a 429 must say how long to wait"
         );
         let body: serde_json::Value = actix_web::test::read_body_json(third).await;
@@ -714,7 +718,7 @@ mod tests {
         let app = actix_web::test::init_service(
             actix_web::App::new()
                 .app_data(state)
-                .wrap(crate::server::middleware::AuthMiddleware)
+                .wrap(AuthMiddleware)
                 .service(tenant_prepare)
                 .service(tenant_acs_import),
         )

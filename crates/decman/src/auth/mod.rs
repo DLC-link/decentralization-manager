@@ -12,11 +12,10 @@ use std::{
 };
 
 use keycloak::login::{ClientCredentialsParams, PasswordParams, RefreshParams};
+pub use mock::{MockAuthRegistry, MockTokenManager};
 use serde::Deserialize;
 use thiserror::Error;
 use tokio::sync::RwLock;
-
-pub use mock::{MockAuthRegistry, MockTokenManager};
 pub use validator::{Principal, TokenValidator, ValidationError};
 pub use validators::{JwtValidator, MockValidator, OidcIntrospectionValidator};
 
@@ -391,8 +390,8 @@ impl AuthRegistry {
         for party in parties {
             let dec_party_id = party.dec_party_id.to_string();
             tracing::info!(
-                "Initializing authentication for dec_party={dec_party_id}, member_party={}",
-                party.member_party_id
+                "Initializing authentication for dec_party={dec_party_id}, member_party={member_party_id}",
+                member_party_id = party.member_party_id
             );
 
             let result = if let Some(ref auth0) = party.auth0 {
@@ -427,10 +426,10 @@ impl AuthRegistry {
 
         if managers.is_empty() && !failed.is_empty() {
             tracing::error!(
-                "Authentication failed for all {} configured parties: {}. \
+                "Authentication failed for all {len} configured parties: {failed}. \
                  This node can run no workflow until the credentials are fixed.",
-                failed.len(),
-                failed.join(", ")
+                len = failed.len(),
+                failed = failed.join(", ")
             );
         }
 
@@ -489,6 +488,12 @@ impl WorkflowAuth {
     /// Returns token, user_id, and member_party_id.
     /// The member_party_id is the local party that owns the credentials and can
     /// act_as/read_as both itself and the decentralized party.
+    ///
+    /// # Errors
+    ///
+    /// Returns `AuthError::NoCredentials` if this node holds no credentials for
+    /// `dec_party_id`. Returns an error if the expired token cannot be refreshed
+    /// or the party cannot re-authenticate with its IdP. Mock auth never fails.
     pub async fn get_credentials(&self, dec_party_id: &CantonId) -> Result<PartyAuthCredentials> {
         match self {
             WorkflowAuth::Keycloak(registry) => {

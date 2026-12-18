@@ -6,18 +6,24 @@
 //! Everything here goes through the public API only.
 
 use decman_lib::canton_proto_rs::com::daml::ledger::api::v2::{Value, value};
-use decman_lib::catalog::proposals::core::GenericVote;
-use decman_lib::catalog::proposals::credential::{AcceptPaidCredential, OfferFreeCredential};
-use decman_lib::catalog::proposals::custody::SetupCcPreapproval;
-use decman_lib::catalog::proposals::rewards::SetupMintingDelegation;
-use decman_lib::catalog::proposals::utility::{CreateProviderServiceRequest, Mint};
-use decman_lib::catalog::templates::{
-    domain_confirmation_template, governable_action_interface, governance_rules_template,
-    self_confirmation_template,
+use decman_lib::{
+    CantonId, Error, InstrumentId, PackageConfig,
+    catalog::{
+        proposals::{
+            core::GenericVote,
+            credential::{AcceptPaidCredential, OfferFreeCredential},
+            custody::SetupCcPreapproval,
+            rewards::SetupMintingDelegation,
+            utility::{CreateProviderServiceRequest, Mint},
+        },
+        templates::{
+            domain_confirmation_template, governable_action_interface, governance_rules_template,
+            self_confirmation_template,
+        },
+        types::AppTransferContextInput,
+    },
+    framework::{DamlProtoEncode, PackageResolver, TemplateId, TemplateInfo},
 };
-use decman_lib::catalog::types::AppTransferContextInput;
-use decman_lib::framework::{DamlProtoEncode, PackageResolver, TemplateId, TemplateInfo};
-use decman_lib::{CantonId, Error, InstrumentId, PackageConfig};
 
 fn party(prefix: &str) -> CantonId {
     let namespace = "1220c4010d6883f367c7f45d55b2449501620130f9b21e96379f17dea455ac7a5892";

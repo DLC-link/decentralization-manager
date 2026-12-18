@@ -1,14 +1,12 @@
 //! Tabs, status, filters, and the search and selection helpers.
 
-use ratatui::layout::Rect;
-use ratatui::widgets::TableState;
-
 use common::types::{DecentralizedParty, VettedPackageInfo};
+use ratatui::{layout::Rect, widgets::TableState};
 
-use crate::api::{FeedItem, PeerView, party_name};
-
-use crate::app::state::App;
-use crate::app::worker::Request;
+use crate::{
+    api::{FeedItem, PeerView, party_name},
+    app::{state::App, worker::Request},
+};
 
 /// The selectable top-level views.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -247,13 +245,10 @@ impl App {
 
 #[cfg(test)]
 mod tests {
-    use ratatui::layout::Rect;
-    use ratatui::widgets::TableState;
-
-    use crate::api::party_name;
-    use crate::app::fixtures::party;
+    use ratatui::{layout::Rect, widgets::TableState};
 
     use super::*;
+    use crate::{api::party_name, app::fixtures::party};
 
     #[test]
     fn filter_parties_matches_name_case_insensitively() {

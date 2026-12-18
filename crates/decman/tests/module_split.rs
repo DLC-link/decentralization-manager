@@ -15,10 +15,11 @@ use canton_proto_rs::com::digitalasset::canton::crypto::v30::{
     CryptoKeyFormat, SigningKeySpec, SigningPublicKey,
 };
 use common::fingerprint::fingerprint_from_public_key;
-use dec_party_manager::config::NoiseRetryConfig;
-use dec_party_manager::noise::{Message, MessageType};
-use dec_party_manager::noise::{load_or_generate_keypair, send_noise_message_with_retry};
-use dec_party_manager::utils::compute_fingerprint;
+use dec_party_manager::{
+    config::NoiseRetryConfig,
+    noise::{Message, MessageType, load_or_generate_keypair, send_noise_message_with_retry},
+    utils::compute_fingerprint,
+};
 use tokio::net::TcpSocket;
 
 /// Every public item that `utils.rs` declared before the split.

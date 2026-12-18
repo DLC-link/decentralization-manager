@@ -12,12 +12,14 @@ use canton_proto_rs::com::digitalasset::canton::{
     },
 };
 use prost::Message;
+use sha2::{Digest, Sha256};
 use sqlx::SqlitePool;
 
 use crate::{
     canton_id::CantonId,
     config::NodeConfig,
     error::Result,
+    signing::custody,
     utils::{self, MULTIHASH_SHA256_PREFIX},
     workflow::{
         onboarding::{OnboardingConfig, steps::generate_keys::own_new_daml_key},
@@ -50,6 +52,17 @@ use crate::{
 ///
 /// **Note**: If you encounter TOPOLOGY_NO_APPROPRIATE_SIGNING_KEY_IN_STORE errors,
 /// ensure the participant is properly connected to a synchronizer first.
+///
+/// # Errors
+///
+/// Returns an error if the peers' key or participant ID artefacts are missing
+/// or malformed. Returns an error if the distinct namespace keys do not match
+/// the participant count, or if a configured threshold is out of range.
+/// Returns an error if a Canton Admin API call fails, or if `Authorize`
+/// returns no transaction. Returns an error if `party_id_prefix` does not form
+/// a valid party ID, or if a database write fails. Returns an error if this
+/// node's key record for the run cannot be read, if its key cannot be filed
+/// under the party, or if a key DecMan generated cannot sign the P2P.
 pub async fn create_proposals(
     config: &NodeConfig,
     storage: &SqlitePool,
@@ -242,7 +255,7 @@ fn namespace_definition(
     // Step 7: Create DecentralizedNamespaceDefinition
     let mut owners_vec: Vec<String> = namespaces.iter().cloned().collect();
     owners_vec.sort(); // Sort for consistent ordering
-    tracing::debug!("DNS owners (sorted): {:?}", owners_vec);
+    tracing::debug!("DNS owners (sorted): {owners_vec:?}");
 
     let namespace_def = DecentralizedNamespaceDefinition {
         decentralized_namespace: decentralized_namespace.clone(),
@@ -311,7 +324,7 @@ async fn record_party(
         count = owners.payloads.len()
     );
     // Before any topology change, so a failure leaves nothing on chain.
-    crate::signing::custody::file_new_party_key(config, storage, &party_id).await?;
+    custody::file_new_party_key(config, storage, &party_id).await?;
 
     Ok(party_id_str)
 }
@@ -412,13 +425,7 @@ async fn authorize_proposals(
     // The vault signed with this node's Daml key if it holds it. A key DecMan
     // generated needs DecMan's own signature.
     if let Some(own_key) = own_new_daml_key(config, storage, instance_name).await? {
-        crate::signing::custody::sign_with_generated_key(
-            config,
-            storage,
-            &mut p2p_transaction,
-            &own_key,
-        )
-        .await?;
+        custody::sign_with_generated_key(config, storage, &mut p2p_transaction, &own_key).await?;
     }
 
     Ok((dns_transaction, p2p_transaction))
@@ -518,8 +525,6 @@ pub(crate) fn decode_keys_payload(payload: &[u8]) -> Result<Vec<SigningPublicKey
 ///
 /// The decentralized namespace is returned in multihash format with "1220" prefix
 pub(crate) fn compute_decentralized_namespace(namespaces: &HashSet<String>) -> String {
-    use sha2::{Digest, Sha256};
-
     // HashPurpose.DecentralizedNamespaceNamespace = 37
     const PURPOSE_DECENTRALIZED_NAMESPACE: i32 = 37;
 
@@ -733,7 +738,10 @@ mod with_a_generated_key {
         let p2p: SignedTopologyTransaction = utils::read_first_message_from_bytes(&p2p_bytes)?;
         let fingerprint = utils::compute_fingerprint(&key);
         let [signature] = p2p.signatures.as_slice() else {
-            anyhow::bail!("expected DecMan's one signature, got {:?}", p2p.signatures);
+            anyhow::bail!(
+                "expected DecMan's one signature, got {signatures:?}",
+                signatures = p2p.signatures
+            );
         };
         assert_eq!(signature.signed_by, fingerprint.to_string());
         let verifying = ed25519_dalek::VerifyingKey::from_bytes(&ed25519_public_key(&key)?)?;

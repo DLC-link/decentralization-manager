@@ -2,13 +2,13 @@
 
 use actix_web::{HttpResponse, Responder, get, web};
 
-use crate::server::handlers::token_standard::GovernanceQuery;
+use super::credentials::{PartySession, packages};
 use crate::server::{
     AppState,
+    handlers::token_standard::GovernanceQuery,
+    reward_automation,
     types::{ActiveCouponReassignmentDelegation, ErrorResponse, RewardStatusResponse},
 };
-
-use super::credentials::{PartySession, packages};
 
 /// Get the decparty's active CouponReassignmentDelegation contracts, newest first
 ///
@@ -41,7 +41,7 @@ pub async fn get_coupon_reassignment_delegation(
         Err(e) => return e.into_response(),
     };
 
-    match crate::server::reward_automation::active_delegations(
+    match reward_automation::active_delegations(
         &data.config,
         &packages(),
         data.test_mode,
@@ -99,7 +99,7 @@ pub async fn get_reward_status(
         Err(e) => return e.into_response(),
     };
 
-    match crate::server::reward_automation::reward_status(
+    match reward_automation::reward_status(
         &data.config,
         &packages(),
         data.test_mode,

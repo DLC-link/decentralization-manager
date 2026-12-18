@@ -31,10 +31,9 @@ use canton_proto_rs::com::daml::ledger::api::v2::{
     interactive::{HashingSchemeVersion, PrepareSubmissionResponse, PreparedTransaction},
     value::Sum,
 };
+pub use error::{HashError, Result};
 
 use crate::canton_hash::encoding::{Encoder, required};
-
-pub use error::{HashError, Result};
 
 /// The hashing scheme versions this implementation covers.
 ///

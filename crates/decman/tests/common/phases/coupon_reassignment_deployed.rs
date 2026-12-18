@@ -408,8 +408,7 @@ pub async fn run(f: &mut Fixture) -> anyhow::Result<()> {
 
 #[cfg(test)]
 mod tests {
-    use common::api::CouponReassignmentDelegationSummary;
-    use common::canton_id::CantonId;
+    use common::{api::CouponReassignmentDelegationSummary, canton_id::CantonId};
 
     use super::*;
     use crate::common::pqs::Share;

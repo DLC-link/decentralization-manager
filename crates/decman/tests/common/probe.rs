@@ -20,9 +20,8 @@
 //! and eventually passed. Nothing enforces the requirement; it is on whoever
 //! adds the next probe type.
 
-use reqwest::StatusCode;
-
 pub use penelope::{Class, FATAL_STREAK, ProbeDiag};
+use reqwest::StatusCode;
 
 /// Longest failure body echoed into a log line or error message.
 const BODY_SNIPPET: usize = 300;

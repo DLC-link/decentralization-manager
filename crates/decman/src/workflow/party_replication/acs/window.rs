@@ -12,6 +12,7 @@ use canton_proto_rs::com::digitalasset::canton::admin::{
 };
 use sqlx::SqlitePool;
 
+use super::import::DISCONNECT_FIRST_MARKER;
 use crate::{
     auth::admin_api::AdminChannel,
     config::NodeConfig,
@@ -19,8 +20,6 @@ use crate::{
     error::Result,
     workflow::party_replication::ReplicationTarget,
 };
-
-use super::import::DISCONNECT_FIRST_MARKER;
 
 /// Close the window: reconnect, confirm the synchronizer is healthy, and hand
 /// it back to automatic connection when the window had put it on manual.

@@ -51,12 +51,15 @@ pub(crate) fn cancel_proposal(party: &str, proposal: &str, confirmation: Option<
 
 #[cfg(test)]
 mod tests {
-    use super::*;
-
-    use common::api::{
-        CancelConfirmationRequest, CancelProposalRequest, ExpireConfirmationRequest, GovernanceType,
+    use common::{
+        api::{
+            CancelConfirmationRequest, CancelProposalRequest, ExpireConfirmationRequest,
+            GovernanceType,
+        },
+        canton_id::CantonId,
     };
-    use common::canton_id::CantonId;
+
+    use super::*;
 
     const PARTY: &str = "dec::1220dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd";
 

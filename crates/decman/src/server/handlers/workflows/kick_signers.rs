@@ -283,7 +283,6 @@ pub(super) fn kick_key_check_failure(party: &CantonId, e: &anyhow::Error) -> Api
 
 #[cfg(test)]
 mod tests {
-    use super::*;
     use actix_web::http::StatusCode;
     use anyhow::Context;
     use canton_proto_rs::com::digitalasset::canton::{
@@ -291,11 +290,11 @@ mod tests {
         protocol::v30::{enums::ParticipantPermission, party_to_participant::HostingParticipant},
     };
 
-    use crate::{db::MIGRATOR, workflow::signing_keys::signing_keys_after_kick};
-
-    use super::super::test_support::{
-        cache_kick_party, ids, kick_public_key, pid, record_signing_keys,
+    use super::{
+        super::test_support::{cache_kick_party, ids, kick_public_key, pid, record_signing_keys},
+        *,
     };
+    use crate::{db::MIGRATOR, workflow::signing_keys::signing_keys_after_kick};
 
     fn signers(invitees: &[u8], not_peers: &[u8]) -> anyhow::Result<KickSigners> {
         Ok(KickSigners {

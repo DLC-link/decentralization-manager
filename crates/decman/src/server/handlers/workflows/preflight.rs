@@ -283,9 +283,15 @@ async fn broadcast_simple_message(
 #[cfg(test)]
 mod tests {
     use actix_web::http::StatusCode;
+    use tokio::sync::oneshot;
 
-    use super::*;
-
+    use super::{
+        super::{
+            runs::{mark_run_completed, mark_run_failed},
+            test_support::{health_reply, in_progress_run, insert_run, pid, state_on},
+        },
+        *,
+    };
     use crate::{
         consts::{ADD_PARTY_DISCONNECT_ACK, OWNER_ONLY_KICK, ROTATE_KEY},
         db::{
@@ -293,11 +299,6 @@ mod tests {
             schema::{Commitable, SchemaWrite},
         },
         server::{types::WorkflowKind, workflow_exclusion::find_inprogress_run_for_party},
-    };
-
-    use super::super::{
-        runs::{mark_run_completed, mark_run_failed},
-        test_support::{health_reply, in_progress_run, insert_run, pid, state_on},
     };
 
     /// The invariant the completion ordering rests on: once a run row is
@@ -440,7 +441,7 @@ mod tests {
         let data = state_on(pool).await?;
         let party = pid(67)?;
         let other_party = pid(68)?;
-        let (validating, ready) = tokio::sync::oneshot::channel();
+        let (validating, ready) = oneshot::channel();
         let mut validation = Box::pin(async {
             let _claim = claim_party_for_start(&data, &party)
                 .await

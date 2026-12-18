@@ -10,8 +10,6 @@
 
 use std::{fs, path::PathBuf};
 
-use ts_rs::{Config, TS};
-
 // The wire DTOs live across `common` (api + shared types) and `decman`
 // (governance/decimal cluster + node config). Glob the `common` modules; the
 // `decman`-only types are imported by name (a glob over `server` would clash
@@ -34,6 +32,7 @@ use dec_party_manager::{
         TransferInstructionStatus, TransferInstructionsResponse, TransferProposalDetails,
     },
 };
+use ts_rs::{Config, TS};
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let tmp = std::env::temp_dir().join("decman-ts-bindings");
@@ -278,7 +277,14 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let header = "// Code generated from the Rust wire DTOs by `gen-types` (ts-rs).\n\
                   // DO NOT EDIT. Regenerate with `just gen-types`.\n\n";
     let dest = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("frontend/src/types.generated.ts");
-    fs::write(&dest, format!("{header}{}\n", blocks.join("\n\n")))?;
-    eprintln!("wrote {} ({} types)", dest.display(), blocks.len());
+    fs::write(
+        &dest,
+        format!("{header}{blocks}\n", blocks = blocks.join("\n\n")),
+    )?;
+    eprintln!(
+        "wrote {dest} ({len} types)",
+        dest = dest.display(),
+        len = blocks.len()
+    );
     Ok(())
 }

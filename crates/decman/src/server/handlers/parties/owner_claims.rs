@@ -238,10 +238,14 @@ pub(super) async fn with_cached_owner_claims(
 
 #[cfg(test)]
 mod tests {
-    use super::super::test_support::{host, keys, uid};
-    use super::*;
-    use crate::db::MIGRATOR;
-    use crate::db::rows::{DecPartyParticipantRow, DecPartyRow};
+    use super::{
+        super::test_support::{host, keys, uid},
+        *,
+    };
+    use crate::db::{
+        MIGRATOR,
+        rows::{DecPartyParticipantRow, DecPartyRow},
+    };
 
     /// An owner nobody hosts with shows up, named by whoever claimed it.
     #[test]

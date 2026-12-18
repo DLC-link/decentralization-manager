@@ -6,6 +6,7 @@ use std::{
 use anyhow::Context;
 use sqlx::SqlitePool;
 
+use super::{DarsConfig, DarsStep, load_bundle};
 use crate::{
     config::{NetworkConfig, NodeConfig},
     consts::DARS_PEER_JOIN_LIMIT,
@@ -17,8 +18,18 @@ use crate::{
     workflow::{CoordinatorSteps, StepFlow, contracts, run_coordinator, state::WorkflowState},
 };
 
-use super::{DarsConfig, DarsStep, load_bundle};
-
+/// Run the DARs workflow on this node as its coordinator: send the DARs to the
+/// invited peers, then upload them here.
+///
+/// # Errors
+///
+/// Returns an error if the Noise key file cannot be read. Returns an error if
+/// the run's row or its stored DARs cannot be read or are missing. Returns an
+/// error if the stored bundle does not decode. Returns an error if the Admin
+/// API channel cannot be opened or `UploadDar` fails on this node. Returns an
+/// error if a peer does not join within `DARS_PEER_JOIN_LIMIT`. Returns an
+/// error if the peers the run waits on give up or go silent, or if the workflow
+/// task panics.
 pub async fn start_coordinator(
     node_config: NodeConfig,
     network_config: NetworkConfig,

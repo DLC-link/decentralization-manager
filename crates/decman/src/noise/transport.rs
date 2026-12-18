@@ -6,12 +6,11 @@ use hyper::{Body, Request, StatusCode, body::HttpBody};
 use tokio::net::TcpStream;
 use tokio_noise::handshakes::nn_psk2::Initiator;
 
-use crate::{config::NoiseRetryConfig, error::Result};
-
 use super::{
     CHUNK_SIZE, MAX_CHUNK_COUNT, MAX_CHUNKED_TOTAL_SIZE, MAX_REPLY_SIZE, Message, MessageType,
     NoiseError, is_transient, message::MAX_REFUSAL_BODY,
 };
+use crate::{config::NoiseRetryConfig, error::Result};
 
 /// Timeout for control-plane Noise requests (command polls, acks, small
 /// messages): covers connect + handshake + one round-trip. Kept short so a
@@ -47,6 +46,11 @@ pub const NOISE_HANDLER_TIMEOUT: Duration = Duration::from_secs(45);
 pub const NOISE_ACS_BLOCK_TIMEOUT: Duration = Duration::from_secs(40);
 
 /// Helper function to parse flexible URIs (with or without scheme)
+///
+/// # Errors
+///
+/// Returns `InvalidUri` if the string, with `http://` added when it has no
+/// scheme, does not parse as a URI.
 pub fn parse_flexible_uri(uri_str: &str) -> Result<Uri, http::uri::InvalidUri> {
     let url = match uri_str.find("://") {
         None => format!("http://{uri_str}"),
@@ -62,6 +66,16 @@ pub fn parse_flexible_uri(uri_str: &str) -> Result<Uri, http::uri::InvalidUri> {
 /// default `NOISE_REQUEST_TIMEOUT` to both the TCP connect and the
 /// Noise/HTTP request budget. New callers wanting per-attempt control should
 /// use `send_noise_message_with_retry`.
+///
+/// # Errors
+///
+/// Returns `NoiseError::InvalidUri` or `NoiseError::Http` if the peer address
+/// does not form a valid request. Returns `TcpConnectionFailed` or
+/// `TcpConnectionTimeout` if the TCP connect fails or exceeds
+/// `NOISE_REQUEST_TIMEOUT`. Returns a Noise, Hyper or `RequestTimeout` error
+/// if the handshake or the request fails or times out, or the response body
+/// cannot be read. Returns `BadStatusCode` or `WireVersionMismatch` if the
+/// peer answers with a status other than 200 OK.
 pub async fn send_noise_message(
     peer_address: &str,
     peer_port: u16,
@@ -270,6 +284,12 @@ where
 ///
 /// Every failure logs at `tracing::warn!`, and retry exhaustion logs one more
 /// `warn` line. The caller logs the returned error at the level it deserves.
+///
+/// # Errors
+///
+/// Returns a non-transient error at once, in the cases `send_noise_message`
+/// lists. Returns the last transient error once all `config.max_attempts`
+/// attempts fail. Returns an error if `config.max_attempts` is 0.
 pub async fn send_noise_message_with_retry(
     peer_address: &str,
     peer_port: u16,
@@ -495,6 +515,9 @@ mod tests {
     };
 
     use bytes::Bytes;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio_noise::handshakes::nn_psk2::Responder;
+    use tracing_subscriber::layer::SubscriberExt;
 
     use super::*;
     use crate::{
@@ -606,8 +629,6 @@ mod tests {
     /// devnet, so a decman-wide error alert would fire all day (#362).
     #[tokio::test]
     async fn retry_exhaustion_logs_no_error() -> anyhow::Result<()> {
-        use tracing_subscriber::layer::SubscriberExt;
-
         let levels = Arc::new(std::sync::Mutex::new(Vec::new()));
         let subscriber = tracing_subscriber::registry().with(Levels(levels.clone()));
         let _guard = tracing::subscriber::set_default(subscriber);
@@ -861,7 +882,6 @@ mod tests {
         mut client: TcpStream,
         server: std::net::SocketAddr,
     ) -> std::io::Result<()> {
-        use tokio::io::{AsyncReadExt, AsyncWriteExt};
         let mut server = TcpStream::connect(server).await?;
         let (mut client_read, mut client_write) = client.split();
         let (mut server_read, mut server_write) = server.split();
@@ -921,8 +941,7 @@ mod tests {
                     let body = body.clone();
                     async move { Ok::<_, hyper::Error>(hyper::Response::new(Body::from(body))) }
                 };
-                let responder =
-                    tokio_noise::handshakes::nn_psk2::Responder::new(move |_: &[u8]| Some(psk));
+                let responder = Responder::new(move |_: &[u8]| Some(psk));
                 if let Err(e) = hyper_noise::server::serve_http(
                     socket,
                     responder,
@@ -948,7 +967,9 @@ mod tests {
         for round in 0..ROUNDS {
             match send_noise_message("127.0.0.1", port, &psk, b"peer", &request).await {
                 Ok(bytes) if bytes == response => {}
-                Ok(bytes) => failures.push(format!("round {round}: {} bytes", bytes.len())),
+                Ok(bytes) => {
+                    failures.push(format!("round {round}: {len} bytes", len = bytes.len()))
+                }
                 Err(e) => failures.push(format!("round {round}: {e}")),
             }
         }
@@ -956,8 +977,8 @@ mod tests {
         relay.abort();
         assert!(
             failures.is_empty(),
-            "{} of {ROUNDS} rounds failed: {failures:?}",
-            failures.len()
+            "{len} of {ROUNDS} rounds failed: {failures:?}",
+            len = failures.len()
         );
         Ok(())
     }
@@ -985,8 +1006,7 @@ mod tests {
                     *response.status_mut() = status;
                     async move { Ok::<_, hyper::Error>(response) }
                 };
-                let responder =
-                    tokio_noise::handshakes::nn_psk2::Responder::new(move |_: &[u8]| Some(psk));
+                let responder = Responder::new(move |_: &[u8]| Some(psk));
                 if let Err(e) = hyper_noise::server::serve_http(
                     socket,
                     responder,
@@ -1174,8 +1194,10 @@ mod tests {
     async fn the_workflow_client_names_an_older_coordinator() -> Result {
         let root = tempfile::tempdir()?;
         let mut config = NodeConfig::default().with_root_dir(root.path());
-        config.node.participant_id =
-            Some(CantonId::parse(&format!("peer::1220{}", "a".repeat(64)))?);
+        config.node.participant_id = Some(CantonId::parse(&format!(
+            "peer::1220{digest}",
+            digest = "a".repeat(64)
+        ))?);
         let keys = NoiseKeypair::generate();
         tokio::fs::create_dir_all(config.data_dir()).await?;
         keys.save_to_file(config.key_file_path()).await?;
@@ -1185,7 +1207,10 @@ mod tests {
         let (port, served, server) =
             refusing_peer(psk, StatusCode::SERVICE_UNAVAILABLE, refusal_on(older)).await?;
         let coordinator = Peer {
-            participant_id: CantonId::parse(&format!("coordinator::1220{}", "b".repeat(64)))?,
+            participant_id: CantonId::parse(&format!(
+                "coordinator::1220{digest}",
+                digest = "b".repeat(64)
+            ))?,
             name: "Older coordinator".into(),
             address: "127.0.0.1".into(),
             port,
@@ -1211,8 +1236,10 @@ mod tests {
     async fn signature_upload_refusals_do_not_expose_payload_bytes() -> Result {
         let root = tempfile::tempdir()?;
         let mut config = NodeConfig::default().with_root_dir(root.path());
-        config.node.participant_id =
-            Some(CantonId::parse(&format!("peer::1220{}", "a".repeat(64)))?);
+        config.node.participant_id = Some(CantonId::parse(&format!(
+            "peer::1220{digest}",
+            digest = "a".repeat(64)
+        ))?);
         let keys = NoiseKeypair::generate();
         tokio::fs::create_dir_all(config.data_dir()).await?;
         keys.save_to_file(config.key_file_path()).await?;
@@ -1222,7 +1249,10 @@ mod tests {
         let refusal = Message::new(MessageType::Error, signature.clone());
         let (port, served, server) = refusing_peer(psk, StatusCode::OK, refusal.to_bytes()).await?;
         let coordinator = Peer {
-            participant_id: CantonId::parse(&format!("coordinator::1220{}", "b".repeat(64)))?,
+            participant_id: CantonId::parse(&format!(
+                "coordinator::1220{digest}",
+                digest = "b".repeat(64)
+            ))?,
             name: "Refusing coordinator".into(),
             address: "127.0.0.1".into(),
             port,

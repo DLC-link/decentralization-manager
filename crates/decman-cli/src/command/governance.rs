@@ -11,14 +11,17 @@ use common::api::{GovernanceType, HideConfirmationsRequest};
 use reqwest::Method;
 use serde_json::{Value, json};
 
-use super::args::PartyArg;
-use super::http::{get, optional, post, to_body};
-use super::parties::{canton_id, resolve_party};
-use super::{Outcome, input};
-use crate::api::{
-    DecmanClient, DomainGovAction, GovAction, GovConfirmation, GovernanceConfirmations,
+use super::{
+    Outcome,
+    args::PartyArg,
+    http::{get, optional, post, to_body},
+    input,
+    parties::{canton_id, resolve_party},
 };
-use crate::governance_body::{self, placeholder_action};
+use crate::{
+    api::{DecmanClient, DomainGovAction, GovAction, GovConfirmation, GovernanceConfirmations},
+    governance_body::{self, placeholder_action},
+};
 
 /// How the caller names a pending governance action.
 #[derive(Clone, Debug)]

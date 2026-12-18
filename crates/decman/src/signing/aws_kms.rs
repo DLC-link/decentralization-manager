@@ -40,6 +40,9 @@ use p256::{
 
 use crate::signing::{PreparedTransactionHash, SigningError, SigningKeyContext, TransactionSigner};
 
+#[cfg(test)]
+use aws_sdk_kms::config::retry::RetryConfig;
+
 /// Signs with a party key held in AWS KMS via the KMS `Sign` API.
 pub struct AwsKmsSigner {
     client: aws_sdk_kms::Client,
@@ -151,7 +154,7 @@ impl AwsKmsSigner {
             .behavior_version_latest()
             .region(aws_sdk_kms::config::Region::new("us-east-1"))
             .endpoint_url(endpoint)
-            .retry_config(aws_sdk_kms::config::retry::RetryConfig::disabled())
+            .retry_config(RetryConfig::disabled())
             .credentials_provider(aws_sdk_kms::config::Credentials::new(
                 "AKIDEXAMPLE",
                 "secret",
@@ -533,14 +536,18 @@ mod tests {
 
             let requests = server.received_requests().await.unwrap_or_default();
             let [request] = requests.as_slice() else {
-                anyhow::bail!("expected one Sign call, got {}", requests.len());
+                anyhow::bail!("expected one Sign call, got {len}", len = requests.len());
             };
             let body = sign_request(request)?;
             assert_eq!(body["KeyId"], KEY_ID);
             assert_eq!(body["MessageType"], "RAW");
             assert_eq!(body["SigningAlgorithm"], "ECDSA_SHA_256");
             let message = STANDARD.decode(body["Message"].as_str().unwrap_or_default())?;
-            assert!(message.len() > 32, "signed {} bytes", message.len());
+            assert!(
+                message.len() > 32,
+                "signed {len} bytes",
+                len = message.len()
+            );
             Ok(())
         }
 

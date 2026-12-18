@@ -1,22 +1,25 @@
 //! Read-only popups: chain audit, JSON, messages and feed detail.
 
-use ratatui::Frame;
-use ratatui::layout::{Alignment, Rect};
-use ratatui::style::{Color, Style};
-use ratatui::text::{Line, Span};
-use ratatui::widgets::{Clear, Paragraph, Wrap};
-
 use common::types::{
     InvitationType, PendingInvitation, WAITING_FOR_PEERS_STEP, WorkflowRole, WorkflowRun,
 };
+use ratatui::{
+    Frame,
+    layout::{Alignment, Rect},
+    style::{Color, Style},
+    text::{Line, Span},
+    widgets::{Clear, Paragraph, Wrap},
+};
 
-use crate::api::{ChainAuditEntry, FeedItem};
-use crate::logo;
-
-use crate::ui::json::json_lines;
-use crate::ui::tabs::workflow_status_display;
-use crate::ui::widgets::truncate;
-use crate::ui::widgets::{centered_rect, dim_line, draw_shadow, format_timestamp, popup_block};
+use crate::{
+    api::{ChainAuditEntry, FeedItem},
+    logo,
+    ui::{
+        json::json_lines,
+        tabs::workflow_status_display,
+        widgets::{centered_rect, dim_line, draw_shadow, format_timestamp, popup_block, truncate},
+    },
+};
 
 /// A scrollable popup of the on-chain governance audit trail.
 pub fn chain_audit_popup(frame: &mut Frame, area: Rect, entries: &[ChainAuditEntry], scroll: u16) {
@@ -298,16 +301,19 @@ fn invitation_detail_lines(invitation: &PendingInvitation) -> Vec<Line<'static>>
 #[cfg(test)]
 mod tests {
 
-    use common::types::WorkflowKind;
-
-    use common::types::{WAITING_FOR_PEERS_STEP, WorkflowProgress, WorkflowRole, WorkflowRun};
-
-    use crate::api::{ChainAuditEntry, FeedItem};
-    use crate::app::Overlay;
+    use common::types::{
+        WAITING_FOR_PEERS_STEP, WorkflowKind, WorkflowProgress, WorkflowRole, WorkflowRun,
+    };
 
     use super::*;
-    use crate::ui::fixtures::{canton_id, render};
-    use crate::ui::frame::draw_overlay;
+    use crate::{
+        api::{ChainAuditEntry, FeedItem},
+        app::Overlay,
+        ui::{
+            fixtures::{canton_id, render},
+            frame::draw_overlay,
+        },
+    };
 
     #[test]
     fn chain_audit_popup_renders_entries() {

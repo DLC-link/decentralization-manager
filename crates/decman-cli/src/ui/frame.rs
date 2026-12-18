@@ -1,21 +1,28 @@
 //! The frame: layout, header, footer and the overlay dispatcher.
 
-use ratatui::Frame;
-use ratatui::layout::{Alignment, Constraint, Layout, Rect};
-use ratatui::style::{Color, Modifier, Style};
-use ratatui::text::Line;
-use ratatui::widgets::Paragraph;
+use ratatui::{
+    Frame,
+    layout::{Alignment, Constraint, Layout, Rect},
+    style::{Color, Modifier, Style},
+    text::Line,
+    widgets::Paragraph,
+};
 
-use crate::app::{App, MemberChange, Overlay, Tab, TabView};
-use crate::logo;
-
-use crate::ui::detail::draw_party_detail;
-use crate::ui::popups::{auth_popup, chain_audit_popup, change_threshold_popup};
-use crate::ui::popups::{compare_popup, composer_pick_popup, composer_popup, deploy_popup};
-use crate::ui::popups::{feed_detail_popup, governance_popup, grant_popup, json_popup};
-use crate::ui::popups::{member_change_popup, message_popup, network_edit_popup, node_info_popup};
-use crate::ui::popups::{onboard_popup, party_config_popup, peer_select_popup, rotate_key_popup};
-use crate::ui::tabs::{draw_dars, draw_feed, draw_parties, draw_peers, summary_line, tab_block};
+use crate::{
+    app::{App, MemberChange, Overlay, Tab, TabView},
+    logo,
+    ui::{
+        detail::draw_party_detail,
+        popups::{
+            auth_popup, chain_audit_popup, change_threshold_popup, compare_popup,
+            composer_pick_popup, composer_popup, deploy_popup, feed_detail_popup, governance_popup,
+            grant_popup, json_popup, member_change_popup, message_popup, network_edit_popup,
+            node_info_popup, onboard_popup, party_config_popup, peer_select_popup,
+            rotate_key_popup,
+        },
+        tabs::{draw_dars, draw_feed, draw_parties, draw_peers, summary_line, tab_block},
+    },
+};
 
 /// Subtitle shown beneath the wordmark, matching the web app's branding.
 const SUBTITLE: &str = "Decentralization Manager";

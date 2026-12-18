@@ -1,14 +1,19 @@
 //! The login screen.
 
-use ratatui::Frame;
-use ratatui::layout::{Constraint, Layout};
-use ratatui::style::{Color, Style};
-use ratatui::widgets::{Paragraph, Row, Table, TableState};
+use ratatui::{
+    Frame,
+    layout::{Constraint, Layout},
+    style::{Color, Style},
+    widgets::{Paragraph, Row, Table, TableState},
+};
 
-use crate::config::Profile;
-
-use crate::ui::frame::draw_header;
-use crate::ui::widgets::{dash_if_empty, header_style, highlight_style, popup_block};
+use crate::{
+    config::Profile,
+    ui::{
+        frame::draw_header,
+        widgets::{dash_if_empty, header_style, highlight_style, popup_block},
+    },
+};
 
 /// Render the login menu: a table of profiles to choose from.
 pub fn draw_login(frame: &mut Frame, profiles: &[Profile], state: &mut TableState) {

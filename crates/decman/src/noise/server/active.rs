@@ -2,6 +2,7 @@ use std::{collections::HashSet, sync::Arc};
 
 use common::types::AcsTransferProgress;
 
+use super::NoiseServer;
 use crate::{
     canton_id::CantonId,
     noise::{Message, NoiseError},
@@ -10,8 +11,6 @@ use crate::{
         dars::DarsStep, kick::KickStep, onboarding::OnboardingStep, rotate_key::RotateKeyStep,
     },
 };
-
-use super::NoiseServer;
 
 /// A coordinator's in-flight workflow server, type-erased over the step type so
 /// the single always-on Noise listener can route workflow-command messages to
@@ -31,6 +30,12 @@ pub enum ActiveWorkflow {
 
 impl ActiveWorkflow {
     /// Route a workflow-command message to the underlying typed server.
+    ///
+    /// # Errors
+    ///
+    /// Returns the errors of [`NoiseServer::handle_command`]: a malformed
+    /// `GetChunk` or `GetNextAcsBlock` request, or an ACS export block that
+    /// cannot be served.
     pub async fn handle_command(
         &self,
         peer_id: CantonId,

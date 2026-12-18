@@ -3,20 +3,20 @@
 use std::sync::mpsc::{Receiver, Sender};
 
 use anyhow::Result;
-use ratatui::DefaultTerminal;
-use ratatui::layout::Rect;
-use ratatui::widgets::TableState;
-
 use common::types::{DecentralizedParty, VettedPackageInfo};
+use ratatui::{DefaultTerminal, layout::Rect, widgets::TableState};
 
-use crate::api::{DiscoverResult, FeedItem, PeerView};
-use crate::composer::{FieldKind, PickerOption, PickerSource};
-use crate::ui;
-
-use crate::app::login::Outcome;
-use crate::app::overlay::{DetailData, NetworkEditState, Overlay};
-use crate::app::tabs::{Status, Tab, TabView, clamp_selection, filter_dars, filter_parties};
-use crate::app::worker::{Request, Update};
+use crate::{
+    api::{DiscoverResult, FeedItem, PeerView},
+    app::{
+        login::Outcome,
+        overlay::{DetailData, NetworkEditState, Overlay},
+        tabs::{Status, Tab, TabView, clamp_selection, filter_dars, filter_parties},
+        worker::{Request, Update},
+    },
+    composer::{FieldKind, PickerOption, PickerSource},
+    ui,
+};
 
 /// Application state for the decman-cli terminal UI.
 pub struct App {
@@ -406,9 +406,10 @@ mod tests {
     use common::types::PeerPackageComparison;
 
     use super::*;
-    use crate::app::overlay::PartyConfigForm;
-    use crate::app::overlay::{DeployForm, GovView, GrantForm, IdpMode, NodeInfoData};
-    use crate::composer::{Composer, ComposerField, ComposerSubmit};
+    use crate::{
+        app::overlay::{DeployForm, GovView, GrantForm, IdpMode, NodeInfoData, PartyConfigForm},
+        composer::{Composer, ComposerField, ComposerSubmit},
+    };
 
     /// Deliver `update` to an app that shows `overlay`. Returns the app and
     /// the requests it sent.

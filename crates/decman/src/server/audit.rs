@@ -1,8 +1,7 @@
 use sqlx::{SqliteConnection, SqliteExecutor, SqlitePool};
 
-use crate::{auth::Principal, canton_id::CantonId, error::Result, utils::now_secs};
-
 use super::types::GovernanceType;
+use crate::{auth::Principal, canton_id::CantonId, error::Result, utils::now_secs};
 
 /// Event types for the governance audit trail
 #[derive(Clone, Copy, Debug)]
