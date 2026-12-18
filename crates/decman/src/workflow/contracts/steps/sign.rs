@@ -50,6 +50,16 @@ use crate::{
 /// * `instance_name` - Workflow run instance name (key for `workflow_artifacts`)
 /// * `dec_party_id` - Decentralized party id used to look up `peer_public_keys`
 ///   in the `dec_party_identity` table (this run's local Daml signing key bundle)
+///
+/// # Errors
+///
+/// Returns an error if `intents` is empty, or if this node's Daml key cannot be
+/// found or is neither in the vault nor in DecMan's key store. Returns an error
+/// if the prepared submissions cannot be read, are missing, or differ in count
+/// from `intents`. Returns an error if one does not decode, or does not match
+/// its transaction or the accepted create. Returns an error if the key store
+/// cannot be opened, if no signer can be built, or if signing fails. Returns
+/// an error if the signature artefact cannot be written.
 pub async fn sign_submissions(
     config: &NodeConfig,
     db: &SqlitePool,
@@ -527,6 +537,10 @@ async fn backfill_peer_keys_from_chain(
 /// to `workflow_runs`.
 /// Used as a one-shot backfill for parties whose onboarding ran before the
 /// `dec_party_identity` write hook was added.
+///
+/// # Errors
+///
+/// Returns an error if the database query fails.
 pub async fn backfill_peer_keys(
     db: &SqlitePool,
     dec_party_id: &CantonId,

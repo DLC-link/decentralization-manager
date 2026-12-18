@@ -49,6 +49,14 @@ impl OwnerProof {
     }
 
     /// Verify the key holder's authorization for precisely the expected run inputs.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the proof names another participant, party, DNS or
+    /// P2P transaction. Returns an error if the namespace key does not decode
+    /// or its fingerprint differs from `owner`. Returns an error if the key is
+    /// neither Ed25519 nor P-256. Returns an error if the key or signature is
+    /// malformed, or if the signature does not verify.
     pub fn verify(
         &self,
         participant: &str,
@@ -97,6 +105,11 @@ pub struct SignatureUpload {
 }
 
 /// Decode a negotiated upload while preserving legacy signature framing.
+///
+/// # Errors
+///
+/// Returns an error if `payload` decodes as an upload envelope with a version
+/// other than 1.
 pub fn signature_pair(payload: &[u8]) -> Result<Vec<u8>> {
     match serde_json::from_slice::<SignatureUpload>(payload) {
         Ok(upload) => {
@@ -110,6 +123,18 @@ pub fn signature_pair(payload: &[u8]) -> Result<Vec<u8>> {
     }
 }
 
+/// Build this node's owner proof for the signed `dns` and `p2p` proposals,
+/// signed with its namespace key.
+///
+/// # Errors
+///
+/// Returns an error if this node's `PEER_PUBLIC_KEYS` artefact cannot be read,
+/// is missing, does not decode, or holds no namespace key. Returns an error if
+/// the Admin API channel cannot be opened or `ListMyKeys` fails. Returns an
+/// error if the vault does not hold the namespace private key. Returns an
+/// error if `dns` or `p2p` does not decode as a signed topology transaction.
+/// Returns an error if no signer can be built, signing fails, or the signer
+/// returns no signature. Returns an error if the new proof does not verify.
 pub async fn create(
     config: &crate::config::NodeConfig,
     storage: &sqlx::SqlitePool,
@@ -191,6 +216,19 @@ pub async fn create(
     Ok(proof)
 }
 
+/// Verify the run's owner proof against `dns` and `p2p`, and record the proven
+/// owner key with the party's current topology. Does nothing without a proof.
+///
+/// # Errors
+///
+/// Returns an error if the proof's namespace key does not decode, or if the
+/// proof fails [`OwnerProof::verify`] for this run. Returns an error if the
+/// synchronizer ID cannot be read. Returns an error if the namespace
+/// definition or `PartyToParticipant` head read fails or finds nothing.
+/// Returns an error if the proven key no longer owns the namespace. Returns an
+/// error if the proven participant no longer hosts the party. Returns an error
+/// if the system clock reads before the Unix epoch. Returns an error if the
+/// database transaction or the owner record write fails.
 pub async fn record(
     config: &crate::config::NodeConfig,
     db: &sqlx::SqlitePool,
@@ -279,6 +317,13 @@ pub async fn record(
     Ok(())
 }
 
+/// [`record`] on the DNS and P2P proposals this node signed for run `run`.
+///
+/// # Errors
+///
+/// Returns an error if this node's `SIGNED_ADD_PARTY_DNS` or
+/// `SIGNED_ADD_PARTY_P2P` artefact cannot be read, is missing, or does not
+/// decode. Returns an error in the cases of [`record`].
 pub async fn record_saved(
     config: &crate::config::NodeConfig,
     db: &sqlx::SqlitePool,
@@ -305,6 +350,14 @@ pub async fn record_saved(
     record(config, db, add, &dns.transaction, &p2p.transaction).await
 }
 
+/// [`record`] on the DNS and P2P proposals the coordinator stored for run
+/// `run`.
+///
+/// # Errors
+///
+/// Returns an error if the `ADD_PARTY_DNS_PROPOSAL` or
+/// `ADD_PARTY_P2P_PROPOSAL` artefact cannot be read, is missing, or does not
+/// decode. Returns an error in the cases of [`record`].
 pub async fn record_coordinator(
     config: &crate::config::NodeConfig,
     db: &sqlx::SqlitePool,

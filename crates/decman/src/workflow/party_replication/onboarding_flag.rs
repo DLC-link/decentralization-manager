@@ -219,6 +219,11 @@ pub async fn clear_onboarding_flag(
 }
 
 /// Poll head state until the target participant's onboarding marker is gone.
+///
+/// # Errors
+/// Returns an error if a head-state read fails, for example when the party has
+/// no `PartyToParticipant` mapping. Returns an error if `new_member` still
+/// carries the marker after the last poll attempt.
 pub async fn wait_for_flag_cleared(
     config: &NodeConfig,
     synchronizer_id: &str,

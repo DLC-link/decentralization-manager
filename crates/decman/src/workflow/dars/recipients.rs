@@ -18,6 +18,11 @@ const FINAL: &str = "('accepted', 'declined', 'cancelled')";
 
 /// Add a record for each of `peers` that has none yet. A recipient that has a
 /// record keeps it.
+///
+/// # Errors
+///
+/// Returns an error if the transaction cannot start or commit. Returns an
+/// error if an insert fails, such as when `instance_name` names no run.
 pub async fn seed(
     db: &SqlitePool,
     instance_name: &str,
@@ -49,6 +54,11 @@ pub async fn seed(
 /// unless the recipient already answered for good. A failure keeps an earlier
 /// confirmed delivery, because the recipient still holds that invitation, but
 /// records the error.
+///
+/// # Errors
+///
+/// Returns an error if the write fails, such as when `instance_name` names no
+/// run.
 pub async fn record_attempt(
     db: &SqlitePool,
     instance_name: &str,
@@ -104,6 +114,11 @@ pub async fn record_attempt(
 /// A pending or final answer proves that the recipient received the
 /// invitation, so it also confirms delivery. An absent answer says the
 /// recipient holds nothing now, so an earlier delivery no longer counts.
+///
+/// # Errors
+///
+/// Returns an error if the write fails, such as when `instance_name` names no
+/// run.
 pub async fn record_acceptance(
     db: &SqlitePool,
     instance_name: &str,
@@ -149,6 +164,10 @@ pub async fn record_acceptance(
 /// Their records no longer say what they hold, so the run card warns until a
 /// resend or a status query confirms each invitation again. A final answer
 /// stays, so a declined recipient still shows that the run cannot finish.
+///
+/// # Errors
+///
+/// Returns an error if the update fails.
 pub async fn reopen(db: &SqlitePool, instance_name: &str, now: i64) -> Result {
     sqlx::query(&format!(
         "UPDATE workflow_invitation_recipients
@@ -163,6 +182,11 @@ pub async fn reopen(db: &SqlitePool, instance_name: &str, now: i64) -> Result {
 }
 
 /// The recipient records of a run, ordered by participant.
+///
+/// # Errors
+///
+/// Returns an error if the read fails. Returns an error if a stored
+/// participant ID, delivery or acceptance value does not parse.
 pub async fn list(db: &SqlitePool, instance_name: &str) -> Result<Vec<InvitationRecipient>> {
     let rows: Vec<RecipientRow> = sqlx::query_as(
         "SELECT participant_id, delivery, acceptance, attempts, last_attempt_at,
