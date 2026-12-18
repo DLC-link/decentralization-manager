@@ -36,7 +36,7 @@ import {
 } from './onboarding'
 import { getSnapshot, type Proposal } from './proposalStore'
 import { loadOwner, logIn, type Owner } from './session'
-import { addCovalidator, clearCovalidators } from './settings'
+import { addCovalidator, clearBrowserData } from './settings'
 import { checkOtherOwner, parseSigningInfo, signingInfoText } from './signingInfo'
 import { FakeNetwork, FakeParticipant, LedgerRefusal, fakeFetch } from './test/fakeParticipants'
 import { FakeWalletExtension, FakeWindow, memoryStorage, newAccount, type FakeAccount } from './test/fakeWalletExtension'
@@ -72,7 +72,7 @@ beforeEach(async () => {
   vi.stubGlobal('fetch', fakeFetch({ [SV_URL]: nodes.sv }))
   accounts = { alice: await newAccount('alice'), bob: await newAccount('bob') }
   wallet = new FakeWalletExtension(win, 'test-wallet', 'Test Wallet', accounts.alice)
-  clearCovalidators()
+  clearBrowserData()
 })
 
 afterEach(() => {

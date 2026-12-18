@@ -1,7 +1,8 @@
 // A shared party's transaction through the dApp's own modules: one owner
 // prepares and proposes it, the other signs, and an owner's node runs it.
-// Only the browser, the wallet extension and the participants' HTTP are
-// fakes. The keys are real Ed25519 keys, and the Rust checks run in
+// Then the party's Token Standard holdings, sends and accepts. Only the
+// browser, the wallet extension, the participants' HTTP and the registry's
+// HTTP are fakes. The keys are real Ed25519 keys, and the Rust checks run in
 // WebAssembly.
 import { afterEach, beforeAll, beforeEach, describe, expect, test, vi } from 'vitest'
 
@@ -10,6 +11,7 @@ import { toHex } from './format'
 import { createProposal, pollLedger, signProposal } from './onboarding'
 import { getSnapshot, type TransactionRequest } from './proposalStore'
 import { logIn, type Owner } from './session'
+import { addRegistry, getRegistries } from './settings'
 import { parseSigningInfo, signingInfoText } from './signingInfo'
 import {
   FakeNetwork,
@@ -17,6 +19,7 @@ import {
   fakeFetch,
   preparedTransactionBytes,
   type RequestArguments,
+  type TokenContract,
 } from './test/fakeParticipants'
 import {
   FakeWalletExtension,
@@ -36,6 +39,14 @@ import {
   transactionOutcome,
   withdrawTransaction,
 } from './transactions'
+import {
+  HOLDING_INTERFACE_ID,
+  TRANSFER_FACTORY_INTERFACE_ID,
+  TRANSFER_INSTRUCTION_INTERFACE_ID,
+  acceptOffer,
+  assetsOf,
+  sendFromParty,
+} from './tokenStandard'
 import { findWalletExtension } from './walletExtension'
 import init from './wasm/decman_dapp'
 import wasm from './wasm/decman_dapp_bg.wasm?url&inline'
@@ -329,5 +340,224 @@ describe('a shared party transaction', { timeout: 20_000 }, () => {
     select('alice')
     await withdrawTransaction(current(), alice)
     expect(getSnapshot().transactions).toEqual([])
+  })
+})
+
+const DSO = `DSO::1220${'d5'.repeat(32)}`
+const AMULET = { admin: DSO, id: 'Amulet' }
+const GOLD = { admin: `issuer::1220${'e6'.repeat(32)}`, id: 'Gold' }
+const REGISTRY = { url: 'http://localhost/registries/test', token: 'registry-token' }
+const FACTORY_ID = `00${'fa'.repeat(33)}`
+const RULES = { templateId: 'rules-package:Splice.AmuletRules:AmuletRules', contractId: `00${'a0'.repeat(33)}` }
+const FACTORY_CONTEXT = { values: { 'amulet-rules': { tag: 'AV_ContractId', value: RULES.contractId } } }
+const ACCEPT_CONTEXT = { values: { 'expire-lock': { tag: 'AV_Bool', value: true } } }
+
+const cid = (n: number) => `00${n.toString(16).padStart(66, '0')}`
+
+function holding(n: number, owner: string, instrumentId: object, amount: string, locked = false): TokenContract {
+  return {
+    contractId: cid(n),
+    interfaceId: `${'71'.repeat(32)}:Splice.Api.Token.HoldingV1:Holding`,
+    view: { owner, instrumentId, amount, lock: locked ? { holders: [DSO] } : null, meta: { values: {} } },
+    stakeholders: [owner],
+  }
+}
+
+function offer(n: number, sender: string, receiver: string, amount: string): TokenContract {
+  const transfer = { sender, receiver, amount, instrumentId: AMULET, executeBefore: '2030-01-01T00:00:00Z' }
+  return {
+    contractId: cid(n),
+    interfaceId: `${'55'.repeat(32)}:Splice.Api.Token.TransferInstructionV1:TransferInstruction`,
+    view: { transfer, status: { tag: 'TransferPendingReceiverAcceptance', value: {} }, meta: { values: {} } },
+    stakeholders: [sender, receiver],
+  }
+}
+
+/** The registry's HTTP API, which serves one admin's choice contexts. */
+class FakeRegistry {
+  readonly calls: { path: string; body?: unknown; authorization: string | null }[] = []
+  readonly fetch = (async (input: string | URL | Request, init?: RequestInit) => {
+    const url = String(input)
+    if (!url.startsWith(REGISTRY.url)) return fakeFetch({})(input, init)
+    const path = url.slice(REGISTRY.url.length)
+    const body = typeof init?.body === 'string' ? (JSON.parse(init.body) as unknown) : undefined
+    this.calls.push({ path, body, authorization: new Headers(init?.headers).get('Authorization') })
+    const answer = (value: unknown) => new Response(JSON.stringify(value), { status: 200 })
+    const contract = { ...RULES, createdEventBlob: 'cnVsZXM=', synchronizerId: '' }
+    if (path === '/registry/metadata/v1/info') return answer({ adminId: DSO, supportedApis: {} })
+    if (path === '/registry/transfer-instruction/v1/transfer-factory') {
+      const choiceContext = { choiceContextData: FACTORY_CONTEXT, disclosedContracts: [contract] }
+      return answer({ factoryId: FACTORY_ID, transferKind: 'offer', choiceContext })
+    }
+    if (/^\/registry\/transfer-instruction\/v1\/00[0-9a-f]+\/choice-contexts\/accept$/u.test(path)) {
+      return answer({ choiceContextData: ACCEPT_CONTEXT, disclosedContracts: [contract] })
+    }
+    return new Response('{"error":"not found"}', { status: 404 })
+  }) as typeof fetch
+}
+
+describe("a shared party's tokens", { timeout: 20_000 }, () => {
+  let registry: FakeRegistry
+
+  beforeEach(() => {
+    registry = new FakeRegistry()
+    vi.stubGlobal('fetch', registry.fetch)
+  })
+
+  const prepares = () => nodeCalls(nodes.alice, '/v2/interactive-submission/prepare')
+
+  test("the owner's wallet reads the party's holdings and offers, and totals stay exact", async () => {
+    const { alice, bob } = await sharedParty()
+    network.ledger.tokens.push(
+      holding(1, partyId, AMULET, '0.1000000000'),
+      holding(2, partyId, AMULET, '0.2000000000'),
+      holding(3, partyId, AMULET, '5.0000000000', true),
+      holding(4, partyId, GOLD, '3.0000000000'),
+      holding(5, alice.partyId, AMULET, '1000.0000000000'),
+      offer(6, alice.partyId, partyId, '100.0000000000'),
+      offer(7, partyId, bob.partyId, '10.0000000000'),
+    )
+
+    const assets = await assetsOf(alice, partyId)
+
+    const read = nodeCalls(nodes.alice, '/v2/state/active-contracts').at(-1)?.body as {
+      eventFormat: { filtersByParty: Record<string, { cumulative: { identifierFilter: unknown }[] }> }
+    }
+    expect(Object.keys(read.eventFormat.filtersByParty)).toEqual([partyId])
+    expect(read.eventFormat.filtersByParty[partyId].cumulative.map((f) => f.identifierFilter)).toEqual(
+      [HOLDING_INTERFACE_ID, TRANSFER_INSTRUCTION_INTERFACE_ID].map((interfaceId) => ({
+        InterfaceFilter: { value: { interfaceId, includeInterfaceView: true, includeCreatedEventBlob: false } },
+      })),
+    )
+    expect(assets.balances).toEqual([
+      { instrumentId: AMULET, unlocked: '0.3', locked: '5.0', holdings: 3 },
+      { instrumentId: GOLD, unlocked: '3.0', locked: '0.0', holdings: 1 },
+    ])
+    expect(assets.incoming.map((o) => [o.contractId, o.sender, o.amount])).toEqual([
+      [cid(6), alice.partyId, '100.0000000000'],
+    ])
+    expect(assets.outgoing.map((o) => [o.contractId, o.receiver])).toEqual([[cid(7), bob.partyId]])
+  })
+
+  test('a send spends the unlocked holdings of its instrument, and runs once both owners sign', async () => {
+    const { alice, bob } = await sharedParty()
+    await addRegistry(REGISTRY.url, REGISTRY.token)
+    expect(getRegistries().map((r) => r.adminId)).toEqual([DSO])
+    network.ledger.tokens.push(
+      holding(1, partyId, AMULET, '60.0000000000'),
+      holding(2, partyId, AMULET, '40.0000000000'),
+      holding(3, partyId, AMULET, '5.0000000000', true),
+      holding(4, partyId, GOLD, '3.0000000000'),
+    )
+    const now = new Date()
+
+    await sendFromParty(alice, partyId, { instrumentId: AMULET, receiver: bob.partyId, amount: '10' }, now)
+
+    const [factoryCall] = registry.calls.filter((c) => c.path.endsWith('/transfer-factory'))
+    expect(factoryCall.authorization).toBe('Bearer registry-token')
+    const transfer = {
+      sender: partyId,
+      receiver: bob.partyId,
+      amount: '10.0',
+      instrumentId: AMULET,
+      requestedAt: new Date(now.getTime() - 60_000).toISOString(),
+      executeBefore: new Date(now.getTime() + TRANSACTION_LIFETIME_MS + 24 * 60 * 60 * 1000).toISOString(),
+      inputHoldingCids: [cid(1), cid(2)],
+      meta: { values: {} },
+    }
+    const extraArgs = (values: object) => ({ context: { values }, meta: { values: {} } })
+    expect(factoryCall.body).toEqual({
+      choiceArguments: { expectedAdmin: DSO, transfer, extraArgs: extraArgs({}) },
+      excludeDebugFields: true,
+    })
+    const command = {
+      ExerciseCommand: {
+        templateId: TRANSFER_FACTORY_INTERFACE_ID,
+        contractId: FACTORY_ID,
+        choice: 'TransferFactory_Transfer',
+        choiceArgument: { expectedAdmin: DSO, transfer, extraArgs: extraArgs(FACTORY_CONTEXT.values) },
+      },
+    }
+    const [prepared] = network.prepared.values()
+    expect(prepared.commands).toEqual([command])
+    expect(prepared.disclosedContracts).toEqual([
+      { ...RULES, createdEventBlob: 'cnVsZXM=', synchronizerId: network.synchronizerId },
+    ])
+    expect(current().description).toBe('Send 10.0 Amulet to bob')
+    expect(current().application).toEqual({ name: 'DecMan dApp', url: null })
+
+    select('bob')
+    await signTransaction(current(), bob)
+    await executeTransaction(current(), bob)
+    expect(network.executions.map((e) => e.commands)).toEqual([[command]])
+  })
+
+  test('a send spends at most 100 holdings, the largest first', async () => {
+    const { alice, bob } = await sharedParty()
+    await addRegistry(REGISTRY.url, '')
+    for (let n = 1; n <= 101; n += 1) network.ledger.tokens.push(holding(n, partyId, AMULET, `${n}.0`))
+
+    await sendFromParty(alice, partyId, { instrumentId: AMULET, receiver: bob.partyId, amount: '1' })
+
+    const [factoryCall] = registry.calls.filter((c) => c.path.endsWith('/transfer-factory'))
+    const { transfer } = (factoryCall.body as { choiceArguments: { transfer: { inputHoldingCids: string[] } } })
+      .choiceArguments
+    expect(transfer.inputHoldingCids).toEqual(Array.from({ length: 100 }, (_, i) => cid(101 - i)))
+  })
+
+  test('a send needs a registry, an amount, a party id and an unlocked holding', async () => {
+    const { alice, bob } = await sharedParty()
+    network.ledger.tokens.push(holding(3, partyId, AMULET, '5.0000000000', true))
+    const send = (change: object) =>
+      sendFromParty(alice, partyId, { instrumentId: AMULET, receiver: bob.partyId, amount: '1', ...change })
+
+    await expect(send({})).rejects.toThrow(`The dApp knows no registry for Amulet of ${DSO}. Add one in Settings.`)
+    await addRegistry(REGISTRY.url, REGISTRY.token)
+    await expect(addRegistry(REGISTRY.url, '')).rejects.toThrow(`A registry for ${DSO} is already saved.`)
+    for (const amount of ['0', '-1', '1.12345678901', '1e3', '']) {
+      await expect(send({ amount })).rejects.toThrow('Enter an amount above zero, with at most 10 decimals.')
+    }
+    await expect(send({ receiver: 'bob' })).rejects.toThrow("Enter the receiver's full party id")
+    await expect(send({ receiver: partyId })).rejects.toThrow('The party cannot send to itself.')
+    await expect(send({})).rejects.toThrow('The party holds no unlocked Amulet.')
+    expect(prepares()).toEqual([])
+    expect(registry.calls.filter((c) => c.path.endsWith('/transfer-factory'))).toEqual([])
+  })
+
+  test("accepting an offer proposes the accept with the registry's context for that offer", async () => {
+    const { alice, bob } = await sharedParty()
+    await addRegistry(REGISTRY.url, '')
+    network.ledger.tokens.push(
+      offer(6, alice.partyId, partyId, '100.0000000000'),
+      offer(7, partyId, bob.partyId, '10.0000000000'),
+    )
+    const { incoming, outgoing } = await assetsOf(alice, partyId)
+
+    await expect(acceptOffer(alice, partyId, outgoing[0])).rejects.toThrow('This offer is not to the party.')
+    await expect(acceptOffer(alice, partyId, { ...incoming[0], contractId: '00/../x' })).rejects.toThrow(
+      'The transfer offer has no valid contract id.',
+    )
+    await acceptOffer(alice, partyId, incoming[0])
+
+    const accepts = registry.calls.filter((c) => c.path.endsWith('/accept'))
+    expect(accepts).toEqual([
+      {
+        path: `/registry/transfer-instruction/v1/${cid(6)}/choice-contexts/accept`,
+        body: { excludeDebugFields: true },
+        authorization: null,
+      },
+    ])
+    const [prepared] = network.prepared.values()
+    expect(prepared.commands).toEqual([
+      {
+        ExerciseCommand: {
+          templateId: TRANSFER_INSTRUCTION_INTERFACE_ID,
+          contractId: cid(6),
+          choice: 'TransferInstruction_Accept',
+          choiceArgument: { extraArgs: { context: ACCEPT_CONTEXT, meta: { values: {} } } },
+        },
+      },
+    ])
+    expect(current().description).toBe('Accept 100.0 Amulet from alice')
   })
 })
