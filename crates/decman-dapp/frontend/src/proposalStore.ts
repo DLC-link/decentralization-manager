@@ -53,7 +53,14 @@ export type TransactionRequest = TransactionProposal & {
 }
 
 /** What this tab saw happen when it executed a transaction request. */
-export type Execution = { updateId: string; marked: boolean; at: string }
+export type Execution = {
+  updateId: string
+  marked: boolean
+  at: string
+  /** The party that acted, and the request's description, for the list of runs. */
+  partyId: string
+  description: string | null
+}
 
 /** A proposal contract that the browser refused. */
 export type InvalidContract = { contractId: string; reason: string }
