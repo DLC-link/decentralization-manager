@@ -132,6 +132,29 @@ node refuses the transaction after its max record time. The page also lists
 the transactions that this tab ran, with their update ids. The party's tile
 counts the requests that the owner has not signed yet.
 
+### Holdings and sends of a shared party
+
+The owner's wallet reads a shared party's Token Standard holdings and
+transfer offers, with the `Holding` and `TransferInstruction` interface
+views. The dApp totals each instrument's available and locked holdings as
+exact decimals.
+
+A send and an accept are transaction requests, as above:
+
+- A send asks the instrument's registry for its transfer factory and the
+  choice context. The transfer spends the party's largest available holdings
+  of the instrument, up to 100. The owner's node prepares
+  `TransferFactory_Transfer` as the party, with the registry's contracts as
+  disclosed contracts.
+- An accept asks the registry for the offer's accept context. The owner's
+  node prepares `TransferInstruction_Accept` as the party.
+
+The dApp keeps one registry for each instrument admin in the browser. It
+reads the admin from the registry's `/registry/metadata/v1/info`.
+Canton Coin's registry is a Splice scan. A registry's server must allow
+calls from the dApp's site. `frontend/src/tokenStandard.ts` holds
+`assetsOf`, `sendFromParty` and `acceptOffer`.
+
 `frontend/src/transactions.ts` holds the entry points for other code:
 
 - `prepareAsParty(owner, partyId, commands, disclosedContracts)` prepares a
@@ -267,8 +290,9 @@ the next approval then fails with 403.
 9. Once your node has received the party, approve for each covalidator with
    its stand-in button.
 
-**Reset browser data** deletes the covalidators that the dApp keeps in this
-browser, for every tab. The proposals are contracts on the ledger and stay.
+**Reset browser data** deletes the covalidators and registries that the dApp
+keeps in this browser, for every tab. The proposals are contracts on the
+ledger and stay.
 
 ## Layout
 
@@ -281,12 +305,16 @@ browser, for every tab. The proposals are contracts on the ledger and stay.
   wallet.
 - `frontend/src/proposalStore.ts` keeps the last read of the request
   contracts, what this tab saw each host do, and the transactions it ran.
-- `frontend/src/settings.ts` keeps the covalidators.
+- `frontend/src/settings.ts` keeps the covalidators and the registries.
 - `frontend/src/onboarding.ts` creates the party on the participants.
 - `frontend/src/transactions.ts` proposes, signs and runs a shared party's
   transactions.
+- `frontend/src/registry.ts` calls a Token Standard registry.
+- `frontend/src/tokenStandard.ts` reads a shared party's holdings and
+  proposes its sends and accepts.
 - `frontend/src/pages/` holds one file per page.
 - `npm test` runs the frontend tests in `frontend/src/*.test.ts`. They load
   the WebAssembly module, so run `npm run build` first. A fake wallet
-  extension, fake participants and a fake ledger of proposal contracts in
-  `frontend/src/test/` stand in for real ones.
+  extension, fake participants and a fake ledger of proposal and token
+  contracts in `frontend/src/test/` stand in for real ones. The tests fake a
+  registry's HTTP API.

@@ -10,7 +10,7 @@ import { Proposals } from './pages/Proposals'
 import { Settings } from './pages/Settings'
 import { SigningInfo } from './pages/SigningInfo'
 import { loadOwner, logOut, type Owner } from './session'
-import { clearCovalidators } from './settings'
+import { clearBrowserData } from './settings'
 import { Avatar, Icon, type IconName } from './ui'
 
 // While the tab is visible, it checks this often whether the ledger moved,
@@ -133,10 +133,10 @@ export function App() {
             onClick={() => {
               if (
                 window.confirm(
-                  'Delete the covalidators saved in this browser, for every tab? The proposals are on the ledger and stay.',
+                  'Delete the covalidators and registries saved in this browser, for every tab? The proposals are on the ledger and stay.',
                 )
               ) {
-                clearCovalidators()
+                clearBrowserData()
               }
             }}
           >
