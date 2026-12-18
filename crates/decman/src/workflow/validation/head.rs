@@ -478,7 +478,13 @@ mod tests {
     use sqlx::SqlitePool;
 
     use super::*;
-    use crate::{db::schema::SchemaRead, workflow::validation::test_support::*};
+    use crate::{
+        db::{
+            rows::{DecPartyParticipantRow, DecPartyRow, DecPartyTopologyVersion},
+            schema::{Commitable, SchemaRead, SchemaWrite},
+        },
+        workflow::validation::test_support::*,
+    };
 
     /// A change-threshold run on a three-member party whose on-chain keys are
     /// `head_keys` (inline) or, when those are absent, `legacy_keys`.
@@ -669,10 +675,6 @@ mod tests {
     async fn a_rehost_record_allows_kicking_another_host_without_owner_requests(
         db: SqlitePool,
     ) -> Result {
-        use crate::db::{
-            rows::{DecPartyParticipantRow, DecPartyRow, DecPartyTopologyVersion},
-            schema::{Commitable, SchemaWrite},
-        };
         let party = canton_id("party", 9)?;
         let returning = canton_id("p1", 1)?.to_string();
         let departing = canton_id("p2", 2)?.to_string();

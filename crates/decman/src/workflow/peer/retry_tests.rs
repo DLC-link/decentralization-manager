@@ -10,8 +10,10 @@ use std::{
 };
 
 use anyhow::Context;
-use canton_proto_rs::com::digitalasset::canton::admin::participant::v30::{
-    UploadDarRequest, UploadDarResponse,
+use canton_proto_rs::com::digitalasset::canton::{
+    admin::participant::v30::{UploadDarRequest, UploadDarResponse},
+    protocol::v30::{enums::TopologyChangeOp, topology_mapping::Mapping},
+    topology::admin::v30::authorize_request::Type,
 };
 use hyper::{Body, Response, header::HeaderValue, server::conn::Http};
 use prost::Message as _;
@@ -19,9 +21,10 @@ use sqlx::SqlitePool;
 use tokio::{net::TcpListener, task::JoinHandle};
 use tokio_noise::handshakes::nn_psk2::Responder;
 
+use self::owner_keys::*;
 use super::start_peer;
 use crate::{
-    canton_id::CantonId,
+    canton_id::{CantonId, NAMESPACE_LENGTH, Namespace},
     config::{NetworkConfig, NodeConfig, Peer},
     consts::MAX_CONSECUTIVE_STEP_FAILURES,
     error::Result,
@@ -29,7 +32,10 @@ use crate::{
         CHUNK_SIZE, MAX_PAYLOAD_SIZE, Message, MessageType, NoiseKeypair, server::NoiseServer,
     },
     server::{DeclineInvitationPayload, RequestDarPayload, WorkflowKind},
-    signing::fake_admin_api::{FakeAdminApi, TestNode},
+    signing::{
+        custody::SoftwareKeys,
+        fake_admin_api::{FakeAdminApi, TestNode},
+    },
     utils,
     workflow::{
         add_party::{self, AddPartyStep},
@@ -835,11 +841,6 @@ async fn an_oversized_upload_reports_its_size_and_the_limit() -> Result {
 /// A fake Canton node whose party still holds the legacy key mapping, and a
 /// peer row that names that party.
 async fn awaiting_retirement(status: &'static str) -> Result<(FakeAdminApi, TestNode, PeerRow)> {
-    use crate::{
-        canton_id::{NAMESPACE_LENGTH, Namespace},
-        signing::{custody::SoftwareKeys, fake_admin_api::FakeAdminApi},
-    };
-
     let fake = FakeAdminApi::start(vec![]).await?;
     let party = CantonId::new("party".to_string(), Namespace::new([7; NAMESPACE_LENGTH]));
     fake.publish_party_awaiting_key_retirement(&party);
@@ -857,10 +858,6 @@ async fn awaiting_retirement(status: &'static str) -> Result<(FakeAdminApi, Test
 /// legacy mapping's removal and reports the step done.
 #[tokio::test]
 async fn a_peer_in_progress_signs_the_legacy_mapping_removal() -> Result {
-    use canton_proto_rs::com::digitalasset::canton::{
-        protocol::v30::enums::TopologyChangeOp, topology::admin::v30::authorize_request::Type,
-    };
-
     let (fake, node, row) = awaiting_retirement("inprogress").await?;
 
     let run = run_commands_on(
@@ -1436,9 +1433,6 @@ struct KickFixture {
 }
 
 async fn kick_fixture(node3_answers: serde_json::Value) -> Result<KickFixture> {
-    use canton_proto_rs::com::digitalasset::canton::protocol::v30::topology_mapping::Mapping;
-    use owner_keys::*;
-
     let fake = FakeAdminApi::start(vec![]).await?;
     let (node, db, keys) = node(&fake).await?;
     let me = node.config.participant_id().clone();
@@ -1588,8 +1582,6 @@ async fn a_refresh_that_fills_the_record_lets_the_kick_check_pass() -> Result {
 /// `sign_kick` with a DNS proposal that lists one owner twice. The peer
 /// refuses it on its shape, before any owner record counts.
 fn with_a_repeated_owner(sign_kick: &Message) -> Result<Message> {
-    use canton_proto_rs::com::digitalasset::canton::protocol::v30::topology_mapping::Mapping;
-
     let (serial, mut repeated) = owner_keys::dns(3, 2, &[1, 2, 4])?;
     repeated.owners[2] = repeated.owners[0].clone();
     let items = utils::decode_length_prefixed(&sign_kick.payload, 3)?;

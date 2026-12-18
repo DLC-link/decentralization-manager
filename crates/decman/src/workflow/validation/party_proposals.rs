@@ -361,9 +361,15 @@ mod tests {
     };
 
     use super::*;
-    use crate::workflow::validation::{
-        head::{check_against_head, is_owner_record_refusal},
-        test_support::*,
+    use crate::{
+        db::{
+            rows::{DecPartyParticipantRow, DecPartyRow},
+            schema::{Commitable, SchemaWrite},
+        },
+        workflow::validation::{
+            head::{check_against_head, is_owner_record_refusal},
+            test_support::*,
+        },
     };
 
     #[tokio::test]
@@ -657,11 +663,6 @@ mod tests {
     /// refresh writes it, the same kick passes.
     #[sqlx::test(migrator = "crate::db::MIGRATOR")]
     async fn a_kick_passes_once_the_staying_members_key_is_on_record(pool: SqlitePool) -> Result {
-        use crate::db::{
-            rows::{DecPartyParticipantRow, DecPartyRow},
-            schema::{Commitable, SchemaWrite},
-        };
-
         let (p1, p2, p3) = (
             canton_id("p1", 1)?,
             canton_id("p2", 2)?,

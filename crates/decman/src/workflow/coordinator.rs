@@ -356,10 +356,21 @@ where
 
 #[cfg(test)]
 mod tests {
+    use std::{
+        collections::HashMap,
+        sync::atomic::{AtomicBool, Ordering},
+    };
+
+    use tokio::sync::{RwLock, oneshot};
+
     use super::*;
     use crate::{
-        server::WorkflowKind,
-        signing::fake_admin_api::{FakeAdminApi, TestNode, VaultKey},
+        noise::NoiseKeypair,
+        server::{WorkflowKind, WorkflowRole},
+        signing::{
+            custody::SoftwareKeys,
+            fake_admin_api::{FakeAdminApi, TestNode, VaultKey},
+        },
         workflow::{
             AddPartyConfig, AddPartyStep, ChangeThresholdConfig, ChangeThresholdStep, KickConfig,
             KickStep, RotateKeyConfig, RotateKeyStep,
@@ -374,15 +385,6 @@ mod tests {
     /// operator cancelled.
     #[sqlx::test(migrator = "crate::db::MIGRATOR")]
     async fn aborting_the_driver_stops_the_coordinator_loop(db: SqlitePool) -> Result {
-        use std::{collections::HashMap, time::Duration};
-
-        use tokio::sync::{RwLock, oneshot};
-
-        use crate::{
-            noise::{NoiseKeypair, server::NoiseServer},
-            server::WorkflowRole,
-        };
-
         /// Tells the test when the loop's future is dropped.
         struct LoopStopped(Option<oneshot::Sender<()>>);
         impl Drop for LoopStopped {
@@ -466,8 +468,6 @@ mod tests {
     /// returns what its write returns.
     #[sqlx::test(migrator = "crate::db::MIGRATOR")]
     async fn a_write_starts_only_for_a_run_in_progress(db: SqlitePool) -> Result {
-        use std::sync::atomic::{AtomicBool, Ordering};
-
         let instance = coordinator_instance();
         for status in ["cancelled", "failed", "completed", "idle"] {
             sqlx::query("DELETE FROM workflow_runs")
@@ -516,8 +516,6 @@ mod tests {
     /// and free again once the write ends.
     #[sqlx::test(migrator = "crate::db::MIGRATOR")]
     async fn a_write_holds_the_lock_until_it_ends(db: SqlitePool) -> Result {
-        use tokio::sync::oneshot;
-
         insert_coordinator_run(&db, "inprogress").await?;
         let instance = coordinator_instance();
         let (started_tx, started_rx) = oneshot::channel::<()>();
@@ -553,8 +551,6 @@ mod tests {
     /// nothing.
     #[sqlx::test(migrator = "crate::db::MIGRATOR")]
     async fn a_write_that_waited_for_a_cancel_sends_nothing(db: SqlitePool) -> Result {
-        use std::sync::atomic::{AtomicBool, Ordering};
-
         insert_coordinator_run(&db, "inprogress").await?;
         let instance = coordinator_instance();
         let cancel = instance.topology_write.lock().await;
@@ -612,8 +608,6 @@ mod tests {
         Start: FnOnce(NodeConfig, SqlitePool, Arc<WorkflowInstance>) -> Run,
         Run: Future<Output = Result> + Send + 'static,
     {
-        use std::time::Duration;
-
         sqlx::query(
             "INSERT INTO workflow_runs
              (instance_name, kind, role, status, current_step, step_index, step_total,
@@ -804,8 +798,6 @@ mod tests {
     /// A fake Canton node whose party, `party(7)`, still has its legacy key
     /// mapping, so the retirement step has something to sign.
     async fn node_awaiting_retirement() -> Result<(FakeAdminApi, TestNode)> {
-        use crate::signing::{custody::SoftwareKeys, fake_admin_api::FakeAdminApi};
-
         let fake = FakeAdminApi::start(vec![]).await?;
         fake.publish_party_awaiting_key_retirement(&party(7));
         let node = fake.node(SoftwareKeys::Allowed, false).await?;

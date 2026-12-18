@@ -1,8 +1,13 @@
 //! Domain-separated authorization for an add-party owner claim.
 
 use canton_proto_rs::com::digitalasset::canton::{
-    crypto::v30::{SigningKeySpec, SigningPublicKey},
-    protocol::v30::enums::ParticipantPermission,
+    crypto::{
+        admin::v30::{
+            ListKeysFilters, ListMyKeysRequest, vault_service_client::VaultServiceClient,
+        },
+        v30::{SigningKeySpec, SigningPublicKey},
+    },
+    protocol::v30::{SignedTopologyTransaction, enums::ParticipantPermission},
 };
 use p256::{
     ecdsa::{DerSignature, VerifyingKey, signature::Verifier},
@@ -12,7 +17,22 @@ use prost::Message;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
-use crate::{error::Result, signing::vault_export::ed25519_public_key, utils::compute_fingerprint};
+use crate::{
+    db::{
+        rows::{DecPartyParticipantRow, DecPartyRow, DecPartyTopologyVersion},
+        schema::{Commitable, SchemaWrite},
+    },
+    error::Result,
+    signing::{
+        PreparedTransactionHash, SigningKeyContext, select_signer, vault_export::ed25519_public_key,
+    },
+    utils::{self, compute_fingerprint},
+    workflow::{
+        onboarding::steps::proposals::create::decode_keys_payload,
+        storage::{WorkflowStorage, artifact_kinds},
+        topology,
+    },
+};
 
 const DOMAIN: &[u8] = b"decman/add-party-owner-proof/v1";
 
@@ -143,20 +163,6 @@ pub async fn create(
     dns: &[u8],
     p2p: &[u8],
 ) -> Result<OwnerProof> {
-    use canton_proto_rs::com::digitalasset::canton::{
-        crypto::admin::v30::{
-            ListKeysFilters, ListMyKeysRequest, vault_service_client::VaultServiceClient,
-        },
-        protocol::v30::SignedTopologyTransaction,
-    };
-
-    use crate::{
-        signing::{PreparedTransactionHash, SigningKeyContext, select_signer},
-        workflow::{
-            onboarding::steps::proposals::create::decode_keys_payload,
-            storage::{WorkflowStorage, artifact_kinds},
-        },
-    };
     let participant = config.participant_id().to_string();
     let keys = storage
         .read_artifact(run, artifact_kinds::PEER_PUBLIC_KEYS, Some(&participant))
@@ -236,14 +242,6 @@ pub async fn record(
     dns: &[u8],
     p2p: &[u8],
 ) -> Result {
-    use crate::{
-        db::{
-            rows::{DecPartyParticipantRow, DecPartyRow, DecPartyTopologyVersion},
-            schema::{Commitable, SchemaWrite},
-        },
-        utils,
-        workflow::topology,
-    };
     let Some(proof) = &add.owner_proof else {
         return Ok(());
     };
@@ -330,9 +328,6 @@ pub async fn record_saved(
     run: &str,
     add: &super::AddPartyConfig,
 ) -> Result {
-    use canton_proto_rs::com::digitalasset::canton::protocol::v30::SignedTopologyTransaction;
-
-    use crate::workflow::storage::{WorkflowStorage, artifact_kinds};
     if add.owner_proof.is_none() {
         return Ok(());
     }
@@ -364,9 +359,6 @@ pub async fn record_coordinator(
     run: &str,
     add: &super::AddPartyConfig,
 ) -> Result {
-    use canton_proto_rs::com::digitalasset::canton::protocol::v30::SignedTopologyTransaction;
-
-    use crate::workflow::storage::{WorkflowStorage, artifact_kinds};
     if add.owner_proof.is_none() {
         return Ok(());
     }
@@ -388,7 +380,7 @@ mod tests {
     use ed25519_dalek::{Signer, SigningKey};
 
     use super::*;
-    use crate::signing::vault_export;
+    use crate::{canton_id::CantonId, db::schema::SchemaRead, signing::vault_export};
 
     #[test]
     fn large_transactions_keep_statement_below_kms_limit() {
@@ -489,7 +481,6 @@ mod tests {
 
     #[sqlx::test(migrator = "crate::db::MIGRATOR")]
     async fn attack_proofs_leave_no_owner_record(db: sqlx::SqlitePool) -> Result {
-        use crate::{canton_id::CantonId, db::schema::SchemaRead};
         let party = CantonId::parse(&format!("party::{namespace}", namespace = "a".repeat(68)))?;
         let participant =
             CantonId::parse(&format!("member::{namespace}", namespace = "b".repeat(68)))?;
