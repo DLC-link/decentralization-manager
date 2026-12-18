@@ -52,6 +52,16 @@ pub enum Error {
     NotAnOwner(String),
     #[error("The contract id is empty.")]
     MissingContractId,
+    #[error("The update id is empty.")]
+    MissingUpdateId,
+    #[error("The prepared transaction cannot be read: {0}")]
+    InvalidPreparedTransaction(String),
+    #[error("The prepared transaction acts as {acting}, not as party {party} alone.")]
+    NotThePartysTransaction { party: String, acting: String },
+    #[error("The node used hashing scheme {0}. The dApp supports V2 and V3.")]
+    UnsupportedHashingScheme(String),
+    #[error("The transaction has {have} valid owner signatures. The party needs {need}.")]
+    SigningThresholdNotMet { have: usize, need: u32 },
     #[error("The proposal on the ledger is refused: {0}.")]
     InvalidProposalContract(String),
     #[error("The participant uses topology format {0}. The dApp supports formats 30 and 31.")]
