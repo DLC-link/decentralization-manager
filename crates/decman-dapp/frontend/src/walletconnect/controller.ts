@@ -1,9 +1,10 @@
 // The DecMan dApp as the wallet of a party with several owners, toward other
 // dApps over WalletConnect. The owner approves each connection. A read is
-// answered at once, from the owner's node through the owner's wallet.
-// Transactions are refused.
+// answered at once, from the owner's node through the owner's wallet. A
+// transaction waits for the owner's review, becomes a proposal that the
+// owners sign, and its outcome goes back to the dApp.
 import { LedgerError, type Route } from '../ledger'
-import type { History } from './history'
+import type { History, HistoryEntry, Reported } from './history'
 import { readLedgerRequest } from './ledgerReads'
 import {
   RPC_ERROR,
@@ -11,6 +12,7 @@ import {
   echo,
   METHOD,
   SESSION_ERROR,
+  TX_CHANGED,
   UNKNOWN_DAPP,
   checkAnswerSize,
   localAnswer,
@@ -23,6 +25,13 @@ import {
   type ConnectionAsk,
   type Refusal,
 } from './protocol'
+import {
+  commandsLine,
+  readTransactionRequest,
+  type TransactionOutcome,
+  type TransactionProposer,
+  type TransactionRequest,
+} from './transactions'
 import type {
   JsonRpcAnswer,
   PeerMetadata,
@@ -33,7 +42,10 @@ import type {
   WalletKitPort,
 } from './walletKit'
 
-/** How often, while the tab is visible, the dApp drops expired requests and reads the connections again. */
+/**
+ * How often, while the tab is visible, the dApp drops expired requests, reads
+ * the connections again and checks the proposals of dApp transactions.
+ */
 export const CHECK_MS = 5_000
 
 /** The most ledger reads that one connection may have on the owner's node at once. */
@@ -64,6 +76,18 @@ export type Connection = {
   expiresAt: number
 }
 
+/** A transaction that waits for the owner's review. */
+export type PendingTransaction = {
+  id: number
+  topic: string
+  chain: string
+  method: string
+  request: TransactionRequest
+  /** In milliseconds, or null when the dApp set no expiry. */
+  expiresAt: number | null
+  proposing: boolean
+}
+
 export type WalletConnectState = {
   status: 'starting' | 'ready' | 'other tab' | 'failed' | 'stopped'
   error: string | null
@@ -71,6 +95,7 @@ export type WalletConnectState = {
   notice: string | null
   proposals: ConnectionProposal[]
   connections: Connection[]
+  transactions: PendingTransaction[]
 }
 
 export type Dependencies = {
@@ -82,6 +107,7 @@ export type Dependencies = {
    * node hosts the parties there, so a session offers a party only there.
    */
   walletNetwork: () => Promise<string>
+  proposer: TransactionProposer
   /** The owner's node, reached through the owner's wallet. */
   ownerNode: () => Promise<Route>
   history: History
@@ -112,6 +138,7 @@ function readFailure(error: unknown): RpcError {
   const code = wallet && Object.hasOwn(READ_REFUSALS, wallet.code) ? wallet.code : RPC_ERROR.internal
   return new RpcError(code, READ_REFUSALS[code] ?? "The owner's wallet could not read the ledger. Try again later.")
 }
+const seconds = (value: number | undefined) => (value === undefined ? null : value * 1000)
 
 function connectionOf(session: Session): Connection {
   const account = sessionAccount(session.namespaces)
@@ -122,6 +149,33 @@ function connectionOf(session: Session): Connection {
     chain: account?.chain ?? null,
     methods: session.namespaces.canton?.methods ?? [],
     expiresAt: session.expiry * 1000,
+  }
+}
+
+const NOT_EXECUTED = {
+  rejected: 'An owner rejected the transaction.',
+  withdrawn: 'The owner who proposed the transaction withdrew it.',
+  expired: 'The owners did not sign the transaction before its deadline.',
+} as const
+
+/** The answer that tells the dApp a proposal's outcome. */
+export function outcomeAnswer(
+  commandId: string,
+  outcome: TransactionOutcome,
+): { result: unknown } | { error: RpcError } {
+  switch (outcome.status) {
+    case 'executed': {
+      const { updateId, completionOffset } = outcome
+      return { result: { status: 'executed', commandId, payload: { updateId, completionOffset } } }
+    }
+    case 'failed':
+      return {
+        error: new RpcError(RPC_ERROR.internal, `The ledger did not execute the transaction: ${outcome.detail}`),
+      }
+    default: {
+      const text = [NOT_EXECUTED[outcome.status], outcome.detail].filter(Boolean).join(' ')
+      return { error: new RpcError(RPC_ERROR.userRejected, text) }
+    }
   }
 }
 
@@ -142,6 +196,7 @@ export class WalletConnectController {
     notice: null,
     proposals: [],
     connections: [],
+    transactions: [],
   }
   private readonly listeners = new Set<() => void>()
 
@@ -184,6 +239,7 @@ export class WalletConnectController {
       if (this.stopped) return await this.shutdown()
       kit.on('session_proposal', this.onProposal)
       kit.on('session_request', this.onRequest)
+      kit.on('session_request_expire', this.onRequestExpire)
       kit.on('proposal_expire', this.onProposalExpire)
       kit.on('session_delete', this.onSessionDelete)
       this.set({ status: 'ready' })
@@ -226,6 +282,7 @@ export class WalletConnectController {
     if (kit) {
       kit.off('session_proposal', this.onProposal)
       kit.off('session_request', this.onRequest)
+      kit.off('session_request_expire', this.onRequestExpire)
       kit.off('proposal_expire', this.onProposalExpire)
       kit.off('session_delete', this.onSessionDelete)
       await kit.close().catch(() => {})
@@ -383,18 +440,22 @@ export class WalletConnectController {
     const kit = this.requireKit()
     const connection = this.state.connections.find((c) => c.topic === topic)
     await kit.disconnect(topic, SESSION_ERROR.userDisconnected)
-    this.ended(connection, 'You ended the connection.')
+    this.ended(topic, connection, 'You ended the connection.')
   }
 
   private readonly onSessionDelete = ({ topic }: { topic: string }): void => {
     this.ended(
+      topic,
       this.state.connections.find((c) => c.topic === topic),
       'The dApp ended the connection.',
     )
   }
 
-  /** Records an ended connection. */
-  private ended(connection: Connection | undefined, detail: string): void {
+  /** Records an ended connection. Its transactions that wait for review end with it. */
+  private ended(topic: string, connection: Connection | undefined, detail: string): void {
+    for (const tx of this.state.transactions.filter((t) => t.topic === topic)) {
+      this.dropTransaction(tx, 'The connection ended before your review.')
+    }
     const dapp = connection?.dapp ?? UNKNOWN_DAPP
     this.deps.history.add({
       dapp,
@@ -476,7 +537,25 @@ export class WalletConnectController {
       }
       return
     }
-    await refuse(new RpcError(RPC_ERROR.unsupported, 'The DecMan dApp does not take transactions yet.'), true)
+    // A transaction that this owner proposed before a reload.
+    if (this.deps.history.proposed().some((e) => e.topic === topic && e.requestId === id)) return
+    let transaction: TransactionRequest
+    try {
+      transaction = readTransactionRequest(call.params, account.party, { name: dapp.name, url: dapp.url })
+    } catch (error) {
+      await refuse(error instanceof RpcError ? error : new RpcError(RPC_ERROR.invalidParams, message(error)), true)
+      return
+    }
+    const pending: PendingTransaction = {
+      id,
+      topic,
+      chain: account.chain,
+      method: call.method,
+      request: transaction,
+      expiresAt: seconds(call.expiryTimestamp),
+      proposing: false,
+    }
+    this.set({ transactions: [...this.state.transactions, pending] })
   }
 
   /** A ledger read, unless the connection already has MAX_READS_IN_FLIGHT running. */
@@ -551,6 +630,125 @@ export class WalletConnectController {
     throw new RpcError(RPC_ERROR.chainDisconnected, "The owner's wallet is on another network now. Try again later.")
   }
 
+  private readonly onRequestExpire = ({ id }: { id: number }): void => {
+    const tx = this.state.transactions.find((t) => t.id === id)
+    if (tx && !tx.proposing) this.dropTransaction(tx, 'The request expired before your review.')
+  }
+
+  private dropTransaction(tx: PendingTransaction, detail: string): void {
+    this.set({ transactions: this.state.transactions.filter((t) => t.id !== tx.id) })
+    const { request } = tx
+    this.deps.history.add({
+      dapp: request.dapp,
+      party: request.party,
+      method: tx.method,
+      summary: commandsLine(request.commands),
+      status: 'expired',
+      detail,
+      commandId: request.commandId,
+    })
+  }
+
+  private markProposing(id: number, proposing: boolean): void {
+    this.set({ transactions: this.state.transactions.map((t) => (t.id === id ? { ...t, proposing } : t)) })
+  }
+
+  /** Turns a reviewed transaction into a proposal for the owners. */
+  async approveTransaction(id: number): Promise<void> {
+    const tx = this.state.transactions.find((t) => t.id === id)
+    if (!tx || tx.proposing) return
+    if (tx.expiresAt !== null && Date.now() >= tx.expiresAt) {
+      this.dropTransaction(tx, 'The request expired before your review.')
+      throw new Error('This request expired. The dApp no longer waits for it, so nothing was proposed.')
+    }
+    this.markProposing(id, true)
+    let proposalId: string
+    try {
+      proposalId = await this.deps.proposer.propose(tx.request)
+    } catch (error) {
+      this.markProposing(id, false)
+      throw error
+    }
+    this.set({ transactions: this.state.transactions.filter((t) => t.id !== id) })
+    const { request } = tx
+    const entry = this.deps.history.add({
+      dapp: request.dapp,
+      party: request.party,
+      method: tx.method,
+      summary: commandsLine(request.commands),
+      status: 'proposed',
+      topic: tx.topic,
+      chain: tx.chain,
+      requestId: tx.id,
+      commandId: request.commandId,
+      proposalId,
+    })
+    await this.emitTx(entry, { status: 'pending', commandId: request.commandId })
+  }
+
+  async rejectTransaction(id: number): Promise<void> {
+    const tx = this.state.transactions.find((t) => t.id === id)
+    if (!tx) return
+    this.set({ transactions: this.state.transactions.filter((t) => t.id !== id) })
+    await this.respond(tx.topic, tx.id, {
+      error: new RpcError(RPC_ERROR.userRejected, 'The owner rejected the transaction.'),
+    })
+    const { request } = tx
+    this.deps.history.add({
+      dapp: request.dapp,
+      party: request.party,
+      method: tx.method,
+      summary: commandsLine(request.commands),
+      status: 'rejected',
+      detail: 'You rejected it.',
+      commandId: request.commandId,
+    })
+  }
+
+  // ---- Outcomes --------------------------------------------------------------
+
+  /** Sends a txChanged event, if the connection still exists. */
+  private async emitTx(entry: HistoryEntry, data: object): Promise<boolean> {
+    const kit = this.kit
+    if (!kit || !entry.topic || !entry.chain || !kit.sessions().some((s) => s.topic === entry.topic)) return false
+    try {
+      await kit.emitEvent(entry.topic, entry.chain, TX_CHANGED, data)
+      return true
+    } catch {
+      return false
+    }
+  }
+
+  /**
+   * Reports a proposal's outcome. The dApp gets the answer to its request if
+   * it still waits. WalletConnect requests expire after minutes, and owners
+   * may sign over days. A dApp that stopped waiting gets a txChanged event.
+   */
+  private async finish(entry: HistoryEntry, outcome: TransactionOutcome): Promise<void> {
+    const commandId = entry.commandId ?? ''
+    const answer = outcomeAnswer(commandId, outcome)
+    const waiting = this.kit?.pendingRequests().some((r) => r.id === entry.requestId && r.topic === entry.topic)
+    let reported: Reported = 'not reported'
+    if (
+      waiting &&
+      entry.topic &&
+      entry.requestId !== undefined &&
+      (await this.respond(entry.topic, entry.requestId, answer))
+    ) {
+      reported = 'answer'
+    } else if (
+      await this.emitTx(entry, 'result' in answer ? (answer.result as object) : { status: 'failed', commandId })
+    ) {
+      reported = 'event'
+    }
+    const executed = outcome.status === 'executed'
+    this.deps.history.update(entry.id, {
+      status: executed ? 'executed' : outcome.status === 'failed' ? 'failed' : 'not executed',
+      ...(executed ? { updateId: outcome.updateId } : { detail: 'error' in answer ? answer.error.message : undefined }),
+      reported,
+    })
+  }
+
   /** One check at a time. A check that is running is the answer to a second call. */
   private tick(): Promise<void> {
     this.checking ??= this.check()
@@ -561,13 +759,23 @@ export class WalletConnectController {
     return this.checking
   }
 
-  /** Drops expired connection requests and reads the connections again. */
+  /** Drops expired requests, reads the connections again, and reads the outcome of each proposal. */
   private async check(): Promise<void> {
     if (!this.kit) return
     const now = Date.now()
+    for (const tx of this.state.transactions) {
+      if (!tx.proposing && tx.expiresAt !== null && now >= tx.expiresAt)
+        this.dropTransaction(tx, 'The request expired before your review.')
+    }
     const proposals = this.state.proposals.filter((p) => now < p.expiresAt)
     if (proposals.length !== this.state.proposals.length) this.set({ proposals })
     this.refreshConnections()
+    for (const entry of this.deps.history.proposed()) {
+      if (!entry.proposalId) continue
+      // A failed read gets another try at the next check.
+      const outcome = await this.deps.proposer.outcome(entry.proposalId).catch(() => null)
+      if (outcome) await this.finish(entry, outcome)
+    }
   }
 
   /** Checks now, after any check that is running. */
