@@ -17,6 +17,8 @@
     "test": "vitest run"
   },
   "dependencies": {
+    "@reown/walletkit": "1.7.0",
+    "@walletconnect/core": "2.26.1",
     "react": "^19.2.6",
     "react-dom": "^19.2.6"
   },
