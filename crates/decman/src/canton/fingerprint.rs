@@ -5,7 +5,7 @@ use canton_proto_rs::com::digitalasset::canton::crypto::v30::{
 };
 pub use common::fingerprint::MULTIHASH_SHA256_PREFIX;
 use common::fingerprint::fingerprint_from_public_key;
-use x509_parser::prelude::*;
+use x509_parser::prelude::{FromDer, SubjectPublicKeyInfo};
 
 use crate::canton_id::Fingerprint;
 

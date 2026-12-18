@@ -86,10 +86,10 @@ async fn wait_for_turn(
 #[derive(Debug, thiserror::Error)]
 pub enum PullRefused {
     #[error(
-        "{filename} is {} MiB ({size} bytes), above the limit of {} MiB for one DAR. Upload \
-         this DAR to each node directly",
-        mib(*size, Round::Up),
-        mib(*limit, Round::Down)
+        "{filename} is {size_mib} MiB ({size} bytes), above the limit of {limit_mib} MiB for \
+         one DAR. Upload this DAR to each node directly",
+        size_mib = mib(*size, Round::Up),
+        limit_mib = mib(*limit, Round::Down)
     )]
     DarTooLarge {
         filename: String,
@@ -97,11 +97,11 @@ pub enum PullRefused {
         limit: usize,
     },
     #[error(
-        "the DARs of this run add up to {} MiB ({total} bytes) so far, above the cap of {} \
-         MiB for one run. Send the DARs in several runs of at most {} MiB each",
-        mib(*total, Round::Up),
-        mib(*cap, Round::Down),
-        mib(*cap, Round::Down)
+        "the DARs of this run add up to {total_mib} MiB ({total} bytes) so far, above the cap \
+         of {cap_mib} MiB for one run. Send the DARs in several runs of at most {cap_mib} MiB \
+         each",
+        total_mib = mib(*total, Round::Up),
+        cap_mib = mib(*cap, Round::Down)
     )]
     RunTooLarge { total: usize, cap: usize },
     #[error(

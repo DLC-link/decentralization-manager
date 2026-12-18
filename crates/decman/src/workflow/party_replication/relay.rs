@@ -801,10 +801,7 @@ pub async fn reap_forever(sessions: Arc<RelaySessions>) {
 mod tests {
     use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
-    use tokio::sync::{
-        oneshot,
-        oneshot::{Receiver, Sender},
-    };
+    use tokio::sync::oneshot;
 
     use super::*;
     use crate::{
@@ -1047,7 +1044,7 @@ mod tests {
 
     /// An import entry for `run-1` whose task ends when the returned sender
     /// fires.
-    async fn blocked_import(sessions: &RelaySessions) -> Sender<()> {
+    async fn blocked_import(sessions: &RelaySessions) -> oneshot::Sender<()> {
         let (release, released) = oneshot::channel::<()>();
         let (blocks, _rx) = mpsc::channel(BLOCK_CHANNEL_CAPACITY);
         sessions.imports.lock().await.insert(
@@ -1432,7 +1429,7 @@ mod tests {
     async fn gated_import(
         sessions: &RelaySessions,
         ends: &Ends,
-        gate: Receiver<()>,
+        gate: oneshot::Receiver<()>,
     ) -> mpsc::Sender<PipeBlock> {
         let (blocks, mut rx) = mpsc::channel::<PipeBlock>(BLOCK_CHANNEL_CAPACITY);
         let task = tokio::spawn(async move {
