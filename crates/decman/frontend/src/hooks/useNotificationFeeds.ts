@@ -90,7 +90,8 @@ export function useNotificationFeeds() {
   }, [beginInvitations]);
 
   // Poll pending invitations every 2 seconds, in-flight-guarded like the
-  // status probe above: a slow response must not stack concurrent requests.
+  // status probe in `useParticipantStatuses`: a slow response must not stack
+  // concurrent requests.
   usePolling(refreshInvitations, 2000);
 
   const refreshWorkflowRuns = useCallback(async () => {
@@ -129,8 +130,9 @@ export function useNotificationFeeds() {
     }
   }, [beginGovernanceAudit, commitGovernanceAudit]);
 
-  // Same cadence as the governance actions below: the Completed section reads
-  // the two together to tell a finished proposal from a pending one.
+  // Same cadence as the governance actions poll in `usePartyActions`: the
+  // Completed section reads the two together to tell a finished proposal from
+  // a pending one.
   usePolling(refreshGovernanceAudit, 10_000);
 
   const refreshHandledInvitations = useCallback(async () => {
