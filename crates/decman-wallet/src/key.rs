@@ -123,23 +123,32 @@ mod tests {
         assert!(ExternalKeyPair::from_seed_b64(&STANDARD.encode([1u8; 32])).is_ok());
     }
 
-    /// The messages a caller shows for a bad seed, byte for byte.
+    /// The typed error a caller matches on for a bad seed, and the message it
+    /// shows, byte for byte.
     #[test]
-    fn from_seed_b64_errors_keep_their_messages() {
+    fn from_seed_b64_errors_keep_their_variants_and_messages() {
         let not_base64 = match ExternalKeyPair::from_seed_b64("not base64!!") {
             Ok(_) => panic!("a seed with spaces must not decode"),
-            Err(e) => e.to_string(),
+            Err(e) => e,
         };
+        assert!(
+            matches!(not_base64, Error::InvalidSeed(SeedError::NotBase64(_))),
+            "got: {not_base64:?}"
+        );
         assert_eq!(
-            not_base64,
+            not_base64.to_string(),
             "seed is not valid base64: Invalid symbol 32, offset 3."
         );
 
         let short = match ExternalKeyPair::from_seed_b64(&STANDARD.encode([1u8; 31])) {
             Ok(_) => panic!("a 31-byte seed must not decode"),
-            Err(e) => e.to_string(),
+            Err(e) => e,
         };
-        assert_eq!(short, "seed must be 32 bytes, got 31");
+        assert!(
+            matches!(short, Error::InvalidSeed(SeedError::WrongLength(31))),
+            "got: {short:?}"
+        );
+        assert_eq!(short.to_string(), "seed must be 32 bytes, got 31");
     }
 
     #[test]
