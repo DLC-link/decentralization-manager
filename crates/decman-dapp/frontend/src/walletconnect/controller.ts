@@ -1,7 +1,10 @@
 // The DecMan dApp as the wallet of a party with several owners, toward other
-// dApps over WalletConnect. The owner approves each connection. The account
-// and network methods are answered at once, and every other method is refused.
+// dApps over WalletConnect. The owner approves each connection. A read is
+// answered at once, from the owner's node through the owner's wallet.
+// Transactions are refused.
+import type { Route } from '../ledger'
 import type { History } from './history'
+import { readLedgerRequest } from './ledgerReads'
 import {
   RPC_ERROR,
   RpcError,
@@ -9,6 +12,7 @@ import {
   METHOD,
   SESSION_ERROR,
   UNKNOWN_DAPP,
+  checkAnswerSize,
   localAnswer,
   methodKind,
   peerMetadata,
@@ -72,6 +76,8 @@ export type Dependencies = {
    * node hosts the parties there, so a session offers a party only there.
    */
   walletNetwork: () => Promise<string>
+  /** The owner's node, reached through the owner's wallet. */
+  ownerNode: () => Promise<Route>
   history: History
   /** This dApp's origin, which canton_status reports. */
   origin: string
@@ -420,16 +426,32 @@ export class WalletConnectController {
       await refuse(new RpcError(RPC_ERROR.unsupported, unsupportedReason(call.method)), true)
       return
     }
-    // The status says whether the owner's wallet is still on the connection's network.
-    const onNetwork =
-      call.method !== METHOD.status || (await this.deps.walletNetwork().catch(() => null)) === account.chain
-    const answer = localAnswer(call.method, account.party, account.chain, this.deps.origin, onNetwork)
-    if (answer !== undefined) {
-      await this.respond(topic, id, { result: answer })
+    if (kind === 'read') {
+      try {
+        // The status says whether the owner's wallet is still on the connection's network.
+        const onNetwork =
+          call.method !== METHOD.status || (await this.deps.walletNetwork().catch(() => null)) === account.chain
+        const answer =
+          localAnswer(call.method, account.party, account.chain, this.deps.origin, onNetwork) ??
+          (await this.ledgerRead(call.params, account.party))
+        checkAnswerSize(answer)
+        await this.respond(topic, id, { result: answer })
+      } catch (error) {
+        await refuse(error instanceof RpcError ? error : new RpcError(RPC_ERROR.internal, message(error)), false)
+      }
       return
     }
-    const later = kind === 'read' ? 'forward ledger reads' : 'take transactions'
-    await refuse(new RpcError(RPC_ERROR.unsupported, `The DecMan dApp does not ${later} yet.`), true)
+    await refuse(new RpcError(RPC_ERROR.unsupported, 'The DecMan dApp does not take transactions yet.'), true)
+  }
+
+  private async ledgerRead(params: unknown, party: string): Promise<unknown> {
+    const read = readLedgerRequest(params, party)
+    try {
+      const node = await this.deps.ownerNode()
+      return await node(read.method, read.resource, read.body)
+    } catch (error) {
+      throw new RpcError(RPC_ERROR.internal, message(error))
+    }
   }
 
   /** One check at a time. A check that is running is the answer to a second call. */
