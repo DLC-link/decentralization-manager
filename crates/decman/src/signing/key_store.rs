@@ -939,7 +939,7 @@ mod tests {
         let public_key = ed25519_signing_public_key(&[9u8; 32]);
 
         let error = match sign_topology_transaction(&[8u8; 32], &public_key, b"a transaction") {
-            Ok(signature) => format!("signed as {}", signature.signed_by),
+            Ok(signature) => format!("signed as {signed_by}", signed_by = signature.signed_by),
             Err(e) => e.to_string(),
         };
 

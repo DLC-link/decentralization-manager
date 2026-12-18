@@ -151,8 +151,8 @@ pub async fn export_state(
     // Verify that the namespace fingerprint is in the DNS owners list
     if !namespace_def.owners.contains(kick_target_hex) {
         anyhow::bail!(
-            "Namespace fingerprint {kick_target_hex} is not in the DNS owners list. Available owners: {:?}",
-            namespace_def.owners
+            "Namespace fingerprint {kick_target_hex} is not in the DNS owners list. Available owners: {owners:?}",
+            owners = namespace_def.owners
         );
     }
 

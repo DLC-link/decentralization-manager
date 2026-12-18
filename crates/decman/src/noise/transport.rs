@@ -968,7 +968,9 @@ mod tests {
         for round in 0..ROUNDS {
             match send_noise_message("127.0.0.1", port, &psk, b"peer", &request).await {
                 Ok(bytes) if bytes == response => {}
-                Ok(bytes) => failures.push(format!("round {round}: {} bytes", bytes.len())),
+                Ok(bytes) => {
+                    failures.push(format!("round {round}: {len} bytes", len = bytes.len()))
+                }
                 Err(e) => failures.push(format!("round {round}: {e}")),
             }
         }
@@ -976,8 +978,8 @@ mod tests {
         relay.abort();
         assert!(
             failures.is_empty(),
-            "{} of {ROUNDS} rounds failed: {failures:?}",
-            failures.len()
+            "{len} of {ROUNDS} rounds failed: {failures:?}",
+            len = failures.len()
         );
         Ok(())
     }

@@ -122,9 +122,9 @@ impl AdminApiAuthConfig {
                     .map(|(name, _)| *name)
                     .collect();
                 bail!(
-                    "Canton Admin API auth is half configured. Set {} as well, or unset every \
+                    "Canton Admin API auth is half configured. Set {missing} as well, or unset every \
                      DECPM_CANTON_ADMIN_AUTH_* variable",
-                    missing.join(", ")
+                    missing = missing.join(", ")
                 )
             }
         }
@@ -580,7 +580,7 @@ mod tests {
 
     fn config(server: &MockServer) -> AdminApiAuthConfig {
         AdminApiAuthConfig {
-            well_known_url: format!("{}/.well-known/openid-configuration", server.uri()),
+            well_known_url: format!("{uri}/.well-known/openid-configuration", uri = server.uri()),
             client_id: "decman-admin".to_string(),
             client_secret: "s3cret-value".to_string(),
             audience: "https://participant.example/admin".to_string(),
@@ -594,7 +594,7 @@ mod tests {
             .and(path("/.well-known/openid-configuration"))
             .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
                 "issuer": server.uri(),
-                "token_endpoint": format!("{}/token", server.uri()),
+                "token_endpoint": format!("{uri}/token", uri = server.uri()),
             })))
             .mount(&server)
             .await;
@@ -921,8 +921,8 @@ mod tests {
             .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
                 "issuer": issuer.uri(),
                 "token_endpoint": format!(
-                    "{}/realms/decman/protocol/openid-connect/token",
-                    elsewhere.uri()
+                    "{uri}/realms/decman/protocol/openid-connect/token",
+                    uri = elsewhere.uri()
                 ),
             })))
             .mount(&issuer)
@@ -950,7 +950,7 @@ mod tests {
             .and(path("/token"))
             .respond_with(
                 ResponseTemplate::new(307)
-                    .insert_header("location", format!("{}/token", elsewhere.uri())),
+                    .insert_header("location", format!("{uri}/token", uri = elsewhere.uri())),
             )
             .mount(&server)
             .await;
@@ -1405,8 +1405,8 @@ mod tests {
         let message = format!("{:#}", auth.token().await.expect_err("no discovery"));
         assert!(
             message.contains(&format!(
-                "{}/.well-known/openid-configuration",
-                missing.uri()
+                "{uri}/.well-known/openid-configuration",
+                uri = missing.uri()
             )) && message.contains("404"),
             "{message}"
         );

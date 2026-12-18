@@ -167,11 +167,14 @@ impl Coordinator {
         let request: RequestDarPayload = serde_json::from_slice(payload)?;
         lock(&self.dar_requests)?.push(request.clone());
         let Some((filename, dar)) = self.dars.get(request.index) else {
-            let refusal = format!("run has no DAR at index {}", request.index);
+            let refusal = format!("run has no DAR at index {index}", index = request.index);
             return Ok(Message::new(MessageType::Error, refusal.into_bytes()));
         };
         if request.workflow_instance != COORDINATOR_RUN || *filename != request.filename {
-            let refusal = format!("DAR {} of this run is {filename}", request.index);
+            let refusal = format!(
+                "DAR {index} of this run is {filename}",
+                index = request.index
+            );
             return Ok(Message::new(MessageType::Error, refusal.into_bytes()));
         }
         if dar.len() <= MAX_PAYLOAD_SIZE || self.dar_reply == DarReply::Inline {
@@ -631,7 +634,10 @@ async fn run_script_on(node: NodeConfig, row: PeerRow, script: Script) -> Result
 /// Check that a peer which gave up told the coordinator, once, and why.
 pub(in crate::workflow) fn assert_reported(run: &PeerRun, kind: WorkflowKind) {
     let [report] = run.reports.as_slice() else {
-        panic!("expected one failure report, got {}", run.reports.len());
+        panic!(
+            "expected one failure report, got {len}",
+            len = run.reports.len()
+        );
     };
     let error = run.result.as_ref().err().map(|e| format!("{e:#}"));
     assert!(report.abandoned, "the report was sent as a plain decline");
@@ -805,7 +811,10 @@ async fn an_oversized_upload_reports_its_size_and_the_limit() -> Result {
     .await?;
 
     let [report] = run.reports.as_slice() else {
-        anyhow::bail!("expected one failure report, got {}", run.reports.len());
+        anyhow::bail!(
+            "expected one failure report, got {len}",
+            len = run.reports.len()
+        );
     };
     let reason = report.reason.as_deref().unwrap_or_default();
     assert!(reason.contains("20000000 bytes"), "{reason}");
@@ -859,7 +868,10 @@ async fn a_peer_in_progress_signs_the_legacy_mapping_removal() -> Result {
     assert_eq!(run.completions, 1, "the peer did not report the step done");
     let sent = fake.authorized();
     let [request] = sent.as_slice() else {
-        anyhow::bail!("expected one Authorize request, got {}", sent.len());
+        anyhow::bail!(
+            "expected one Authorize request, got {len}",
+            len = sent.len()
+        );
     };
     let change = match request.r#type.as_ref() {
         Some(Type::Proposal(proposal)) => Some(proposal.change),

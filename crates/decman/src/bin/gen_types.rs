@@ -277,7 +277,14 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let header = "// Code generated from the Rust wire DTOs by `gen-types` (ts-rs).\n\
                   // DO NOT EDIT. Regenerate with `just gen-types`.\n\n";
     let dest = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("frontend/src/types.generated.ts");
-    fs::write(&dest, format!("{header}{}\n", blocks.join("\n\n")))?;
-    eprintln!("wrote {} ({} types)", dest.display(), blocks.len());
+    fs::write(
+        &dest,
+        format!("{header}{blocks}\n", blocks = blocks.join("\n\n")),
+    )?;
+    eprintln!(
+        "wrote {dest} ({len} types)",
+        dest = dest.display(),
+        len = blocks.len()
+    );
     Ok(())
 }

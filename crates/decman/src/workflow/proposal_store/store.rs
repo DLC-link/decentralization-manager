@@ -474,7 +474,7 @@ mod tests {
     fn store_names_fit_canton_and_name_their_run() {
         let long = format!("{}-kick-1760000000", "p".repeat(400));
         let name = store_name(&long, u128::MAX);
-        assert!(name.len() <= 185, "{} characters", name.len());
+        assert!(name.len() <= 185, "{len} characters", len = name.len());
         assert!(name.starts_with(STORE_PREFIX));
 
         let odd = store_name("party with spaces/and::colons", 7);

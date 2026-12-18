@@ -460,8 +460,8 @@ mod tests {
         assert_eq!(sample.started_at_ms, 1_000);
         assert!(
             (before..=after).contains(&sample.updated_at_ms),
-            "the sample time {} is not the time of the call",
-            sample.updated_at_ms
+            "the sample time {updated_at_ms} is not the time of the call",
+            updated_at_ms = sample.updated_at_ms
         );
 
         record_acs_progress(

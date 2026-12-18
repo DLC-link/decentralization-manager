@@ -253,9 +253,7 @@ impl JwtValidator {
             Some(azp) if azp == expected_client_id => {}
             other => {
                 tracing::warn!(
-                    "jwt azp {:?} does not match expected client_id {}",
-                    other,
-                    expected_client_id
+                    "jwt azp {other:?} does not match expected client_id {expected_client_id}"
                 );
                 return Err(ValidationError::InactiveToken);
             }
@@ -325,7 +323,7 @@ impl JwtValidator {
         let creds = self.party_credentials.read().await;
         for party in creds.iter() {
             if let Some(ref a) = party.auth0
-                && format!("https://{}", a.domain.trim_end_matches('/')) == issuer
+                && format!("https://{domain}", domain = a.domain.trim_end_matches('/')) == issuer
             {
                 return Some(TrustedIssuer {
                     client_id: a.client_id.clone(),
@@ -726,12 +724,12 @@ mod tests {
 
     async fn setup_with_role_claim(role_claim: Option<&str>) -> (MockServer, JwtValidator, String) {
         let server = MockServer::start().await;
-        let issuer = format!("{}/realms/test", server.uri());
+        let issuer = format!("{uri}/realms/test", uri = server.uri());
 
         Mock::given(method("GET"))
             .and(path("/realms/test/.well-known/openid-configuration"))
             .respond_with(ResponseTemplate::new(200).set_body_json(json!({
-                "jwks_uri": format!("{}/jwks", server.uri()),
+                "jwks_uri": format!("{uri}/jwks", uri = server.uri()),
             })))
             .mount(&server)
             .await;

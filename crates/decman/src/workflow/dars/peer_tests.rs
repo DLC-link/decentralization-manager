@@ -90,7 +90,7 @@ async fn the_peer_reads_each_dar_by_index_and_leaves_the_bundle() -> Result {
 
     let run = run_script(WorkflowKind::Dars, script).await?;
 
-    assert!(run.result.is_ok(), "{:?}", run.result);
+    assert!(run.result.is_ok(), "{result:?}", result = run.result);
     let expected: Vec<_> = dars
         .iter()
         .enumerate()
@@ -155,7 +155,7 @@ async fn the_upload_logs_the_coordinators_filenames_escaped() -> Result {
         run_script(WorkflowKind::Dars, script).await?
     };
 
-    assert!(run.result.is_ok(), "{:?}", run.result);
+    assert!(run.result.is_ok(), "{result:?}", result = run.result);
     assert_eq!(run.uploads.len(), 1);
     let logs = String::from_utf8(
         logs.0
@@ -188,7 +188,7 @@ async fn a_set_above_the_chunked_limit_uploads_when_each_dar_fits() -> Result {
 
     let run = run_script(WorkflowKind::Dars, script).await?;
 
-    assert!(run.result.is_ok(), "{:?}", run.result);
+    assert!(run.result.is_ok(), "{result:?}", result = run.result);
     assert_eq!(run.uploads, uploaded(&dars));
     assert_eq!(run.command_chunks, 0, "the peer read the bundle");
     assert_eq!(run.completions, 1);
@@ -596,7 +596,7 @@ async fn a_refusal_with_an_error_status_is_bounded_and_escaped() -> Result {
             kept,
             "{reply:?}: {text}"
         );
-        assert!(text.len() < 600, "{reply:?}: {} bytes", text.len());
+        assert!(text.len() < 600, "{reply:?}: {len} bytes", len = text.len());
     }
     Ok(())
 }
@@ -652,7 +652,7 @@ async fn an_invitation_without_hashes_reads_the_bundle() -> Result {
 
     let run = run_script(WorkflowKind::Dars, script).await?;
 
-    assert!(run.result.is_ok(), "{:?}", run.result);
+    assert!(run.result.is_ok(), "{result:?}", result = run.result);
     assert!(
         run.dar_requests.is_empty(),
         "the peer asked for single DARs"
@@ -678,7 +678,7 @@ async fn an_inline_bundle_uploads_in_index_order() -> Result {
 
     let run = run_script(WorkflowKind::Dars, script).await?;
 
-    assert!(run.result.is_ok(), "{:?}", run.result);
+    assert!(run.result.is_ok(), "{result:?}", result = run.result);
     assert_eq!(run.uploads, uploaded(&dars), "not uploaded in index order");
     Ok(())
 }
@@ -694,7 +694,7 @@ async fn an_inline_bundle_is_used_as_sent() -> Result {
 
     let run = run_script(WorkflowKind::Dars, script).await?;
 
-    assert!(run.result.is_ok(), "{:?}", run.result);
+    assert!(run.result.is_ok(), "{result:?}", result = run.result);
     assert!(
         run.dar_requests.is_empty(),
         "the peer asked for single DARs"
@@ -714,7 +714,7 @@ async fn a_dar_at_the_chunked_limit_is_pulled() -> Result {
 
     let run = run_script(WorkflowKind::Dars, script).await?;
 
-    assert!(run.result.is_ok(), "{:?}", run.result);
+    assert!(run.result.is_ok(), "{result:?}", result = run.result);
     assert_eq!(run.uploads, uploaded(&dars));
     assert_eq!(run.completions, 1);
     Ok(())
@@ -736,7 +736,7 @@ async fn the_reported_set_of_twenty_one_dars_uploads_in_index_order() -> Result 
 
     let run = run_script(WorkflowKind::Dars, script).await?;
 
-    assert!(run.result.is_ok(), "{:?}", run.result);
+    assert!(run.result.is_ok(), "{result:?}", result = run.result);
     let expected: Vec<_> = dars
         .iter()
         .enumerate()

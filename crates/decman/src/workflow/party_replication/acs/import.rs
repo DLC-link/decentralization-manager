@@ -360,8 +360,8 @@ where
         .await?;
 
     tracing::info!(
-        "Disconnecting from {} synchronizer(s) for the ACS import...",
-        connected.len()
+        "Disconnecting from {len} synchronizer(s) for the ACS import...",
+        len = connected.len()
     );
     // A staged tenant failure stays offline: reconnecting before its ACS lands
     // could replay archives whose activation history it does not yet hold.

@@ -404,8 +404,8 @@ pub async fn prepare_topology(
 
     tracing::info!(
         %party_id,
-        "external-party: generated onboarding topology ({} txs)",
-        response.generated_transactions.len()
+        "external-party: generated onboarding topology ({len} txs)",
+        len = response.generated_transactions.len()
     );
 
     let mut transaction_hashes = Vec::with_capacity(response.generated_transactions.len());

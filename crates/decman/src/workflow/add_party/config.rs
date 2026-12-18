@@ -86,7 +86,10 @@ impl AddPartyConfig {
     /// Namespace key name for the new member — same derivation onboarding
     /// uses, so a member added later is indistinguishable from a founding one.
     pub fn namespace_key_name(&self) -> String {
-        format!("{}-namespace", self.decentralized_party_id.prefix)
+        format!(
+            "{prefix}-namespace",
+            prefix = self.decentralized_party_id.prefix
+        )
     }
 
     /// This run's replication, addressed the way the party-type-agnostic core

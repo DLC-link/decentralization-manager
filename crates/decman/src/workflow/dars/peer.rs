@@ -73,9 +73,9 @@ async fn wait_for_turn(
 ) -> Result<tokio::sync::MutexGuard<'_, ()>> {
     tokio::time::timeout(limit, turn.lock()).await.map_err(|_| {
         anyhow::anyhow!(
-            "another DAR fetch from this coordinator has run for {} seconds; try again once \
+            "another DAR fetch from this coordinator has run for {secs} seconds; try again once \
              it ends",
-            limit.as_secs()
+            secs = limit.as_secs()
         )
     })
 }

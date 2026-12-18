@@ -241,8 +241,8 @@ pub(crate) async fn ensure_run_in_progress(db: &SqlitePool, instance_name: &str)
         })?;
     anyhow::ensure!(
         run.status == WorkflowProgress::InProgress,
-        "Run {instance_name} is {}, not in progress; refusing to write topology",
-        run.status
+        "Run {instance_name} is {status}, not in progress; refusing to write topology",
+        status = run.status
     );
     Ok(())
 }
