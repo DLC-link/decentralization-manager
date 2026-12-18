@@ -1,0 +1,114 @@
+// What happened to the connections and requests of connected dApps, kept in
+// localStorage per owner. An entry holds names, ids and outcomes, and nothing
+// secret. A transaction that waits for the owners stays here too, so a reload
+// keeps following it.
+
+export type HistoryStatus =
+  | 'connected'
+  | 'connection rejected'
+  | 'connection refused'
+  | 'disconnected'
+  | 'refused'
+  | 'rejected'
+  | 'expired'
+  | 'proposed'
+  | 'executed'
+  | 'not executed'
+  | 'failed'
+
+/** How the dApp learned the outcome of a transaction. */
+export type Reported = 'answer' | 'event' | 'not reported'
+
+export type HistoryEntry = {
+  id: string
+  /** When the entry last changed, as an ISO time. */
+  at: string
+  dapp: { name: string; url: string }
+  party: string | null
+  /** The WalletConnect method, or absent for a connection. */
+  method?: string
+  summary: string
+  status: HistoryStatus
+  detail?: string
+  /** For a transaction: what is needed to report its outcome to the dApp. */
+  topic?: string
+  chain?: string
+  requestId?: number
+  commandId?: string
+  proposalId?: string
+  updateId?: string
+  reported?: Reported
+}
+
+/** The most entries that the history keeps. The oldest go first. */
+export const HISTORY_LIMIT = 200
+
+const storageKey = (owner: string) => `decman-dapp-walletconnect-history-v1:${owner}`
+
+export class History {
+  private entries: HistoryEntry[]
+  private readonly key: string
+  private readonly listeners = new Set<() => void>()
+
+  constructor(owner: string) {
+    this.key = storageKey(owner)
+    this.entries = this.load()
+  }
+
+  private load(): HistoryEntry[] {
+    try {
+      const value: unknown = JSON.parse(localStorage.getItem(this.key) ?? '[]')
+      return Array.isArray(value) ? (value as HistoryEntry[]) : []
+    } catch {
+      return []
+    }
+  }
+
+  private save(): void {
+    try {
+      localStorage.setItem(this.key, JSON.stringify(this.entries))
+    } catch {
+      // Blocked or full storage. The history then lasts until the page reloads.
+    }
+    this.listeners.forEach((listener) => listener())
+  }
+
+  /** The entries, newest first. The array changes identity on every change. */
+  readonly list = (): HistoryEntry[] => this.entries
+
+  readonly subscribe = (listener: () => void): (() => void) => {
+    this.listeners.add(listener)
+    return () => this.listeners.delete(listener)
+  }
+
+  add(entry: Omit<HistoryEntry, 'id' | 'at'>): HistoryEntry {
+    const added = { ...entry, id: crypto.randomUUID(), at: new Date().toISOString() }
+    const entries = [added, ...this.entries]
+    // A proposal that waits for the owners stays, however many entries follow.
+    let excess = entries.length - HISTORY_LIMIT
+    for (let i = entries.length - 1; i >= 0 && excess > 0; i -= 1) {
+      if (entries[i].status !== 'proposed') {
+        entries.splice(i, 1)
+        excess -= 1
+      }
+    }
+    this.entries = entries
+    this.save()
+    return added
+  }
+
+  update(id: string, change: Partial<Omit<HistoryEntry, 'id'>>): void {
+    this.entries = this.entries.map((e) => (e.id === id ? { ...e, ...change, at: new Date().toISOString() } : e))
+    this.save()
+  }
+
+  /** The transactions whose proposals wait for the owners. */
+  proposed(): HistoryEntry[] {
+    return this.entries.filter((e) => e.status === 'proposed')
+  }
+
+  clear(): void {
+    this.entries = this.entries.filter((e) => e.status === 'proposed')
+    this.save()
+  }
+}
