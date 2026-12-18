@@ -342,7 +342,28 @@ A dApp can ask for fewer items with `limit`. Issue #766, a run with a real
 dApp, checks whether this matters.
 
 A transaction acts as the connected party only. The DecMan dApp refuses an
-`actAs` or `readAs` that names another party.
+`actAs` or `readAs` that names another party. Then it waits on **dApp
+requests** for your review. The page shows each command, its template, choice
+and arguments, and how long the dApp waits. **Propose to the owners** turns
+it into a proposal that the owners sign. **Reject** tells the dApp that you
+rejected it.
+
+### Outcomes and expiry
+
+- Once the ledger runs the transaction, the dApp gets the executed
+  transaction with its update id. If an owner rejects the proposal, its
+  proposer withdraws it or its deadline passes, the dApp gets error 4001 with
+  the reason. A failed execution gives error -32603.
+- A WalletConnect request expires 15 minutes after the dApp sends it, unless
+  the dApp sets another time. A request that expires before your review is
+  dropped, and nothing is proposed.
+- Owners may need longer than the dApp waits. When the dApp has stopped
+  waiting, it gets the outcome as a `txChanged` event instead, as long as
+  the connection lasts. On approval it also gets a `pending` event.
+- **dApp history** lists the connections, the refused requests and the
+  transactions with their outcomes, and how the dApp was told. It keeps
+  nothing secret, in this browser's local storage, for you alone. Reads are
+  not listed.
 
 ### Not standardized yet
 
