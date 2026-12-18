@@ -7,13 +7,18 @@ import init, {
   allocateRefusal as allocateRefusalJson,
   allocationRequests as allocationRequestsJson,
   createProposalCommand as createProposalCommandJson,
+  createTransactionProposalCommand as createTransactionProposalCommandJson,
+  executeTransactionRequest as executeTransactionRequestJson,
   generateTopologyRequest as generateTopologyRequestJson,
   onboardingTransactions as onboardingTransactionsJson,
   parseProposalContract as parseProposalContractJson,
+  parseTransactionProposal as parseTransactionProposalJson,
   partyHostedLocally as partyHostedLocallyJson,
   planParty as planPartyJson,
+  prepareTransactionRequest as prepareTransactionRequestJson,
   proposalChoiceCommand as proposalChoiceCommandJson,
   publicKeyNamespace,
+  readPreparedTransaction as readPreparedTransactionJson,
   topologyVersionOfGenerated as topologyVersionOfGeneratedJson,
   verifySignature,
 } from './wasm/decman_dapp'
@@ -84,6 +89,7 @@ export type ProposalChoice =
   | { choice: 'reject'; signer: string }
   | { choice: 'withdraw'; actor: string }
   | { choice: 'close'; signer: string }
+  | { choice: 'markExecuted'; actor: string; updateId: string }
 
 /** One owner's signature on the combined hash, as the browser reads it from the contract. */
 export type ProposalSignature = { signer: string; publicKey: string; signature: string }
@@ -95,6 +101,64 @@ export type ProposalContract = {
   synchronizerId: string
   topologyVersion: number
   deadline: string
+  signatures: ProposalSignature[]
+  rejections: string[]
+  completedBy: string | null
+}
+
+/** A transaction as the JSON Ledger API's prepare returns it. The hash is the node's. */
+export type PreparedTransaction = {
+  preparedTransaction: string
+  preparedTransactionHash: string
+  hashingSchemeVersion: string
+}
+
+/** What a prepared transaction's bytes say. Times are RFC 3339. */
+export type PreparedSummary = {
+  actingParties: string[]
+  synchronizerId: string
+  commandId: string
+  preparationTime: string
+  maxRecordTime: string | null
+  maxLedgerEffectiveTime: string | null
+}
+
+/** The application that asked a shared party to act. */
+export type Application = { name: string; url: string | null }
+
+/** A transaction that an owner proposes to the other owners, signed by that owner. */
+export type NewTransactionProposal = {
+  party: PartyProposal
+  requester: string
+  prepared: PreparedTransaction
+  signature: string
+  description?: string
+  application?: Application
+}
+
+/** The prepare that runs `commands` as a shared party alone. */
+export type TransactionToPrepare = {
+  partyId: string
+  commandId: string
+  commands: LedgerCommand[]
+  disclosedContracts: RequestBody[]
+  maxRecordTime: string
+}
+
+/** A transaction request that the browser checked against its party. The hash is hex. */
+export type TransactionProposal = {
+  requester: string
+  requestId: string
+  partyId: string
+  synchronizerId: string
+  description: string | null
+  application: Application | null
+  prepared: PreparedTransaction
+  hash: string
+  preparationTime: string
+  maxRecordTime: string | null
+  deadline: string
+  signingThreshold: number
   signatures: ProposalSignature[]
   rejections: string[]
   completedBy: string | null
@@ -168,6 +232,38 @@ export function activeProposalsRequest(party: string, offset: number): RequestBo
 /** Throws unless the contract's payload is the transactions that its parameters build. */
 export function parseProposalContract(createArgument: unknown): ProposalContract {
   return JSON.parse(parseProposalContractJson(JSON.stringify(createArgument))) as ProposalContract
+}
+
+/** Throws unless the bytes are a prepared transaction with metadata. */
+export function readPreparedTransaction(preparedTransaction: string): PreparedSummary {
+  return JSON.parse(readPreparedTransactionJson(preparedTransaction)) as PreparedSummary
+}
+
+export function prepareTransactionRequest(prepare: TransactionToPrepare): RequestBody {
+  return JSON.parse(prepareTransactionRequestJson(JSON.stringify(prepare))) as RequestBody
+}
+
+/** Throws unless the transaction acts as the party alone and the requester's signature verifies. */
+export function createTransactionProposalCommand(proposal: NewTransactionProposal): LedgerCommand {
+  return JSON.parse(createTransactionProposalCommandJson(JSON.stringify(proposal))) as LedgerCommand
+}
+
+/** Throws unless the request matches `party` and its transaction's bytes. */
+export function parseTransactionProposal(createArgument: unknown, party: PartyProposal): TransactionProposal {
+  return JSON.parse(
+    parseTransactionProposalJson(JSON.stringify(createArgument), JSON.stringify(party)),
+  ) as TransactionProposal
+}
+
+/** The executeAndWait body. Throws unless enough owner signatures verify. */
+export function executeTransactionRequest(
+  createArgument: unknown,
+  party: PartyProposal,
+  submissionId: string,
+): RequestBody {
+  return JSON.parse(
+    executeTransactionRequestJson(JSON.stringify(createArgument), JSON.stringify(party), submissionId),
+  ) as RequestBody
 }
 
 /** Malformed input counts as an invalid signature. */

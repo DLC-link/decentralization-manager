@@ -1,7 +1,7 @@
 # decman-dapp
 
 `decman-dapp` is the browser-only DecMan dApp. Owners use it to create a party
-that several owners control.
+that several owners control, and to run that party's transactions.
 
 ## How it works
 
@@ -84,15 +84,58 @@ from Digital Asset's `canton-signature-request` package:
 The dApp reaches the owner's node only through the wallet's `ledgerApi`
 method. It sends these calls:
 
-| Call                                           | Use                                      |
-| ---------------------------------------------- | ---------------------------------------- |
-| `GET /v2/parties/participant-id`               | The node's id, at login                  |
-| `GET /v2/state/connected-synchronizers`        | The synchronizer, when proposing         |
-| `POST /v2/parties/external/generate-topology`  | The topology format, when proposing      |
-| `GET /v2/state/ledger-end`                     | Whether the ledger moved                 |
-| `POST /v2/state/active-contracts`              | The proposal contracts of the owner      |
-| `POST /v2/parties/external/allocate`           | The node's consent to host the party     |
-| `GET /v2/parties/{partyId}`                    | Whether the node hosts the party         |
+| Call                                             | Use                                    |
+| ------------------------------------------------ | -------------------------------------- |
+| `GET /v2/parties/participant-id`                 | The node's id, at login                |
+| `GET /v2/state/connected-synchronizers`          | The synchronizer, when proposing       |
+| `POST /v2/parties/external/generate-topology`    | The topology format, when proposing    |
+| `GET /v2/state/ledger-end`                       | Whether the ledger moved               |
+| `POST /v2/state/active-contracts`                | The proposal contracts of the owner    |
+| `POST /v2/parties/external/allocate`             | The node's consent to host the party   |
+| `GET /v2/parties/{partyId}`                      | Whether the node hosts the party       |
+| `POST /v2/interactive-submission/prepare`        | A transaction of a shared party        |
+| `POST /v2/interactive-submission/executeAndWait` | Running it with the owners' signatures |
+
+### Transactions of a shared party
+
+A shared party acts through a `SigningRequest` contract with a
+`SubmitTransaction` payload:
+
+- An owner's node prepares the transaction with the party as its only acting
+  party. The dApp asks for hashing scheme V3 and a max record time one hour
+  ahead.
+- The owner signs the prepared transaction in their wallet. The wallet must
+  support the `canton-prepared-transaction` message type. It decodes the
+  transaction, shows it, computes the hash and signs it. The browser checks
+  the signature against the node's hash. A mismatch stops the request.
+- The owner then creates the request with that signature. The request id is
+  `decman-tx-` and the hash. The signers are the party's owners, and the
+  threshold is the party's signing threshold. The deadline is the max record
+  time.
+- The browser reads the request's metadata from the transaction's bytes. It
+  refuses a request whose transaction acts as any other party, or whose
+  synchronizer or times differ from the bytes. A request counts only for a
+  party that a complete creation proposal on the ledger names.
+- Each other owner signs in their own wallet and adds the signature with
+  `AddSignatures`.
+- Once enough owner signatures verify, any owner's tab runs the transaction
+  on that owner's node with `executeAndWait`. Then the owner archives the
+  request with `MarkExecuted` and the update id.
+- A Canton Coin transfer also names its mining round, which closes after
+  about 20 minutes on a localnet. Owners must sign before then.
+
+`frontend/src/transactions.ts` holds the entry points for other code:
+
+- `prepareAsParty(owner, partyId, commands, disclosedContracts)` prepares a
+  transaction as the party.
+- `proposeTransaction(owner, partyId, prepared, details)` signs it as the
+  owner, creates the request and returns its request id.
+- `transactionOutcome(requestId)` says what became of the request: signing,
+  ready, executed with its update id, expired, or gone.
+
+The wallet's gateway must let the dApp prepare and run a transaction of a
+party that the user's key co-owns. It must also let it read that party's
+contracts.
 
 Some parts still stand in for what comes later:
 
@@ -228,10 +271,12 @@ browser, for every tab. The proposals are contracts on the ledger and stay.
 - `frontend/src/signingInfo.ts` reads and writes the signing info.
 - `frontend/src/ledger.ts` calls the JSON Ledger API, directly or through the
   wallet.
-- `frontend/src/proposalStore.ts` keeps the last read of the proposal
-  contracts, and what this tab saw each host do.
+- `frontend/src/proposalStore.ts` keeps the last read of the request
+  contracts, what this tab saw each host do, and the transactions it ran.
 - `frontend/src/settings.ts` keeps the covalidators.
 - `frontend/src/onboarding.ts` creates the party on the participants.
+- `frontend/src/transactions.ts` proposes, signs and runs a shared party's
+  transactions.
 - `frontend/src/pages/` holds one file per page.
 - `npm test` runs the frontend tests in `frontend/src/*.test.ts`. They load
   the WebAssembly module, so run `npm run build` first. A fake wallet
