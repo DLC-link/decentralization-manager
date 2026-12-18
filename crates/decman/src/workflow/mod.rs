@@ -12,6 +12,8 @@ pub mod party_replication;
 mod peer;
 pub mod proposal_store;
 pub mod rotate_key;
+#[cfg(test)]
+mod send_tests;
 pub(crate) mod signature_pairs;
 pub mod signing_keys;
 pub mod state;

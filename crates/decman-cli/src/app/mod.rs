@@ -1,6 +1,7 @@
 //! The terminal UI controller: the login loop, the background workers, the
 //! App state, input handling and the actions behind each key.
 
+mod composer_keys;
 #[cfg(test)]
 mod fixtures;
 mod forms;
@@ -16,8 +17,9 @@ mod tabs;
 mod worker;
 
 pub use login::{Outcome, run_login};
-pub use overlay::{AddPartyForm, ChangeThresholdForm, ComposerKind, ComposerPick, DeployForm};
-pub use overlay::{DetailData, GovItem, GovView, GrantForm, IdpMode, KickForm, NetworkEditState};
+pub use overlay::{ChangeThresholdForm, ComposerKind, ComposerPick, DeployForm};
+pub use overlay::{DetailData, GovItem, GovView, GrantForm, IdpMode, NetworkEditState};
+pub use overlay::{MemberChange, MemberChangeForm};
 pub use overlay::{NodeInfoData, OnboardForm, Overlay, PartyConfigForm, PcRow, PeerChoice};
 pub use overlay::{PeerForm, RotateKeyForm};
 pub use state::App;

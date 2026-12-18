@@ -421,6 +421,8 @@ pub fn extract_reltime(value: &Value) -> Option<i64> {
 
 #[cfg(test)]
 mod tests {
+    use std::{error::Error as _, fmt::Debug};
+
     use canton_proto_rs::com::daml::ledger::api::v2::{List, Optional, RecordField, Value};
 
     use super::*;
@@ -449,8 +451,6 @@ mod tests {
     /// A shape mismatch has no deeper cause and reports `None`.
     #[test]
     fn a_failed_parse_chains_its_cause() {
-        use std::error::Error as _;
-
         let rec = record(vec![("owner", Some(value::Sum::Party("nope".to_string())))]);
         let err = field_party_id(&rec, "owner").expect_err("a bad party must fail");
 
@@ -471,8 +471,6 @@ mod tests {
     /// offending value and keeps the parse error underneath.
     #[test]
     fn extract_party_id_chains_its_cause() {
-        use std::error::Error as _;
-
         let value = Value {
             sum: Some(value::Sum::Party("nope".to_string())),
         };
@@ -497,7 +495,7 @@ mod tests {
     /// Assert a `Result` is `Err` and its rendered message contains `needle`.
     /// Test-only: a non-matching error trips a `panic!` (an allowed assertion
     /// macro), keeping the suite free of `.unwrap_err()` / `.expect_err()`.
-    fn assert_err_contains<T: std::fmt::Debug>(result: Result<T, Error>, needle: &str) {
+    fn assert_err_contains<T: Debug>(result: Result<T, Error>, needle: &str) {
         match result {
             Ok(v) => panic!("expected Err containing {needle:?}, got Ok({v:?})"),
             Err(e) => assert!(

@@ -12,9 +12,10 @@ use crate::{
     config::NodeConfig,
     consts::{topology_retry_delay_secs, topology_retry_max_attempts},
     error::Result,
-    noise::client::NoiseClient,
+    noise::{MessageType, client::NoiseClient},
     utils,
     workflow::{
+        signature_pairs,
         storage::{WorkflowStorage, artifact_kinds},
         topology,
     },
@@ -114,7 +115,9 @@ pub async fn send_keys_to_coordinator(
         .ok_or_else(|| anyhow::anyhow!("PARTICIPANT_ID artifact missing for {self_id}"))?;
 
     let combined_payload = crate::utils::encode_length_prefixed(&[&keys_data, &id_data]);
-    client.upload_add_party_keys(combined_payload).await?;
+    client
+        .send(MessageType::AddPartyKeysUpload, combined_payload)
+        .await?;
     Ok(())
 }
 
@@ -130,22 +133,20 @@ pub async fn send_add_party_signatures_to_coordinator(
 ) -> Result {
     let node_id = node_config.participant_id().to_string();
 
-    let dns = storage
-        .read_artifact(
-            instance_name,
-            artifact_kinds::SIGNED_ADD_PARTY_DNS,
-            Some(&node_id),
-        )
-        .await?
-        .ok_or_else(|| anyhow::anyhow!("SIGNED_ADD_PARTY_DNS artifact missing for {node_id}"))?;
-    let p2p = storage
-        .read_artifact(
-            instance_name,
-            artifact_kinds::SIGNED_ADD_PARTY_P2P,
-            Some(&node_id),
-        )
-        .await?
-        .ok_or_else(|| anyhow::anyhow!("SIGNED_ADD_PARTY_P2P artifact missing for {node_id}"))?;
+    let dns = signature_pairs::read_signed(
+        storage,
+        instance_name,
+        &node_id,
+        super::ARTIFACTS.signed_dns,
+    )
+    .await?;
+    let p2p = signature_pairs::read_signed(
+        storage,
+        instance_name,
+        &node_id,
+        super::ARTIFACTS.signed_p2p,
+    )
+    .await?;
 
     let mut payload = Vec::with_capacity(dns.len() + p2p.len());
     payload.extend_from_slice(&dns);
@@ -176,7 +177,9 @@ pub async fn send_add_party_signatures_to_coordinator(
             }
         }
     }
-    client.send_add_party_signatures(payload).await?;
+    client
+        .send(MessageType::AddPartySignatures, payload)
+        .await?;
     Ok(())
 }
 
@@ -199,6 +202,8 @@ pub async fn send_clear_signature_to_coordinator(
         .await?
         .ok_or_else(|| anyhow::anyhow!("SIGNED_ADD_PARTY_CLEAR artifact missing for {node_id}"))?;
 
-    client.send_add_party_clear_signature(data).await?;
+    client
+        .send(MessageType::AddPartyClearSignatures, data)
+        .await?;
     Ok(())
 }
