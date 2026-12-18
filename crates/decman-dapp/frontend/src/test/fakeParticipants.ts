@@ -261,6 +261,8 @@ function requireNewSignatures(r: RequestArguments, signatures: Signature[]): voi
 export class FakeLedger {
   offset = 0
   readonly contracts: { contractId: string; createdAt: string; argument: RequestArguments }[] = []
+  /** Holdings and transfer offers. Only interface filters select them. */
+  readonly tokens: TokenContract[] = []
   private created = 0
 
   /** Runs one command as `party` and moves the ledger end. */
@@ -436,7 +438,13 @@ async function verifies(publicKey: Uint8Array<ArrayBuffer>, message: Uint8Array<
 }
 
 /** A transaction that a participant prepared, by its base64 bytes. */
-type Prepared = { party: string; hash: Uint8Array<ArrayBuffer>; commands: unknown[] }
+type Prepared = { party: string; hash: Uint8Array<ArrayBuffer>; commands: unknown[]; disclosedContracts: unknown[] }
+
+/**
+ * A contract that implements a Token Standard interface, as a registry
+ * creates it. The node names the interface after its package id.
+ */
+export type TokenContract = { contractId: string; interfaceId: string; view: unknown; stakeholders: string[] }
 
 export class FakeNetwork {
   readonly synchronizerId = `global-domain::1220${'ab'.repeat(32)}`
@@ -530,8 +538,17 @@ export class FakeParticipant {
     }
     if (method === 'GET' && path === '/v2/state/ledger-end') return { offset: this.network.ledger.offset }
     if (method === 'POST' && path === '/v2/state/active-contracts') {
-      const filters = (body as { eventFormat: { filtersByParty: object } }).eventFormat.filtersByParty
-      return Object.keys(filters).flatMap((party) => this.network.ledger.activeContracts(party))
+      type Filter = { identifierFilter?: { InterfaceFilter?: { value: { interfaceId: string } } } }
+      const filters = (body as { eventFormat: { filtersByParty: Record<string, { cumulative?: Filter[] }> } })
+        .eventFormat.filtersByParty
+      return Object.entries(filters).flatMap(([party, filter]) => {
+        const interfaces = (filter.cumulative ?? []).flatMap((f) => f.identifierFilter?.InterfaceFilter?.value ?? [])
+        if (interfaces.length === 0) return this.network.ledger.activeContracts(party)
+        return this.tokensOf(
+          party,
+          interfaces.map((i) => i.interfaceId),
+        )
+      })
     }
     if (method === 'POST' && path === '/v2/interactive-submission/prepare') return this.prepare(body)
     if (method === 'POST' && path === '/v2/interactive-submission/executeAndWait') return this.execute(body)
@@ -542,11 +559,32 @@ export class FakeParticipant {
     throw new LedgerRefusal(404, { code: 'NOT_FOUND', cause: `No route for ${method} ${path}.` })
   }
 
+  /** The token contracts that `party` sees through `interfaceIds`, which name packages by name. */
+  private tokensOf(party: string, interfaceIds: string[]): unknown[] {
+    const named = (id: string) => id.split(':').slice(-2).join(':')
+    return this.network.ledger.tokens
+      .filter((t) => t.stakeholders.includes(party) && interfaceIds.some((id) => named(id) === named(t.interfaceId)))
+      .map(({ contractId, interfaceId, view }) => ({
+        workflowId: '',
+        contractEntry: {
+          JsActiveContract: {
+            createdEvent: {
+              contractId,
+              interfaceViews: [{ interfaceId, viewStatus: { code: 0, message: '', details: [] }, viewValue: view }],
+            },
+            synchronizerId: this.network.synchronizerId,
+            reassignmentCounter: 0,
+          },
+        },
+      }))
+  }
+
   private async prepare(body: unknown): Promise<unknown> {
     const b = body as {
       actAs: string[]
       commandId: string
       commands: unknown[]
+      disclosedContracts?: unknown[]
       maxRecordTime?: string
       hashingSchemeVersion?: string
     }
@@ -566,7 +604,12 @@ export class FakeParticipant {
     })
     const hash = await standInHash(bytes)
     const preparedTransaction = toBase64(bytes)
-    this.network.prepared.set(preparedTransaction, { party, hash, commands: b.commands })
+    this.network.prepared.set(preparedTransaction, {
+      party,
+      hash,
+      commands: b.commands,
+      disclosedContracts: b.disclosedContracts ?? [],
+    })
     return {
       preparedTransaction,
       preparedTransactionHash: toBase64(this.network.wrongHash ? new Uint8Array(32).fill(7) : hash),
