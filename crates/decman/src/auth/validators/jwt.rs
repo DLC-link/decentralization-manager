@@ -218,9 +218,9 @@ impl JwtValidator {
         // explicit check keeps the invariant local.
         if header.alg != entry.alg {
             tracing::warn!(
-                "jwt header alg {:?} does not match JWK alg {:?}",
-                header.alg,
-                entry.alg
+                "jwt header alg {header_alg:?} does not match JWK alg {jwk_alg:?}",
+                header_alg = header.alg,
+                jwk_alg = entry.alg
             );
             return Err(ValidationError::InactiveToken);
         }
@@ -977,7 +977,10 @@ mod tests {
         if let Some(last) = sig_chars.last_mut() {
             *last = if *last == 'A' { 'B' } else { 'A' };
         }
-        let tampered = format!("{head}.{}", sig_chars.into_iter().collect::<String>());
+        let tampered = format!(
+            "{head}.{signature}",
+            signature = sig_chars.into_iter().collect::<String>()
+        );
         assert!(matches!(
             validator.validate(&tampered).await,
             Err(ValidationError::InactiveToken)

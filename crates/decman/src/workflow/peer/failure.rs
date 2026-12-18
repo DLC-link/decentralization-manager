@@ -128,8 +128,8 @@ pub(super) async fn record_signature_upload(
     );
     if *consecutive_failures >= MAX_CONSECUTIVE_STEP_FAILURES {
         anyhow::bail!(
-            "Peer failed: signature upload failed after {} consecutive attempts ({command:?}): {error}",
-            *consecutive_failures
+            "Peer failed: signature upload failed after {count} consecutive attempts ({command:?}): {error}",
+            count = *consecutive_failures
         );
     }
     tracing::warn!(

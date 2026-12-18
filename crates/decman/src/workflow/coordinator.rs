@@ -639,9 +639,9 @@ mod tests {
         tokio::time::sleep(Duration::from_millis(500)).await;
         if driver.is_finished() {
             anyhow::bail!(
-                "the {} write did not wait for the write lock: {:?}",
-                kind.as_str(),
-                driver.await?
+                "the {kind} write did not wait for the write lock: {outcome:?}",
+                kind = kind.as_str(),
+                outcome = driver.await?
             );
         }
         sqlx::query("UPDATE workflow_runs SET status = 'cancelled'")
@@ -956,7 +956,7 @@ mod start_line_tests {
     /// name did.
     #[test]
     fn the_start_line_keeps_each_workflow_name() -> anyhow::Result<()> {
-        let party = CantonId::parse(&format!("dec::1220{}", "a".repeat(64)))?;
+        let party = CantonId::parse(&format!("dec::1220{digest}", digest = "a".repeat(64)))?;
         let run = || "run-1".to_string();
         let requests = [
             CoordinatorRequest::Onboarding(OnboardingConfig::new(
@@ -1004,7 +1004,7 @@ mod start_line_tests {
             )),
             CoordinatorRequest::RotateKey(RotateKeyConfig {
                 decentralized_party_id: party,
-                rotated_key: format!("1220{}", "c".repeat(64)).parse()?,
+                rotated_key: format!("1220{digest}", digest = "c".repeat(64)).parse()?,
                 threshold: 2,
                 confirmation_threshold: 1,
                 instance_name: run(),

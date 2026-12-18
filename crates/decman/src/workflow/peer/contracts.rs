@@ -41,8 +41,8 @@ impl PeerRun {
             // The invitation does not change, so neither does this.
             (None, true) if !self.expectations.dar_filenames.is_empty() => {
                 return Err(StepError::Abort(anyhow::anyhow!(
-                    "Peer failed on the coordinator's DARs: {}",
-                    PullRefused::NotPullable
+                    "Peer failed on the coordinator's DARs: {refusal}",
+                    refusal = PullRefused::NotPullable
                 )));
             }
             (None, true) => Vec::new(),

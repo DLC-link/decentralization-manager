@@ -260,9 +260,9 @@ async fn a_dar_above_the_chunked_limit_is_refused_by_name() -> Result {
 
     let error = error_of(&run)?;
     let expected = format!(
-        "alpha.dar is 16.1 MiB ({} bytes), above the limit of 16 MiB for one DAR. Upload this \
+        "alpha.dar is 16.1 MiB ({size} bytes), above the limit of 16 MiB for one DAR. Upload this \
          DAR to each node directly",
-        MAX_CHUNKED_TOTAL_SIZE + 1
+        size = MAX_CHUNKED_TOTAL_SIZE + 1
     );
     assert!(error.contains(&expected), "{error}");
     // The size is the same on every attempt, so the run ends at once.
@@ -727,7 +727,7 @@ async fn a_dar_at_the_chunked_limit_is_pulled() -> Result {
 async fn the_reported_set_of_twenty_one_dars_uploads_in_index_order() -> Result {
     let each = MAX_PAYLOAD_SIZE + MAX_PAYLOAD_SIZE / 4;
     let dars: Vec<(String, Vec<u8>)> = (0..21u8)
-        .map(|i| (format!("pkg-{:02}.dar", 20 - i), vec![i; each]))
+        .map(|i| (format!("pkg-{index:02}.dar", index = 20 - i), vec![i; each]))
         .collect();
     let bundle_size = utils::encode_files(&dars).len();
     assert!(bundle_size > MAX_CHUNKED_TOTAL_SIZE);

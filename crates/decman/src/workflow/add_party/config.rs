@@ -118,8 +118,8 @@ mod tests {
     fn a_config_persisted_before_the_confirmation_threshold_still_decodes() -> crate::error::Result
     {
         let config: AddPartyConfig = serde_json::from_value(serde_json::json!({
-            "decentralized_party_id": format!("xyz::1220{}", "ab".repeat(32)),
-            "new_participant_id": format!("p4::1220{}", "cd".repeat(32)),
+            "decentralized_party_id": format!("xyz::1220{digest}", digest = "ab".repeat(32)),
+            "new_participant_id": format!("p4::1220{digest}", digest = "cd".repeat(32)),
             "new_threshold": 2,
             "previous_threshold": 2,
             "instance_name": "xyz-add-party-1",

@@ -315,7 +315,7 @@ async fn serve(node: &NodeConfig, state: Arc<Coordinator>) -> Result<(Peer, Join
                         if message.msg_type == MessageType::AddPartyReceipt {
                             let reply = if let Some(path) = served.receipt_path.as_ref() {
                                 let db = crate::db::connect(path).await?;
-                                let peer = format!("peer::1220{}", "a".repeat(64));
+                                let peer = format!("peer::1220{digest}", digest = "a".repeat(64));
                                 let valid = crate::server::validate_add_party_receipt(&db, Some(&peer), &message).await.is_ok();
                                 db.close().await;
                                 Message::new_empty(if valid { MessageType::Ack } else { MessageType::Error })
@@ -334,7 +334,7 @@ async fn serve(node: &NodeConfig, state: Arc<Coordinator>) -> Result<(Peer, Join
                                     && message.payload == add_party::COMPLETION_STATUS;
                                 let reply = route
                                     .handle_command(
-                                        CantonId::parse(&format!("peer::1220{}", "a".repeat(64)))?,
+                                        CantonId::parse(&format!("peer::1220{digest}", digest = "a".repeat(64)))?,
                                         message,
                                     )
                                     .await?;
@@ -376,7 +376,7 @@ async fn serve(node: &NodeConfig, state: Arc<Coordinator>) -> Result<(Peer, Join
                         };
                         if let Some(pad) = refused {
                             let reason =
-                                format!("refused\nERROR forged\u{202e}{}", "x".repeat(pad));
+                                format!("refused\nERROR forged\u{202e}{filler}", filler = "x".repeat(pad));
                             let refusal = Message::new(MessageType::Error, reason.into_bytes());
                             return Ok(Response::builder()
                                 .status(hyper::StatusCode::SERVICE_UNAVAILABLE)
@@ -445,7 +445,10 @@ impl DarServer {
     async fn with(state: Coordinator) -> Result<Self> {
         let root = tempfile::tempdir()?;
         let mut node = NodeConfig::default().with_root_dir(root.path());
-        node.node.participant_id = Some(CantonId::parse(&format!("peer::1220{}", "a".repeat(64)))?);
+        node.node.participant_id = Some(CantonId::parse(&format!(
+            "peer::1220{digest}",
+            digest = "a".repeat(64)
+        ))?);
         let state = Arc::new(state);
         let (coordinator, server) = serve(&node, state.clone()).await?;
         Ok(Self {
@@ -495,7 +498,10 @@ pub(in crate::workflow) async fn run_script(kind: WorkflowKind, script: Script) 
     let root = tempfile::tempdir()?;
     let participant = Participant::start().await?;
     let mut node = NodeConfig::default().with_root_dir(root.path());
-    node.node.participant_id = Some(CantonId::parse(&format!("peer::1220{}", "a".repeat(64)))?);
+    node.node.participant_id = Some(CantonId::parse(&format!(
+        "peer::1220{digest}",
+        digest = "a".repeat(64)
+    ))?);
     node.canton.admin_api_host = "127.0.0.1".into();
     node.canton.admin_api_port = participant.port;
     let row = PeerRow {
@@ -1012,7 +1018,7 @@ async fn add_party_peer_retries_failed_completion_ack_before_exiting() -> Result
 async fn delayed_add_party_peer_and_coordinator_both_complete(db: sqlx::SqlitePool) -> Result {
     let root = tempfile::tempdir()?;
     let mut node = NodeConfig::default().with_root_dir(root.path());
-    let peer = CantonId::parse(&format!("peer::1220{}", "a".repeat(64)))?;
+    let peer = CantonId::parse(&format!("peer::1220{digest}", digest = "a".repeat(64)))?;
     node.node.participant_id = Some(peer.clone());
     let coordinator_root = tempfile::tempdir()?;
     let coordinator_node = NodeConfig::default().with_root_dir(coordinator_root.path());
@@ -1078,7 +1084,7 @@ async fn lost_add_party_ack_recovers_from_reopened_receipt_database() -> Result 
     crate::db::MIGRATOR.run(&db).await?;
     let root = tempfile::tempdir()?;
     let mut node = NodeConfig::default().with_root_dir(root.path());
-    let peer = CantonId::parse(&format!("peer::1220{}", "a".repeat(64)))?;
+    let peer = CantonId::parse(&format!("peer::1220{digest}", digest = "a".repeat(64)))?;
     node.node.participant_id = Some(peer.clone());
     let coordinator_root = tempfile::tempdir()?;
     let coordinator_node = NodeConfig::default().with_root_dir(coordinator_root.path());
@@ -1204,7 +1210,10 @@ mod owner_keys {
     };
 
     pub(super) fn member(name: &str, digit: char) -> Result<CantonId> {
-        CantonId::parse(&format!("{name}::1220{}", digit.to_string().repeat(64)))
+        CantonId::parse(&format!(
+            "{name}::1220{digest}",
+            digest = digit.to_string().repeat(64)
+        ))
     }
 
     /// A namespace key, as the vault reports one.
@@ -1225,7 +1234,7 @@ mod owner_keys {
     }
 
     pub(super) fn party() -> Result<CantonId> {
-        CantonId::parse(&format!("party::1220{}", "7".repeat(64)))
+        CantonId::parse(&format!("party::1220{digest}", digest = "7".repeat(64)))
     }
 
     pub(super) fn dns(

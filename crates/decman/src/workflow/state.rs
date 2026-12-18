@@ -479,10 +479,10 @@ impl<S: WorkflowStep + 'static> WorkflowState<S> {
             let joined = connected.insert(peer_id.clone());
             if joined {
                 tracing::info!(
-                    "Peer connected: {peer_id} ({}/{}, need {} to start)",
-                    connected.len(),
-                    self.expected_peers.len(),
-                    self.peers_quorum()
+                    "Peer connected: {peer_id} ({connected}/{expected}, need {quorum} to start)",
+                    connected = connected.len(),
+                    expected = self.expected_peers.len(),
+                    quorum = self.peers_quorum()
                 );
             }
             joined
@@ -532,9 +532,9 @@ impl<S: WorkflowStep + 'static> WorkflowState<S> {
             completed.insert(peer_id.clone());
             let completed_vec: Vec<CantonId> = completed.iter().cloned().collect();
             tracing::info!(
-                "Peer completed step {current:?}: {peer_id} ({}/{})",
-                completed_vec.len(),
-                self.expected_peers.len(),
+                "Peer completed step {current:?}: {peer_id} ({completed}/{expected})",
+                completed = completed_vec.len(),
+                expected = self.expected_peers.len(),
                 current = *current
             );
             // A failed progress write leaves the durable upload available for
@@ -599,7 +599,10 @@ impl<S: WorkflowStep + 'static> WorkflowState<S> {
     async fn advance_locked(&self, current: &mut S) {
         let mut completed = self.completed_peers.write().await;
         if let Some(next_step) = current.next() {
-            tracing::info!("Advancing workflow: {:?} -> {next_step:?}", *current);
+            tracing::info!(
+                "Advancing workflow: {current:?} -> {next_step:?}",
+                current = *current
+            );
             *current = next_step;
             completed.clear();
             self.persist_step_progress(next_step, Vec::new()).await;
@@ -619,9 +622,9 @@ impl<S: WorkflowStep + 'static> WorkflowState<S> {
                 .await
         {
             tracing::warn!(
-                "Could not record {peer_id} as {} for {}: {e}",
-                acceptance.as_str(),
-                self.instance_name
+                "Could not record {peer_id} as {acceptance} for {instance_name}: {e}",
+                acceptance = acceptance.as_str(),
+                instance_name = self.instance_name
             );
         }
     }

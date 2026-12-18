@@ -113,7 +113,7 @@ pub(super) fn extract_issuer(token: &str) -> Result<String, ValidationError> {
         .or_else(|_| {
             // Some providers use standard (padded) base64.
             let padding = (4 - payload.len() % 4) % 4;
-            let padded = format!("{payload}{}", "=".repeat(padding));
+            let padded = format!("{payload}{pad}", pad = "=".repeat(padding));
             STANDARD.decode(padded)
         })
         .map_err(|_| ValidationError::MalformedToken)?;

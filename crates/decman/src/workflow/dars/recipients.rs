@@ -231,7 +231,11 @@ mod tests {
     use super::*;
 
     fn peer(fill: char) -> CantonId {
-        CantonId::parse(&format!("peer::1220{}", fill.to_string().repeat(64))).unwrap()
+        CantonId::parse(&format!(
+            "peer::1220{digest}",
+            digest = fill.to_string().repeat(64)
+        ))
+        .unwrap()
     }
 
     async fn insert_run(db: &SqlitePool, instance: &str) -> Result {

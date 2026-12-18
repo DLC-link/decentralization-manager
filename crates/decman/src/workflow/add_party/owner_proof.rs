@@ -490,8 +490,9 @@ mod tests {
     #[sqlx::test(migrator = "crate::db::MIGRATOR")]
     async fn attack_proofs_leave_no_owner_record(db: sqlx::SqlitePool) -> Result {
         use crate::{canton_id::CantonId, db::schema::SchemaRead};
-        let party = CantonId::parse(&format!("party::{}", "a".repeat(68)))?;
-        let participant = CantonId::parse(&format!("member::{}", "b".repeat(68)))?;
+        let party = CantonId::parse(&format!("party::{namespace}", namespace = "a".repeat(68)))?;
+        let participant =
+            CantonId::parse(&format!("member::{namespace}", namespace = "b".repeat(68)))?;
         let mut add = super::super::AddPartyConfig::new(
             party.clone(),
             participant.clone(),

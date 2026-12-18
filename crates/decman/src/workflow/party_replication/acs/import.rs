@@ -304,9 +304,9 @@ async fn preflight(
             verify_healthy(config).await.map_err(|e| {
                 anyhow::anyhow!(
                     "refusing to start ACS import: participant is not connected and healthy \
-                     on synchronizer '{}' and did not settle on its own — it is not \
+                     on synchronizer '{synchronizer}' and did not settle on its own — it is not \
                      reconnected from here; check it before retrying add-party: {e}",
-                    config.synchronizer()
+                    synchronizer = config.synchronizer()
                 )
             })?;
             connected = connectivity

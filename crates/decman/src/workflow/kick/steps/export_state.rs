@@ -135,8 +135,8 @@ pub async fn export_state(
     // A member that owns the namespace without hosting the party leaves only
     // the owner set; create_proposals keeps every host and key.
     tracing::info!(
-        "Member to kick: {kick_participant:?}, {}",
-        if hosted {
+        "Member to kick: {kick_participant:?}, {hosting}",
+        hosting = if hosted {
             "hosts the party"
         } else {
             "does not host the party"

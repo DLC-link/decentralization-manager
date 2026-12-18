@@ -151,7 +151,7 @@ mod tests {
     /// attempt captured. A re-add at another serial must get a name of its own.
     #[test]
     fn a_replication_keeps_its_run_name_and_keys() -> Result {
-        let party = format!("alice::1220{}", "a".repeat(64));
+        let party = format!("alice::1220{digest}", digest = "a".repeat(64));
         let target = participant(3);
 
         let instance = replication_instance(&party, &target, 4);

@@ -273,9 +273,9 @@ impl AdminApiAuth {
             tracing::warn!(
                 client_id = %self.config.client_id,
                 "The IdP issued a Canton Admin API token that has already expired by DecMan's \
-                 clock, so DecMan asks for a new one every {} seconds. Check the clocks of \
+                 clock, so DecMan asks for a new one every {secs} seconds. Check the clocks of \
                  DecMan and the IdP",
-                IDP_RETRY_DELAY.as_secs()
+                secs = IDP_RETRY_DELAY.as_secs()
             );
         }
         state.token = Some(CachedToken {
@@ -352,9 +352,9 @@ impl AdminApiAuth {
         if !status.is_success() {
             let body = response.text().await.unwrap_or_default();
             bail!(
-                "{endpoint} refused client {} with HTTP {status}: {}",
-                self.config.client_id,
-                self.refusal_reason(&body)
+                "{endpoint} refused client {client_id} with HTTP {status}: {reason}",
+                client_id = self.config.client_id,
+                reason = self.refusal_reason(&body)
             );
         }
         response
@@ -764,9 +764,9 @@ mod tests {
 
     fn jwt(claims: serde_json::Value) -> String {
         format!(
-            "{}.{}.sig",
-            URL_SAFE_NO_PAD.encode(r#"{"alg":"RS256"}"#),
-            URL_SAFE_NO_PAD.encode(claims.to_string())
+            "{header}.{payload}.sig",
+            header = URL_SAFE_NO_PAD.encode(r#"{"alg":"RS256"}"#),
+            payload = URL_SAFE_NO_PAD.encode(claims.to_string())
         )
     }
 
@@ -956,7 +956,10 @@ mod tests {
             .await;
         let auth = AdminApiAuth::new(config(&server))?;
 
-        let message = format!("{:#}", auth.token().await.expect_err("a redirect"));
+        let message = format!(
+            "{error:#}",
+            error = auth.token().await.expect_err("a redirect")
+        );
 
         assert!(message.contains("307"), "{message}");
         let sent_elsewhere = elsewhere.received_requests().await.unwrap_or_default();
@@ -980,7 +983,10 @@ mod tests {
             ..config(&server)
         })?;
 
-        let message = format!("{:#}", auth.token().await.expect_err("the IdP refused"));
+        let message = format!(
+            "{error:#}",
+            error = auth.token().await.expect_err("the IdP refused")
+        );
 
         assert!(message.contains("client_id=decman-admin"), "{message}");
         assert!(message.contains("client_secret=<redacted>"), "{message}");
@@ -1028,7 +1034,10 @@ mod tests {
         );
 
         tokio::time::sleep(Duration::from_secs(2)).await;
-        let message = format!("{:#}", auth.token().await.expect_err("the token expired"));
+        let message = format!(
+            "{error:#}",
+            error = auth.token().await.expect_err("the token expired")
+        );
         assert!(message.contains("503"), "{message}");
         Ok(())
     }
@@ -1062,8 +1071,8 @@ mod tests {
         node.config.node.participant_id = None;
 
         let message = format!(
-            "{:#}",
-            crate::utils::resolve_participant_id(&mut node.config)
+            "{error:#}",
+            error = crate::utils::resolve_participant_id(&mut node.config)
                 .await
                 .expect_err("the participant refused the call")
         );
@@ -1247,7 +1256,10 @@ mod tests {
             ..config(&server)
         })?;
 
-        let message = format!("{:#}", auth.token().await.expect_err("the IdP refused"));
+        let message = format!(
+            "{error:#}",
+            error = auth.token().await.expect_err("the IdP refused")
+        );
 
         assert!(
             message.contains(r#""client_secret":"<redacted>""#),
@@ -1388,7 +1400,10 @@ mod tests {
             .await;
         let auth = AdminApiAuth::new(config(&server))?;
 
-        let message = format!("{:#}", auth.token().await.expect_err("the IdP refused"));
+        let message = format!(
+            "{error:#}",
+            error = auth.token().await.expect_err("the IdP refused")
+        );
 
         assert!(
             message.contains("400") && message.contains("client_id=decman-admin"),
@@ -1402,7 +1417,10 @@ mod tests {
     async fn a_broken_discovery_document_names_the_url_and_the_problem() -> Result<()> {
         let missing = MockServer::start().await;
         let auth = AdminApiAuth::new(config(&missing))?;
-        let message = format!("{:#}", auth.token().await.expect_err("no discovery"));
+        let message = format!(
+            "{error:#}",
+            error = auth.token().await.expect_err("no discovery")
+        );
         assert!(
             message.contains(&format!(
                 "{uri}/.well-known/openid-configuration",
@@ -1420,7 +1438,10 @@ mod tests {
             .mount(&not_oidc)
             .await;
         let auth = AdminApiAuth::new(config(&not_oidc))?;
-        let message = format!("{:#}", auth.token().await.expect_err("no token_endpoint"));
+        let message = format!(
+            "{error:#}",
+            error = auth.token().await.expect_err("no token_endpoint")
+        );
         assert!(
             message.contains("is not an OIDC discovery document"),
             "{message}"
@@ -1441,7 +1462,10 @@ mod tests {
             .await;
         let auth = AdminApiAuth::new(config(&server))?;
 
-        let message = format!("{:#}", auth.token().await.expect_err("no access_token"));
+        let message = format!(
+            "{error:#}",
+            error = auth.token().await.expect_err("no access_token")
+        );
 
         assert!(message.contains("returned no access token"), "{message}");
         Ok(())

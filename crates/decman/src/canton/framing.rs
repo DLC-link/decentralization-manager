@@ -193,7 +193,11 @@ pub fn mib(bytes: usize, round: Round) -> String {
         Round::Up => (bytes * 10).div_ceil(MIB),
         Round::Down => bytes * 10 / MIB,
     };
-    format!("{}.{}", tenths / 10, tenths % 10)
+    format!(
+        "{whole}.{decimal}",
+        whole = tenths / 10,
+        decimal = tenths % 10
+    )
 }
 
 /// Encode multiple byte slices into a length-prefixed payload

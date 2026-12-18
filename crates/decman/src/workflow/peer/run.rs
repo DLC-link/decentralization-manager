@@ -543,7 +543,10 @@ mod old_add_party_coordinator_tests {
     async fn run_commands(kind: WorkflowKind, commands: Vec<Message>) -> Result<PeerRun> {
         let root = tempfile::tempdir()?;
         let mut node = NodeConfig::default().with_root_dir(root.path());
-        node.node.participant_id = Some(CantonId::parse(&format!("peer::1220{}", "a".repeat(64)))?);
+        node.node.participant_id = Some(CantonId::parse(&format!(
+            "peer::1220{digest}",
+            digest = "a".repeat(64)
+        ))?);
         run_commands_on(node, PeerRow::in_progress(kind), commands).await
     }
 
@@ -592,7 +595,10 @@ mod old_add_party_coordinator_tests {
         let psk = *coordinator_keys.derive_psk(&keys.public_key);
         let listener = TcpListener::bind("127.0.0.1:0").await?;
         let coordinator = Peer {
-            participant_id: CantonId::parse(&format!("coordinator::1220{}", "b".repeat(64)))?,
+            participant_id: CantonId::parse(&format!(
+                "coordinator::1220{digest}",
+                digest = "b".repeat(64)
+            ))?,
             name: "Scripted coordinator".into(),
             address: "127.0.0.1".into(),
             port: listener.local_addr()?.port(),
@@ -657,7 +663,7 @@ mod old_add_party_coordinator_tests {
                         if message.msg_type == MessageType::AddPartyReceipt {
                             let reply = if let Some(path) = receipt_path.as_ref() {
                                 let db = crate::db::connect(path).await?;
-                                let peer = format!("peer::1220{}", "a".repeat(64));
+                                let peer = format!("peer::1220{digest}", digest = "a".repeat(64));
                                 let valid = crate::server::validate_add_party_receipt(&db, Some(&peer), &message).await.is_ok();
                                 db.close().await;
                                 Message::new_empty(if valid { MessageType::Ack } else { MessageType::Error })
@@ -675,7 +681,7 @@ mod old_add_party_coordinator_tests {
                                 && message.payload == add_party::COMPLETION_STATUS;
                             let reply = route
                                 .handle_command(
-                                    CantonId::parse(&format!("peer::1220{}", "a".repeat(64)))?,
+                                    CantonId::parse(&format!("peer::1220{digest}", digest = "a".repeat(64)))?,
                                     message,
                                 )
                                 .await?;
@@ -778,7 +784,10 @@ mod old_add_party_coordinator_tests {
     async fn capability_probe_recovers_after_transport_failure() -> Result {
         let dir = tempfile::tempdir()?;
         let mut node = NodeConfig::default().with_root_dir(dir.path());
-        node.node.participant_id = Some(CantonId::parse(&format!("peer::1220{}", "a".repeat(64)))?);
+        node.node.participant_id = Some(CantonId::parse(&format!(
+            "peer::1220{digest}",
+            digest = "a".repeat(64)
+        ))?);
         let run = run_commands_with_route(
             node,
             PeerRow::in_progress(WorkflowKind::AddParty),

@@ -157,9 +157,9 @@ impl DarPull {
             .find(|name| !seen.insert(name.as_str()))
         {
             anyhow::bail!(
-                "the accepted invitation names DAR {} twice. Ask the coordinator's operator to \
+                "the accepted invitation names DAR {dar} twice. Ask the coordinator's operator to \
                  start a run that names each DAR once",
-                shown(repeated, MAX_FIELD_LEN)
+                dar = shown(repeated, MAX_FIELD_LEN)
             );
         }
         Ok(Some(Self {
@@ -283,7 +283,7 @@ pub async fn fetch_dar_from_coordinator(
         MAX_REPLY_SIZE,
     )
     .await
-    .map_err(|e| anyhow::anyhow!("{}", shown(&e.to_string(), MAX_REFUSAL_LEN)))?;
+    .map_err(|e| anyhow::anyhow!("{error}", error = shown(&e.to_string(), MAX_REFUSAL_LEN)))?;
     let mut response = Message::from_bytes(&response)
         .map_err(|_| anyhow::anyhow!("the coordinator's answer does not parse"))?;
 
@@ -309,7 +309,9 @@ pub async fn fetch_dar_from_coordinator(
                 retry,
             )
             .await
-            .map_err(|e| anyhow::anyhow!("{}", shown(&e.to_string(), MAX_REFUSAL_LEN)))?;
+            .map_err(|e| {
+                anyhow::anyhow!("{error}", error = shown(&e.to_string(), MAX_REFUSAL_LEN))
+            })?;
         }
         MessageType::Data => admit(response.payload.len())?,
         _ => {}
@@ -317,7 +319,10 @@ pub async fn fetch_dar_from_coordinator(
 
     match response.msg_type {
         MessageType::Data => Ok(response.payload),
-        MessageType::Error => Err(anyhow::anyhow!("{}", refusal_text(&response.payload))),
+        MessageType::Error => Err(anyhow::anyhow!(
+            "{refusal}",
+            refusal = refusal_text(&response.payload)
+        )),
         other => Err(anyhow::anyhow!("unexpected answer {other:?}")),
     }
 }
@@ -340,7 +345,10 @@ mod tests {
 
     fn coordinator() -> anyhow::Result<Peer> {
         Ok(Peer {
-            participant_id: CantonId::parse(&format!("coordinator::1220{}", "b".repeat(64)))?,
+            participant_id: CantonId::parse(&format!(
+                "coordinator::1220{digest}",
+                digest = "b".repeat(64)
+            ))?,
             name: "Coordinator".into(),
             address: "127.0.0.1".into(),
             port: 1,
@@ -424,7 +432,10 @@ mod tests {
     /// line break or a terminal escape, and must stay short.
     #[test]
     fn a_refusal_is_escaped_and_cut() {
-        let refusal = format!("no such DAR\n\u{1b}[31mforged line{}", "x".repeat(2_000));
+        let refusal = format!(
+            "no such DAR\n\u{1b}[31mforged line{filler}",
+            filler = "x".repeat(2_000)
+        );
 
         let text = refusal_text(refusal.as_bytes());
 
@@ -493,11 +504,14 @@ mod tests {
 
     #[test]
     fn a_long_field_is_cut_after_escaping() {
-        let field = format!("{}\n", "x".repeat(MAX_FIELD_LEN));
+        let field = format!("{filler}\n", filler = "x".repeat(MAX_FIELD_LEN));
 
         let text = shown(&field, MAX_FIELD_LEN);
 
-        assert_eq!(text, format!("{}…", "x".repeat(MAX_FIELD_LEN)));
+        assert_eq!(
+            text,
+            format!("{filler}…", filler = "x".repeat(MAX_FIELD_LEN))
+        );
     }
 
     #[test]

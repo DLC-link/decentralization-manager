@@ -1195,8 +1195,10 @@ mod tests {
     async fn the_workflow_client_names_an_older_coordinator() -> Result {
         let root = tempfile::tempdir()?;
         let mut config = NodeConfig::default().with_root_dir(root.path());
-        config.node.participant_id =
-            Some(CantonId::parse(&format!("peer::1220{}", "a".repeat(64)))?);
+        config.node.participant_id = Some(CantonId::parse(&format!(
+            "peer::1220{digest}",
+            digest = "a".repeat(64)
+        ))?);
         let keys = NoiseKeypair::generate();
         tokio::fs::create_dir_all(config.data_dir()).await?;
         keys.save_to_file(config.key_file_path()).await?;
@@ -1206,7 +1208,10 @@ mod tests {
         let (port, served, server) =
             refusing_peer(psk, StatusCode::SERVICE_UNAVAILABLE, refusal_on(older)).await?;
         let coordinator = Peer {
-            participant_id: CantonId::parse(&format!("coordinator::1220{}", "b".repeat(64)))?,
+            participant_id: CantonId::parse(&format!(
+                "coordinator::1220{digest}",
+                digest = "b".repeat(64)
+            ))?,
             name: "Older coordinator".into(),
             address: "127.0.0.1".into(),
             port,
@@ -1232,8 +1237,10 @@ mod tests {
     async fn signature_upload_refusals_do_not_expose_payload_bytes() -> Result {
         let root = tempfile::tempdir()?;
         let mut config = NodeConfig::default().with_root_dir(root.path());
-        config.node.participant_id =
-            Some(CantonId::parse(&format!("peer::1220{}", "a".repeat(64)))?);
+        config.node.participant_id = Some(CantonId::parse(&format!(
+            "peer::1220{digest}",
+            digest = "a".repeat(64)
+        ))?);
         let keys = NoiseKeypair::generate();
         tokio::fs::create_dir_all(config.data_dir()).await?;
         keys.save_to_file(config.key_file_path()).await?;
@@ -1243,7 +1250,10 @@ mod tests {
         let refusal = Message::new(MessageType::Error, signature.clone());
         let (port, served, server) = refusing_peer(psk, StatusCode::OK, refusal.to_bytes()).await?;
         let coordinator = Peer {
-            participant_id: CantonId::parse(&format!("coordinator::1220{}", "b".repeat(64)))?,
+            participant_id: CantonId::parse(&format!(
+                "coordinator::1220{digest}",
+                digest = "b".repeat(64)
+            ))?,
             name: "Refusing coordinator".into(),
             address: "127.0.0.1".into(),
             port,
