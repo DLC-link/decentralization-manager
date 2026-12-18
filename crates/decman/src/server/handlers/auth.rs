@@ -1,5 +1,5 @@
 use actix_web::{HttpRequest, HttpResponse, Responder, get, http::header::RETRY_AFTER, post, web};
-use base64::Engine;
+use base64::{Engine, engine::general_purpose::STANDARD};
 use canton_proto_rs::com::daml::ledger::api::v2::admin::{
     GrantUserRightsRequest, ListUserRightsRequest, Right,
     right::{CanActAs, CanReadAs, Kind},
@@ -232,9 +232,7 @@ fn extract_user_id_from_jwt(token: &str) -> Option<String> {
         payload.to_string()
     };
 
-    let decoded = base64::engine::general_purpose::STANDARD
-        .decode(&padded)
-        .ok()?;
+    let decoded = STANDARD.decode(&padded).ok()?;
     let json: serde_json::Value = serde_json::from_slice(&decoded).ok()?;
     json.get("sub").and_then(|v| v.as_str()).map(String::from)
 }
@@ -841,7 +839,7 @@ mod tests {
     };
     use serde_json::{Value, json};
     use sqlx::SqlitePool;
-    use tokio::sync::{Mutex, RwLock};
+    use tokio::sync::{Mutex, RwLock, mpsc};
     use wiremock::{
         Mock, MockServer, ResponseTemplate,
         matchers::{body_json, body_string, header, method, path, path_regex},
@@ -855,7 +853,8 @@ mod tests {
             Auth0Config, Auth0M2MConfig, KeycloakConfig, NodeConfig, PackageConfig,
             PartyCredentials,
         },
-        server::{AppState, middleware::AuthMiddleware},
+        server::{AppState, handlers::MAX_CONCURRENT_DISCOVERIES, middleware::AuthMiddleware},
+        workflow::party_replication::relay::RelaySessions,
     };
 
     /// Build an `AppState` configured for handler-level tests:
@@ -880,7 +879,7 @@ mod tests {
             db,
             config,
             last_seen: Arc::new(RwLock::new(HashMap::new())),
-            peer_job_sender: tokio::sync::mpsc::unbounded_channel().0,
+            peer_job_sender: mpsc::unbounded_channel().0,
             workflows: crate::server::WorkflowRegistry::new(),
             pending_invitations: Arc::new(RwLock::new(Vec::new())),
             auth: Arc::new(RwLock::new(Some(WorkflowAuth::Mock(Arc::new(
@@ -893,14 +892,10 @@ mod tests {
             party_credentials,
             bootstrap_mu: Arc::new(Mutex::new(())),
             tenant_import_mu: Arc::new(Mutex::new(())),
-            relay_sessions: Arc::new(
-                crate::workflow::party_replication::relay::RelaySessions::new(),
-            ),
+            relay_sessions: Arc::new(RelaySessions::new()),
             test_mode,
             refreshing_prefixes: Arc::new(RwLock::new(HashSet::new())),
-            discovery_permits: Arc::new(tokio::sync::Semaphore::new(
-                crate::server::handlers::MAX_CONCURRENT_DISCOVERIES,
-            )),
+            discovery_permits: Arc::new(tokio::sync::Semaphore::new(MAX_CONCURRENT_DISCOVERIES)),
             discovery_generations: Arc::new(RwLock::new(HashMap::new())),
             discovery_completed: Arc::new(RwLock::new(HashMap::new())),
             http_client: reqwest::Client::new(),

@@ -13,7 +13,7 @@ use anyhow::Context;
 use canton_proto_rs::com::digitalasset::canton::admin::participant::v30::{
     UploadDarRequest, UploadDarResponse,
 };
-use hyper::{Body, Response, header::HeaderValue};
+use hyper::{Body, Response, header::HeaderValue, server::conn::Http};
 use prost::Message as _;
 use sqlx::SqlitePool;
 use tokio::{net::TcpListener, task::JoinHandle};
@@ -29,6 +29,7 @@ use crate::{
         CHUNK_SIZE, MAX_PAYLOAD_SIZE, Message, MessageType, NoiseKeypair, server::NoiseServer,
     },
     server::{DeclineInvitationPayload, RequestDarPayload, WorkflowKind},
+    signing::fake_admin_api::{FakeAdminApi, TestNode},
     utils,
     workflow::{
         add_party::{self, AddPartyStep},
@@ -233,7 +234,7 @@ impl Participant {
                     upload_dar(request, recorded.clone())
                 });
                 tokio::spawn(
-                    hyper::server::conn::Http::new()
+                    Http::new()
                         .http2_only(true)
                         .serve_connection(socket, service),
                 );
@@ -818,13 +819,7 @@ async fn an_oversized_upload_reports_its_size_and_the_limit() -> Result {
 
 /// A fake Canton node whose party still holds the legacy key mapping, and a
 /// peer row that names that party.
-async fn awaiting_retirement(
-    status: &'static str,
-) -> Result<(
-    crate::signing::fake_admin_api::FakeAdminApi,
-    crate::signing::fake_admin_api::TestNode,
-    PeerRow,
-)> {
+async fn awaiting_retirement(status: &'static str) -> Result<(FakeAdminApi, TestNode, PeerRow)> {
     use crate::{
         canton_id::{NAMESPACE_LENGTH, Namespace},
         signing::{custody::SoftwareKeys, fake_admin_api::FakeAdminApi},
@@ -1410,10 +1405,10 @@ mod owner_keys {
 /// owner key on record for node3, so its check refuses until a refresh
 /// fills one in. node3 answers owner-key requests with `node3_answers`.
 struct KickFixture {
-    _fake: crate::signing::fake_admin_api::FakeAdminApi,
-    node: crate::signing::fake_admin_api::TestNode,
+    _fake: FakeAdminApi,
+    node: TestNode,
     node3: CantonId,
-    asked: Arc<std::sync::atomic::AtomicUsize>,
+    asked: Arc<AtomicUsize>,
     _peer: tokio::task::JoinHandle<()>,
     row: PeerRow,
     sign_kick: Message,
@@ -1423,7 +1418,7 @@ async fn kick_fixture(node3_answers: serde_json::Value) -> Result<KickFixture> {
     use canton_proto_rs::com::digitalasset::canton::protocol::v30::topology_mapping::Mapping;
     use owner_keys::*;
 
-    let fake = crate::signing::fake_admin_api::FakeAdminApi::start(vec![]).await?;
+    let fake = FakeAdminApi::start(vec![]).await?;
     let (node, db, keys) = node(&fake).await?;
     let me = node.config.participant_id().clone();
     let coordinator = CantonId::parse(COORDINATOR)?;

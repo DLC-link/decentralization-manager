@@ -35,12 +35,13 @@ use crate::{
     config::PackageConfig,
     error::Result,
     server::{
-        AppState,
+        AppState, audit,
         error::ApiError,
         handlers::token_standard::fetch_amulet_rules,
         ledger_rejection::{LedgerConnectionFailed, submission_failure},
         middleware::require_admin,
         queries::{InputHoldings, resolve_contract_package_ref, select_input_holdings},
+        reward_automation,
         scan::{self, ScanNotConfigured},
         transfer_context::{
             AMULET_INSTRUMENT_ID, AcceptTransferContext, MAX_CC_INPUT_HOLDINGS,
@@ -282,7 +283,7 @@ pub async fn propose_action(
         party_id: party_id.clone(),
         member_party_id: member_party_id.clone(),
         governance_type: GovernanceType::CoreDomain,
-        action_summary: crate::server::audit::proposal_summary(&body.proposal),
+        action_summary: audit::proposal_summary(&body.proposal),
         details: serde_json::to_string(&*body).unwrap_or_default(),
     };
     let db = data.db.clone();
@@ -458,7 +459,7 @@ async fn refuse_second_delegation(
     token: &str,
 ) -> Result<(), ApiError> {
     if may_create_second_delegation(proposal) {
-        match crate::server::reward_automation::active_delegation(
+        match reward_automation::active_delegation(
             &data.config,
             &packages(),
             data.test_mode,
@@ -784,7 +785,7 @@ pub(super) fn validate_inline_action(
         return Err(format!(
             "action '{}' is not a governance self-management action; submit it as a domain \
              proposal via POST /governance/propose",
-            crate::server::audit::action_summary(action)
+            audit::action_summary(action)
         ));
     }
     action.validate().map_err(|e| e.to_string())

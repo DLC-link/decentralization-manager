@@ -13,7 +13,7 @@ use crate::{
     db::schema::SchemaRead,
     error::Result,
     noise::{Message, MessageType, NoiseError, client::NoiseClient},
-    server::{DeclineInvitationPayload, WorkflowKind, WorkflowProgress},
+    server::{DeclineInvitationPayload, WorkflowKind, WorkflowProgress, health},
     workflow::{dars::peer::DarPull, validation::PeerExpectations},
 };
 
@@ -312,7 +312,7 @@ impl PeerRun {
                 }
             }
         };
-        let health = crate::server::health::classify_health_reply(&response);
+        let health = health::classify_health_reply(&response);
         anyhow::ensure!(
             health
                 .features
@@ -509,7 +509,10 @@ mod tests {
 mod old_add_party_coordinator_tests {
     use std::{
         collections::VecDeque,
-        sync::{Arc, Mutex},
+        sync::{
+            Arc, Mutex,
+            atomic::{AtomicUsize, Ordering},
+        },
         time::Duration,
     };
 
@@ -612,7 +615,7 @@ mod old_add_party_coordinator_tests {
         .await?;
 
         let polls = Arc::new(Mutex::new(Vec::new()));
-        let completions = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let completions = Arc::new(AtomicUsize::new(0));
         let reports = Arc::new(Mutex::new(Vec::new()));
         let commands = Arc::new(Mutex::new(VecDeque::from(commands)));
         let server_polls = polls.clone();
@@ -703,7 +706,7 @@ mod old_add_party_coordinator_tests {
                                 .unwrap_or_else(|| Message::new_empty(MessageType::Disconnect))
                         } else {
                             let attempt =
-                                completions.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                                completions.fetch_add(1, Ordering::Relaxed);
                             // A status update waits for an ack; other reports
                             // take any reply.
                             if message.msg_type == MessageType::StatusUpdate {
@@ -764,7 +767,7 @@ mod old_add_party_coordinator_tests {
         Ok(PeerRun {
             result: outcome?,
             polls,
-            completions: completions.load(std::sync::atomic::Ordering::Relaxed),
+            completions: completions.load(Ordering::Relaxed),
             reports,
         })
     }

@@ -24,6 +24,7 @@ use crate::{
     server::{InvitationAcceptance, WorkflowKind},
     utils,
     workflow::{
+        dars::recipients,
         party_replication::pipe::{ExportSession, PipeBlock},
         storage::WorkflowStorage,
     },
@@ -613,14 +614,9 @@ impl<S: WorkflowStep + 'static> WorkflowState<S> {
         let now = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .map_or(0, |d| d.as_secs() as i64);
-        if let Err(e) = crate::workflow::dars::recipients::record_acceptance(
-            &self.db,
-            &self.instance_name,
-            peer_id,
-            acceptance,
-            now,
-        )
-        .await
+        if let Err(e) =
+            recipients::record_acceptance(&self.db, &self.instance_name, peer_id, acceptance, now)
+                .await
         {
             tracing::warn!(
                 "Could not record {peer_id} as {} for {}: {e}",

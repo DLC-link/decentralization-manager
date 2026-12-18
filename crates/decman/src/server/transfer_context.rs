@@ -13,7 +13,7 @@
 use std::collections::HashMap;
 
 use anyhow::Context as _;
-use base64::Engine as _;
+use base64::{Engine as _, engine::general_purpose::STANDARD};
 use canton_common::{
     decimal::DamlDecimal,
     instrument::InstrumentId,
@@ -35,6 +35,7 @@ use crate::{
     server::{
         event_filters::{interface_filter, party_event_format, wildcard_filter},
         record::{field_contract_id, field_record, record_field},
+        scan,
     },
     utils,
 };
@@ -197,12 +198,9 @@ pub async fn fetch_cc_factory(
     scan_url: &str,
     args: ProposeTransferArgs<'_>,
 ) -> Result<ProposeTransferContext> {
-    let response = crate::server::scan::fetch_transfer_factory(
-        http_client,
-        scan_url,
-        &transfer_factory_request(&args)?,
-    )
-    .await?;
+    let response =
+        scan::fetch_transfer_factory(http_client, scan_url, &transfer_factory_request(&args)?)
+            .await?;
     Ok(ProposeTransferContext {
         factory_cid: response.factory_id,
         context: response.choice_context.choice_context_data,
@@ -275,7 +273,7 @@ pub async fn cc_transfer_disclosures(
         "The proposal names transfer factory {stored_factory}, which is not the current Canton \
          Coin transfer factory. Cancel this proposal and propose again."
     );
-    let rounds = crate::server::scan::fetch_open_mining_rounds(http_client, scan_url)
+    let rounds = scan::fetch_open_mining_rounds(http_client, scan_url)
         .await
         .context("Failed to fetch the open mining rounds from scan")?;
     let mut offered = factory.disclosed_contracts;
@@ -718,7 +716,7 @@ pub fn to_proto_disclosed_contracts(
     contracts
         .iter()
         .map(|dc| {
-            let created_event_blob = base64::engine::general_purpose::STANDARD
+            let created_event_blob = STANDARD
                 .decode(&dc.created_event_blob)
                 .context("Invalid base64 in registry-provided disclosed contract blob")?;
             Ok(DisclosedContract {
@@ -733,6 +731,7 @@ pub fn to_proto_disclosed_contracts(
 
 #[cfg(test)]
 mod tests {
+    use base64::engine::general_purpose::STANDARD;
     use canton_proto_rs::com::daml::ledger::api::v2::{List, RecordField, Value};
 
     use super::*;
@@ -961,7 +960,7 @@ mod tests {
     #[test]
     fn to_proto_disclosed_contracts_decodes_valid_blob() -> Result {
         let raw = b"hello-disclosed-blob";
-        let encoded = base64::engine::general_purpose::STANDARD.encode(raw);
+        let encoded = STANDARD.encode(raw);
         let input = vec![RegistryDisclosedContract {
             template_id: None,
             contract_id: "00contractcid".to_string(),
@@ -1056,6 +1055,10 @@ mod tests {
         };
 
         use super::{super::*, assert_err_contains};
+        use crate::server::{
+            scan,
+            scan::{ScanContract, ScanRefused},
+        };
 
         const NS: &str = "1220c4010d6883f367c7f45d55b2449501620130f9b21e96379f17dea455ac7a5892";
         const FACTORY: &str = "00factory";
@@ -1337,8 +1340,8 @@ mod tests {
         }
 
         /// The round with contract id `cid` in the open-rounds fixture.
-        fn fixture_round(cid: &str) -> Result<crate::server::scan::ScanContract> {
-            crate::server::scan::parse_open_mining_rounds(ROUNDS)?
+        fn fixture_round(cid: &str) -> Result<ScanContract> {
+            scan::parse_open_mining_rounds(ROUNDS)?
                 .into_iter()
                 .map(|round| round.contract)
                 .find(|contract| contract.contract_id == cid)
@@ -1346,8 +1349,8 @@ mod tests {
         }
 
         /// The newest round in the open-rounds fixture, 66345.
-        fn newest_fixture_round() -> Result<crate::server::scan::ScanContract> {
-            crate::server::scan::parse_open_mining_rounds(ROUNDS)?
+        fn newest_fixture_round() -> Result<ScanContract> {
+            scan::parse_open_mining_rounds(ROUNDS)?
                 .pop()
                 .map(|round| round.contract)
                 .context("the fixture lists no round")
@@ -1454,10 +1457,7 @@ mod tests {
                 err.to_string(),
                 "Failed to fetch the Canton Coin transfer factory from scan"
             );
-            assert!(
-                err.downcast_ref::<crate::server::scan::ScanRefused>()
-                    .is_some()
-            );
+            assert!(err.downcast_ref::<ScanRefused>().is_some());
             let message = format!("{err:#}");
             assert!(message.contains("503"), "{message}");
             assert!(message.contains("registry is down"), "{message}");

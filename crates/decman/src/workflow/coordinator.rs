@@ -359,6 +359,7 @@ mod tests {
     use super::*;
     use crate::{
         server::WorkflowKind,
+        signing::fake_admin_api::{FakeAdminApi, TestNode, VaultKey},
         workflow::{
             AddPartyConfig, AddPartyStep, ChangeThresholdConfig, ChangeThresholdStep, KickConfig,
             KickStep, RotateKeyConfig, RotateKeyStep,
@@ -765,7 +766,7 @@ mod tests {
         let rotate = RotateKeyConfig {
             decentralized_party_id: party(7),
             rotated_key: crate::utils::compute_fingerprint(
-                &crate::signing::fake_admin_api::VaultKey::software("daml", 3).public_key,
+                &VaultKey::software("daml", 3).public_key,
             ),
             threshold: 2,
             confirmation_threshold: 2,
@@ -802,10 +803,7 @@ mod tests {
 
     /// A fake Canton node whose party, `party(7)`, still has its legacy key
     /// mapping, so the retirement step has something to sign.
-    async fn node_awaiting_retirement() -> Result<(
-        crate::signing::fake_admin_api::FakeAdminApi,
-        crate::signing::fake_admin_api::TestNode,
-    )> {
+    async fn node_awaiting_retirement() -> Result<(FakeAdminApi, TestNode)> {
         use crate::signing::{custody::SoftwareKeys, fake_admin_api::FakeAdminApi};
 
         let fake = FakeAdminApi::start(vec![]).await?;

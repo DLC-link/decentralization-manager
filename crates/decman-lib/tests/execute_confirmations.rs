@@ -3,9 +3,11 @@
 //!
 //! Everything here goes through the public API only.
 
+use decman_lib::canton_proto_rs::com::daml::ledger::api::v2::{
+    Commands, List, Value, command, value,
+};
 use decman_lib::{
     CantonId,
-    canton_proto_rs::com::daml::ledger::api::v2::{Commands, List, Value, command, value},
     catalog::{
         action::ActionType,
         commands::{build_execute_proposal, build_execute_self_action},

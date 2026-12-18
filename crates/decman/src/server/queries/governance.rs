@@ -3,8 +3,9 @@
 use std::collections::{HashMap, HashSet};
 
 use canton_proto_rs::com::daml::ledger::api::v2::{GetEventsByContractIdRequest, Identifier};
-use decman_lib::catalog::interpret::{
-    self, DomainAction, ParsedConfirmation, ParsedDomainConfirmation, ProposalInfo,
+use decman_lib::catalog::{
+    interpret::{self, DomainAction, ParsedConfirmation, ParsedDomainConfirmation, ProposalInfo},
+    templates,
 };
 
 use crate::{
@@ -138,7 +139,7 @@ pub async fn get_governance_confirmations(
         && next_cursor.is_some()
         && proposals_read_ok
         && !confirmations_capped
-        && decman_lib::catalog::templates::governable_action_interface(packages).is_ok()
+        && templates::governable_action_interface(packages).is_ok()
     {
         let marked: Vec<&String> = cached
             .1
@@ -619,7 +620,7 @@ async fn page_proposal_infos(
     limit: usize,
     cursor: Option<AcsCursor>,
 ) -> Result<(Vec<(String, ProposalInfo)>, Option<AcsCursor>)> {
-    let Ok(template) = decman_lib::catalog::templates::governable_action_interface(packages) else {
+    let Ok(template) = templates::governable_action_interface(packages) else {
         return Ok((Vec::new(), None));
     };
 
@@ -676,7 +677,7 @@ fn domain_confirmations_for_batch(
     let include_orphans = first_page
         && !has_next_page
         && read_ok
-        && decman_lib::catalog::templates::governable_action_interface(packages).is_ok();
+        && templates::governable_action_interface(packages).is_ok();
     confirmations
         .into_iter()
         .filter(|(cid, _)| include_orphans || proposals.contains_key(cid) || gone.contains(cid))
@@ -696,7 +697,7 @@ async fn active_proposal_ids(
     token: Option<String>,
     packages: &PackageConfig,
 ) -> Result<Option<HashSet<String>>> {
-    let template = decman_lib::catalog::templates::governable_action_interface(packages)?;
+    let template = templates::governable_action_interface(packages)?;
     let event_format = party_event_format(
         party_id,
         vec![interface_filter((&template).into(), false)],
@@ -762,7 +763,7 @@ async fn read_domain_confirmations(
     let mut by_hash: HashMap<String, (ActionType, Vec<ParsedConfirmation>)> = HashMap::new();
     let mut domain: HashMap<String, (String, Vec<ParsedDomainConfirmation>)> = HashMap::new();
     let mut capped = false;
-    for t in &decman_lib::catalog::templates::governance_templates(packages) {
+    for t in &templates::governance_templates(packages) {
         capped |= allow_absent_confirmation_package(
             fetch_governance_for_template(
                 config,
@@ -792,7 +793,7 @@ pub async fn page_proposal_summaries(
     limit: usize,
     cursor: Option<AcsCursor>,
 ) -> Result<(Vec<ProposalSummary>, Option<AcsCursor>)> {
-    let Ok(template) = decman_lib::catalog::templates::governable_action_interface(packages) else {
+    let Ok(template) = templates::governable_action_interface(packages) else {
         return Ok((Vec::new(), None));
     };
 

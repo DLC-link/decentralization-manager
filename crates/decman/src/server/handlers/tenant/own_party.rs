@@ -91,7 +91,7 @@ mod tests {
     use crate::{
         canton_id::CantonId,
         db::MIGRATOR,
-        server::{middleware::AuthMiddleware, tenant_call_audit},
+        server::{middleware, middleware::AuthMiddleware, tenant_call_audit},
     };
 
     fn this_node() -> String {
@@ -323,7 +323,7 @@ mod tests {
                 "/v0/tenant/threshold/execute",
             ]
         );
-        let tenant = crate::server::middleware::tenant_key_id("tenant");
+        let tenant = middleware::tenant_key_id("tenant");
         for row in &rows {
             assert_eq!(row.http_status, Some(403), "{}", row.endpoint);
             assert_eq!(row.key_index, Some(0), "{}", row.endpoint);

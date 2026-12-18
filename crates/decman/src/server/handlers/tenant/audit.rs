@@ -2,7 +2,7 @@
 
 use std::panic::AssertUnwindSafe;
 
-use actix_web::{HttpResponse, body::MessageBody, web};
+use actix_web::{HttpResponse, body::MessageBody, http::header::HeaderMap, web};
 use futures::FutureExt;
 
 use crate::{
@@ -108,7 +108,7 @@ fn write_failed() -> HttpResponse {
 /// A write's answer as plain data, so it can leave the task the write ran in.
 struct Answer {
     status: actix_web::http::StatusCode,
-    headers: actix_web::http::header::HeaderMap,
+    headers: HeaderMap,
     body: actix_web::web::Bytes,
 }
 
@@ -219,6 +219,7 @@ mod tests {
     use base64::{Engine, engine::general_purpose::STANDARD};
     use serde_json::json;
     use sqlx::SqlitePool;
+    use tokio::sync::oneshot;
 
     use super::{
         super::{
@@ -233,6 +234,7 @@ mod tests {
         canton_id::CantonId,
         db::MIGRATOR,
         server::{
+            middleware,
             middleware::AuthMiddleware,
             tenant_call_audit::{PARTY_ID_CAP, TenantCallAuditRow},
             types::TenantAddHostsExecuteRequest,
@@ -330,7 +332,7 @@ mod tests {
     fn the_key() -> TenantKey {
         TenantKey {
             index: 0,
-            id: crate::server::middleware::tenant_key_id("key"),
+            id: middleware::tenant_key_id("key"),
             operator: false,
         }
     }
@@ -419,7 +421,7 @@ mod tests {
         // Newest first: the reordered list put the key at index 0.
         assert_eq!(rows[0].key_index, Some(0));
         assert_eq!(rows[1].key_index, Some(1));
-        let id = crate::server::middleware::tenant_key_id("second");
+        let id = middleware::tenant_key_id("second");
         assert_eq!(rows[0].key_id.as_deref(), Some(id.as_str()));
         assert_eq!(rows[1].key_id, rows[0].key_id);
         for row in &rows {
@@ -737,7 +739,7 @@ mod tests {
         db: SqlitePool,
     ) -> anyhow::Result<()> {
         let state = keyed_state(db.clone(), &["key"], 0);
-        let (finish, finished) = tokio::sync::oneshot::channel::<()>();
+        let (finish, finished) = oneshot::channel::<()>();
         let call = audited_write(
             &state,
             Some(the_key()),
@@ -777,7 +779,7 @@ mod tests {
         db: SqlitePool,
     ) -> anyhow::Result<()> {
         let state = keyed_state(db.clone(), &["key"], 0);
-        let (finish, finished) = tokio::sync::oneshot::channel::<()>();
+        let (finish, finished) = oneshot::channel::<()>();
         let call = audited_write(
             &state,
             Some(the_key()),

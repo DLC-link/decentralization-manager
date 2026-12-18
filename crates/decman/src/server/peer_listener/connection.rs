@@ -236,6 +236,8 @@ pub(crate) async fn validate_add_party_receipt(
 mod receipt_tests {
     use std::time::Duration;
 
+    use tokio::sync::mpsc;
+
     use super::*;
     use crate::server::AppState;
 
@@ -248,7 +250,7 @@ mod receipt_tests {
         let peer = format!("peer::1220{}", "a".repeat(64));
         let other = format!("other::1220{}", "b".repeat(64));
         let state = AppState::for_test_on(None, db.clone());
-        let (sender, _jobs) = tokio::sync::mpsc::unbounded_channel();
+        let (sender, _jobs) = mpsc::unbounded_channel();
         let triggers = WorkflowTriggers {
             pending_invitations: state.pending_invitations.clone(),
             config: state.config.clone(),
@@ -926,7 +928,7 @@ mod workflow_message_tests {
     use tokio::sync::{Mutex, RwLock, mpsc};
 
     use super::*;
-    use crate::{config::NodeConfig, db::MIGRATOR};
+    use crate::{config::NodeConfig, db::MIGRATOR, server::types::RequestDarPayload};
 
     type Result<T = ()> = anyhow::Result<T>;
 
@@ -1048,7 +1050,7 @@ mod workflow_message_tests {
     #[sqlx::test(migrator = "MIGRATOR")]
     async fn a_refused_dar_says_why(pool: SqlitePool) -> Result {
         let request = request(pool, Some(KEY));
-        let payload = serde_json::to_vec(&crate::server::types::RequestDarPayload {
+        let payload = serde_json::to_vec(&RequestDarPayload {
             workflow_instance: "dars-1".to_string(),
             index: 0,
             filename: "app.dar".to_string(),

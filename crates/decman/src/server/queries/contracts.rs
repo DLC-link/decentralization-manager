@@ -2,6 +2,7 @@
 
 use std::{collections::HashMap, future::Future};
 
+use base64::engine::general_purpose::STANDARD;
 use canton_proto_rs::com::{
     daml::ledger::api::v2::{
         CreatedEvent, Identifier,
@@ -407,7 +408,7 @@ pub async fn query_contracts_by_template(
             return None;
         }
 
-        let blob = base64::engine::general_purpose::STANDARD.encode(&created.created_event_blob);
+        let blob = STANDARD.encode(&created.created_event_blob);
         let payload = params
             .include_payload
             .then(|| contract_payload(&created, params));

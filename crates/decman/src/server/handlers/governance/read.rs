@@ -4,7 +4,7 @@ use std::collections::HashSet;
 
 use actix_web::{HttpRequest, HttpResponse, Responder, get, web};
 use anyhow::Context;
-use base64::Engine;
+use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use serde::Deserialize;
 use sqlx::SqlitePool;
 
@@ -26,6 +26,7 @@ use crate::{
         handlers::token_standard::GovernanceQuery,
         ledger_paging::AcsCursor,
         middleware::require_admin,
+        queries,
         queries::{
             ExpireTimeouts, GovernanceQueue, apply_hidden, get_governance_confirmations,
             get_governance_state as query_governance_state, mark_stuck,
@@ -284,13 +285,11 @@ fn expire_timeouts(rows: Vec<GovernanceMediatorTimeoutRow>) -> ExpireTimeouts {
 fn encode_cursor(cursor: &AcsCursor) -> Option<String> {
     serde_json::to_vec(cursor)
         .ok()
-        .map(|bytes| base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(bytes))
+        .map(|bytes| URL_SAFE_NO_PAD.encode(bytes))
 }
 
 fn decode_cursor(raw: &str) -> Option<AcsCursor> {
-    let bytes = base64::engine::general_purpose::URL_SAFE_NO_PAD
-        .decode(raw)
-        .ok()?;
+    let bytes = URL_SAFE_NO_PAD.decode(raw).ok()?;
     serde_json::from_slice(&bytes).ok()
 }
 
@@ -344,15 +343,8 @@ pub async fn get_proposals_page(
         .map(|state| state.threshold.max(0) as usize)
         .unwrap_or(0);
 
-    match crate::server::queries::page_proposal_summaries(
-        &data.config,
-        party_id,
-        token,
-        &packages,
-        limit,
-        cursor,
-    )
-    .await
+    match queries::page_proposal_summaries(&data.config, party_id, token, &packages, limit, cursor)
+        .await
     {
         Ok((proposals, next)) => HttpResponse::Ok().json(ProposalsPageResponse {
             proposals,
@@ -519,6 +511,8 @@ async fn collect_known_members(
 
 #[cfg(test)]
 mod tests {
+    use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+
     use super::*;
 
     #[test]
@@ -568,8 +562,7 @@ mod tests {
         assert_eq!(decoded.offset, issued.offset);
         assert_eq!(decoded.page_token, issued.page_token);
 
-        let missing_token =
-            base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(br#"{"offset":42}"#);
+        let missing_token = URL_SAFE_NO_PAD.encode(br#"{"offset":42}"#);
         for foreign in ["not a cursor", "e30", missing_token.as_str()] {
             assert!(decode_cursor(foreign).is_none(), "{foreign} decoded");
         }

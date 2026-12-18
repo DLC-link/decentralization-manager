@@ -304,7 +304,7 @@ pub async fn tenant_acs_import(
 
 /// A relayed block that passed the checks that need no Canton call.
 struct CheckedBlock {
-    replication: crate::workflow::party_replication::ReplicationTarget,
+    replication: ReplicationTarget,
     block: PipeBlock,
 }
 
@@ -595,6 +595,8 @@ fn relay_held_response(party_id: &str) -> HttpResponse {
 
 #[cfg(test)]
 mod tests {
+    use actix_web::http::header::RETRY_AFTER;
+
     use super::{
         super::{
             onboard::tenant_prepare,
@@ -602,6 +604,7 @@ mod tests {
         },
         *,
     };
+    use crate::server::middleware::AuthMiddleware;
 
     /// A party id that `replication_target` accepts.
     fn valid_party() -> String {
@@ -672,7 +675,7 @@ mod tests {
         let app = actix_web::test::init_service(
             actix_web::App::new()
                 .app_data(metered_state(2).await)
-                .wrap(crate::server::middleware::AuthMiddleware)
+                .wrap(AuthMiddleware)
                 .service(tenant_prepare),
         )
         .await;
@@ -693,10 +696,7 @@ mod tests {
             actix_web::http::StatusCode::TOO_MANY_REQUESTS
         );
         assert!(
-            third
-                .headers()
-                .get(actix_web::http::header::RETRY_AFTER)
-                .is_some(),
+            third.headers().get(RETRY_AFTER).is_some(),
             "a 429 must say how long to wait"
         );
         let body: serde_json::Value = actix_web::test::read_body_json(third).await;
@@ -718,7 +718,7 @@ mod tests {
         let app = actix_web::test::init_service(
             actix_web::App::new()
                 .app_data(state)
-                .wrap(crate::server::middleware::AuthMiddleware)
+                .wrap(AuthMiddleware)
                 .service(tenant_prepare)
                 .service(tenant_acs_import),
         )

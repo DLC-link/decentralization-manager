@@ -17,7 +17,7 @@ use crate::{
     db::schema::SchemaWrite,
     error::Result,
     server::{
-        AppState,
+        AppState, audit,
         ledger_rejection::{mediator_timeout, submission_failure},
         middleware::require_admin,
         scan::{ScanNotConfigured, ScanRefused, ScanUrlNotScanApi},
@@ -71,7 +71,7 @@ pub async fn confirm_action(
         party_id: party_id.clone(),
         member_party_id: member_party_id.clone(),
         governance_type: body.governance_type,
-        action_summary: crate::server::audit::action_summary(&body.action),
+        action_summary: audit::action_summary(&body.action),
         details: serde_json::to_string(&*body).unwrap_or_default(),
     };
     let db = data.db.clone();
@@ -149,7 +149,7 @@ pub async fn execute_action(
         party_id: party_id.clone(),
         member_party_id: member_party_id.clone(),
         governance_type: body.governance_type,
-        action_summary: crate::server::audit::action_summary(&body.action),
+        action_summary: audit::action_summary(&body.action),
         details: serde_json::to_string(&redacted).unwrap_or_default(),
     };
     let db = data.db.clone();

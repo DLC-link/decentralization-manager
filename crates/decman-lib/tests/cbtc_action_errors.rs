@@ -6,9 +6,9 @@
 //! The inputs are hand-written CBTC wire values, built only through the
 //! public encode helpers.
 
+use decman_lib::canton_proto_rs::com::daml::ledger::api::v2::{RecordField, Value};
 use decman_lib::{
     Error,
-    canton_proto_rs::com::daml::ledger::api::v2::{RecordField, Value},
     catalog::action::ActionType,
     framework::encode::{
         field, make_contract_id, make_int64, make_list, make_party, make_record, make_text,

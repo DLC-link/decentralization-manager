@@ -647,6 +647,7 @@ mod tests {
 
     use actix_web::{App, HttpMessage, http::StatusCode, test as actix_test};
     use anyhow::Context;
+    use hyper::server::conn::Http;
 
     use super::{
         super::{
@@ -668,7 +669,7 @@ mod tests {
             schema::{Commitable, SchemaWrite},
         },
         noise::{Message, MessageType, NoiseKeypair},
-        server::types::WorkflowRun,
+        server::{health::HealthResponse, types::WorkflowRun},
         workflow::storage::WorkflowStorage,
     };
 
@@ -1157,7 +1158,7 @@ mod tests {
             let port = listener.local_addr()?.port();
             match *peer {
                 TestPeer::Lists(features) => {
-                    let health = crate::server::health::HealthResponse {
+                    let health = HealthResponse {
                         participant_id: id.to_string(),
                         in_workflow: false,
                         workflow: None,
@@ -1276,7 +1277,7 @@ mod tests {
                         }
                     });
                 tokio::spawn(
-                    hyper::server::conn::Http::new()
+                    Http::new()
                         .http2_only(true)
                         .serve_connection(socket, service),
                 );

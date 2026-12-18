@@ -40,6 +40,9 @@ use p256::{
 
 use crate::signing::{PreparedTransactionHash, SigningError, SigningKeyContext, TransactionSigner};
 
+#[cfg(test)]
+use aws_sdk_kms::config::retry::RetryConfig;
+
 /// Signs with a party key held in AWS KMS via the KMS `Sign` API.
 pub struct AwsKmsSigner {
     client: aws_sdk_kms::Client,
@@ -151,7 +154,7 @@ impl AwsKmsSigner {
             .behavior_version_latest()
             .region(aws_sdk_kms::config::Region::new("us-east-1"))
             .endpoint_url(endpoint)
-            .retry_config(aws_sdk_kms::config::retry::RetryConfig::disabled())
+            .retry_config(RetryConfig::disabled())
             .credentials_provider(aws_sdk_kms::config::Credentials::new(
                 "AKIDEXAMPLE",
                 "secret",

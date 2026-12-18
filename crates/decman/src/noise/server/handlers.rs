@@ -15,7 +15,7 @@ use crate::{
     server::{DeclineInvitationPayload, InvitationAcceptance, WorkflowKind, peer_status::bump},
     utils,
     workflow::{
-        add_party::AddPartyConfig,
+        add_party::{AddPartyConfig, COMPLETION_ARTIFACT, COMPLETION_STATUS, owner_proof},
         party_replication::pipe::{PipeBlock, encode_block},
         signature_pairs::split_signed_pair,
         state::WorkflowStep,
@@ -408,7 +408,7 @@ impl<S: WorkflowStep + 'static> NoiseServer<S> {
                     | MessageType::SignChangeThreshold
             ) {
                 let pair = if command == MessageType::SignAddParty {
-                    crate::workflow::add_party::owner_proof::signature_pair(payload)?
+                    owner_proof::signature_pair(payload)?
                 } else {
                     payload.to_vec()
                 };
@@ -470,17 +470,13 @@ impl<S: WorkflowStep + 'static> NoiseServer<S> {
         tracing::info!("Handling status update from {peer_id}: {status}");
 
         if S::kind() == WorkflowKind::AddParty
-            && payload == crate::workflow::add_party::COMPLETION_STATUS
+            && payload == COMPLETION_STATUS
             && self.workflow_state.current_step().await.to_command()
                 == Some(MessageType::Disconnect)
             && self.workflow_state.expected_peers().contains(&peer_id)
             && let Err(error) = self
                 .workflow_state
-                .write_peer_artifact(
-                    crate::workflow::add_party::COMPLETION_ARTIFACT,
-                    &peer_id,
-                    &payload,
-                )
+                .write_peer_artifact(COMPLETION_ARTIFACT, &peer_id, &payload)
                 .await
         {
             tracing::error!("Failed to store completion acknowledgement from {peer_id}: {error:#}");
@@ -647,7 +643,10 @@ mod tests {
         db::MIGRATOR,
         noise::NoiseKeypair,
         workflow::{
-            add_party::AddPartyStep, dars::DarsStep, rotate_key::RotateKeyStep,
+            add_party::{AddPartyStep, COMPLETION_ARTIFACT, COMPLETION_STATUS},
+            dars,
+            dars::DarsStep,
+            rotate_key::RotateKeyStep,
             storage::artifact_kinds,
         },
     };
@@ -693,7 +692,7 @@ mod tests {
         assert_eq!(command.msg_type, MessageType::Disconnect);
         for (peer, status) in [
             (&expected, b"late retirement".as_slice()),
-            (&unexpected, crate::workflow::add_party::COMPLETION_STATUS),
+            (&unexpected, COMPLETION_STATUS),
         ] {
             server
                 .handle_command(
@@ -702,29 +701,22 @@ mod tests {
                 )
                 .await?;
             assert!(
-                db.read_artifact(
-                    "completion",
-                    crate::workflow::add_party::COMPLETION_ARTIFACT,
-                    Some(&peer.to_string())
-                )
-                .await?
-                .is_none()
+                db.read_artifact("completion", COMPLETION_ARTIFACT, Some(&peer.to_string()))
+                    .await?
+                    .is_none()
             );
         }
         let reply = server
             .handle_command(
                 expected.clone(),
-                Message::new(
-                    MessageType::StatusUpdate,
-                    crate::workflow::add_party::COMPLETION_STATUS.to_vec(),
-                ),
+                Message::new(MessageType::StatusUpdate, COMPLETION_STATUS.to_vec()),
             )
             .await?;
         assert_eq!(reply.msg_type, MessageType::Ack);
         assert!(
             db.read_artifact(
                 "completion",
-                crate::workflow::add_party::COMPLETION_ARTIFACT,
+                COMPLETION_ARTIFACT,
                 Some(&expected.to_string())
             )
             .await?
@@ -734,10 +726,7 @@ mod tests {
         let failed = server
             .handle_command(
                 expected,
-                Message::new(
-                    MessageType::StatusUpdate,
-                    crate::workflow::add_party::COMPLETION_STATUS.to_vec(),
-                ),
+                Message::new(MessageType::StatusUpdate, COMPLETION_STATUS.to_vec()),
             )
             .await?;
         assert_eq!(failed.msg_type, MessageType::Error);
@@ -1151,7 +1140,7 @@ mod tests {
         .await?;
         server
             .workflow_state
-            .set_command_payload(crate::workflow::dars::load_bundle(&pool, run).await?)
+            .set_command_payload(dars::load_bundle(&pool, run).await?)
             .await;
 
         let reply = server

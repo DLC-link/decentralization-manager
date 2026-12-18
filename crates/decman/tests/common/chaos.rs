@@ -15,6 +15,7 @@ use tokio::time::sleep;
 use tracing::info;
 
 use super::{Fixture, invitations::probe_run_invitation};
+use crate::common::processes;
 
 /// Generate a stable, monotonically increasing prefix for a chaos phase. The
 /// suffix is epoch-millis so two phases never collide even when they run
@@ -178,7 +179,7 @@ pub async fn ensure_nodes_healthy(f: &mut Fixture) -> anyhow::Result<()> {
             "ensure_nodes_healthy: P{idx} unreachable (http={http_ok}, noise={noise_ok}); \
              respawning"
         );
-        crate::common::processes::restart_node(f, idx).await?;
+        processes::restart_node(f, idx).await?;
     }
     Ok(())
 }

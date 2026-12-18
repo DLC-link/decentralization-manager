@@ -205,7 +205,7 @@ mod with_a_generated_key {
         signing::{
             custody::{SoftwareKeys, new_daml_key},
             fake_admin_api::{FakeAdminApi, TestNode, VaultKey},
-            key_store::topology_transaction_hash,
+            key_store::{KeyStore, topology_transaction_hash},
             vault_export::ed25519_public_key,
         },
         workflow::onboarding::steps::generate_keys::encode_keys_payload,
@@ -345,7 +345,7 @@ mod with_a_generated_key {
         file_key_and_sign_p2p(&node.config, &db, RUN, &party_mapping(&key)).await?;
 
         signed(&node, &db, artifact_kinds::SIGNED_P2P_PROPOSAL).await?;
-        let store = crate::signing::key_store::KeyStore::open(&node.config, db.clone())
+        let store = KeyStore::open(&node.config, db.clone())
             .await?
             .ok_or_else(|| anyhow::anyhow!("the key store is off"))?;
         let party = crate::canton_id::CantonId::parse(&format!("party::{NAMESPACE}"))?;

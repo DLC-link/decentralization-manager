@@ -283,6 +283,7 @@ async fn broadcast_simple_message(
 #[cfg(test)]
 mod tests {
     use actix_web::http::StatusCode;
+    use tokio::sync::oneshot;
 
     use super::{
         super::{
@@ -440,7 +441,7 @@ mod tests {
         let data = state_on(pool).await?;
         let party = pid(67)?;
         let other_party = pid(68)?;
-        let (validating, ready) = tokio::sync::oneshot::channel();
+        let (validating, ready) = oneshot::channel();
         let mut validation = Box::pin(async {
             let _claim = claim_party_for_start(&data, &party)
                 .await

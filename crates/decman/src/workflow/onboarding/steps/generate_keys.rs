@@ -30,7 +30,7 @@ use crate::{
     signing::custody,
     utils::{compute_fingerprint, get_participant_id},
     workflow::{
-        onboarding::OnboardingConfig,
+        onboarding::{OnboardingConfig, steps::proposals::create},
         signing_keys,
         storage::{WorkflowStorage, artifact_kinds},
     },
@@ -278,8 +278,7 @@ pub(crate) async fn own_new_daml_key(
     else {
         return Ok(None);
     };
-    let keys =
-        crate::workflow::onboarding::steps::proposals::create::decode_keys_payload(&payload)?;
+    let keys = create::decode_keys_payload(&payload)?;
     match <[SigningPublicKey; 2]>::try_from(keys) {
         Ok([_, daml_key]) => Ok(Some(daml_key)),
         Err(keys) => anyhow::bail!(

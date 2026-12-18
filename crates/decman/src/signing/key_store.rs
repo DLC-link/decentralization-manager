@@ -46,6 +46,7 @@ use zeroize::Zeroizing;
 use crate::{
     canton_id::{CantonId, Fingerprint},
     config::NodeConfig,
+    db::crypto,
     error::Result,
     signing::{
         PreparedTransactionHash, SigningError, SigningKeyContext, TransactionSigner,
@@ -120,7 +121,7 @@ impl KeyStore {
     /// Errors when a configured key file is missing or unreadable, or when a
     /// key file does not hold a 32-byte key.
     pub async fn open(config: &NodeConfig, db: SqlitePool) -> Result<Option<Self>> {
-        let derived = crate::db::crypto::derive_key(DERIVED_KEY_LABEL);
+        let derived = crypto::derive_key(DERIVED_KEY_LABEL);
         let (key, derived) = if let Some(path) = &config.key_store_key_file {
             (read_key_file(path).await?, derived)
         } else if let Some(key) = derived {

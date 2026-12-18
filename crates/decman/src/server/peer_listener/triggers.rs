@@ -492,6 +492,8 @@ impl WorkflowTriggers {
 
 #[cfg(test)]
 mod tests {
+    use tokio::sync::mpsc;
+
     use super::{
         super::test_support::{dars_run, pid, save},
         *,
@@ -513,7 +515,7 @@ mod tests {
         failed.coordinator_instance = Some("remote-run".to_string());
         save(&pool, &failed).await?;
         let state = AppState::for_test_on(None, pool.clone());
-        let (sender, mut jobs) = tokio::sync::mpsc::unbounded_channel();
+        let (sender, mut jobs) = mpsc::unbounded_channel();
         let triggers = WorkflowTriggers {
             pending_invitations: state.pending_invitations.clone(),
             config: state.config.clone(),

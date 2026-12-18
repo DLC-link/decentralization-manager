@@ -562,6 +562,7 @@ mod tests {
     use crate::{
         db::{
             MIGRATOR,
+            rows::DecPartyTopologyVersion,
             schema::{Commitable, SchemaWrite},
         },
         server::{PendingInvitation, handlers::invitations::insert_peer_run},
@@ -765,7 +766,7 @@ mod tests {
             &party,
             Some(&pid(4)?),
             "k4",
-            crate::db::rows::DecPartyTopologyVersion {
+            DecPartyTopologyVersion {
                 namespace_serial: 2,
                 p2p_serial: 2,
             },

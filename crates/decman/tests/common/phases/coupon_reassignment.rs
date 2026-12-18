@@ -61,6 +61,7 @@ use tracing::{info, warn};
 use crate::common::{
     Fixture,
     governance::propose_confirm_execute,
+    ledger_api,
     ledger_api::{ActiveCoupon, P1_JSON_API},
     phases::seed_reward_coupons::{
         FOREIGN_TTL_HOURS, SEED_AMOUNT, SEED_COUPON_COUNT, SEED_TTL_HOURS, SEEDED_SURVIVORS,
@@ -537,7 +538,7 @@ pub async fn run(f: &mut Fixture) -> anyhow::Result<()> {
                     if b_total + o_total < seeded_total - 0.05 {
                         return None;
                     }
-                    let ok = crate::common::ledger_api::split_ok(b_total, o_total, 0.01)
+                    let ok = ledger_api::split_ok(b_total, o_total, 0.01)
                         && (b_total - expect_benef).abs() < 0.05
                         && (o_total - expect_operator).abs() < 0.05;
                     Some(if ok {

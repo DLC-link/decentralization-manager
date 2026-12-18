@@ -307,6 +307,7 @@ mod tests {
     };
     use crate::{
         noise::MessageType,
+        server::dar_invitations,
         workflow::{
             AddPartyConfig, ChangeThresholdConfig, ContractsConfig, DarListing, DarsConfig,
             KickConfig, RotateKeyConfig, contracts::CommittedDeployment,
@@ -680,7 +681,7 @@ mod tests {
 
     #[test]
     fn the_dars_invite_is_stable() -> anyhow::Result<()> {
-        let message = crate::server::dar_invitations::dars_invite_message(&DarsConfig {
+        let message = dar_invitations::dars_invite_message(&DarsConfig {
             dar_files: vec![DarListing {
                 filename: "app.dar".to_string(),
                 hash: "hash".to_string(),

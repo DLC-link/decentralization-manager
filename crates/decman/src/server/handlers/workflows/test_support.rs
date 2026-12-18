@@ -182,7 +182,7 @@ pub(super) async fn cache_party(
     confirmation_threshold: Option<i64>,
 ) -> Result {
     let mut tx = pool.begin_transaction().await?;
-    tx.upsert_dec_party(&crate::db::rows::DecPartyRow {
+    tx.upsert_dec_party(&DecPartyRow {
         party_id: party.to_string(),
         prefix: party.prefix.clone(),
         threshold,

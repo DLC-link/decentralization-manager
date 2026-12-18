@@ -335,6 +335,7 @@ mod tests {
     use ed25519_dalek::{Signer, SigningKey};
 
     use super::*;
+    use crate::signing::vault_export;
 
     #[test]
     fn large_transactions_keep_statement_below_kms_limit() {
@@ -499,7 +500,7 @@ mod tests {
             public_key: key,
             kms_key_id: None,
         };
-        let signatures = crate::signing::vault_export::sign_with_seed(
+        let signatures = vault_export::sign_with_seed(
             &[7; 32],
             &[crate::signing::PreparedTransactionHash::new(
                 proof.statement(),

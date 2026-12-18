@@ -494,6 +494,7 @@ mod tests {
     };
 
     use bytes::Bytes;
+    use tokio_noise::handshakes::nn_psk2::Responder;
 
     use super::*;
     use crate::{
@@ -920,8 +921,7 @@ mod tests {
                     let body = body.clone();
                     async move { Ok::<_, hyper::Error>(hyper::Response::new(Body::from(body))) }
                 };
-                let responder =
-                    tokio_noise::handshakes::nn_psk2::Responder::new(move |_: &[u8]| Some(psk));
+                let responder = Responder::new(move |_: &[u8]| Some(psk));
                 if let Err(e) = hyper_noise::server::serve_http(
                     socket,
                     responder,
@@ -984,8 +984,7 @@ mod tests {
                     *response.status_mut() = status;
                     async move { Ok::<_, hyper::Error>(response) }
                 };
-                let responder =
-                    tokio_noise::handshakes::nn_psk2::Responder::new(move |_: &[u8]| Some(psk));
+                let responder = Responder::new(move |_: &[u8]| Some(psk));
                 if let Err(e) = hyper_noise::server::serve_http(
                     socket,
                     responder,

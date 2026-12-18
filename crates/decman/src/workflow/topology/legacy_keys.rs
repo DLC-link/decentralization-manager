@@ -1,4 +1,9 @@
-use std::{collections::HashSet, future::Future, time::Duration};
+use std::{
+    collections::HashSet,
+    future::Future,
+    sync::atomic::{AtomicBool, Ordering},
+    time::Duration,
+};
 
 use canton_proto_rs::com::digitalasset::canton::{
     protocol::v30::{PartyToKeyMapping, PartyToParticipant, enums, topology_mapping},
@@ -76,14 +81,14 @@ where
     let p2p = fetch_p2p_mapping(config, synchronizer_id, party).await?;
     validate_legacy_retirement(&p2p, &mapping)?;
     let request = legacy_retirement_request(synchronizer_id, serial, mapping)?;
-    let refused = std::sync::atomic::AtomicBool::new(false);
+    let refused = AtomicBool::new(false);
     let permitted = || {
         let verdict = permit();
         let refused = &refused;
         async move {
             let verdict = verdict.await;
             if verdict.is_err() {
-                refused.store(true, std::sync::atomic::Ordering::SeqCst);
+                refused.store(true, Ordering::SeqCst);
             }
             verdict
         }
@@ -93,7 +98,7 @@ where
     {
         // A refused permit sent nothing, so another member's removal says
         // nothing about this run.
-        if refused.load(std::sync::atomic::Ordering::SeqCst) {
+        if refused.load(Ordering::SeqCst) {
             return Err(error);
         }
         // Another member may have completed this exact removal while we signed.
@@ -220,6 +225,8 @@ async fn wait_for_legacy_keys_gone(
 
 #[cfg(test)]
 mod tests {
+    use canton_proto_rs::com::digitalasset::canton::topology::admin::v30::authorize_request::Type;
+
     use super::*;
 
     #[test]
@@ -422,7 +429,7 @@ mod tests {
         assert_eq!(sent.len(), 1);
         assert_eq!(
             sent[0].r#type.as_ref().and_then(|t| match t {
-                canton_proto_rs::com::digitalasset::canton::topology::admin::v30::authorize_request::Type::Proposal(p) => Some(p.change),
+                Type::Proposal(p) => Some(p.change),
                 _ => None,
             }),
             Some(enums::TopologyChangeOp::Remove as i32)

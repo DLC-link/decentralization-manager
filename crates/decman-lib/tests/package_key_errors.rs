@@ -5,9 +5,9 @@
 //!
 //! Everything here goes through the public API only.
 
+use decman_lib::canton_proto_rs::com::daml::ledger::api::v2::{Value, value};
 use decman_lib::{
     CantonId, Error, InstrumentId, PackageConfig,
-    canton_proto_rs::com::daml::ledger::api::v2::{Value, value},
     catalog::{
         proposals::{
             core::GenericVote,

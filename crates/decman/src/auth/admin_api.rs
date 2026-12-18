@@ -554,7 +554,10 @@ mod tests {
     use crate::{
         auth::tests::{SharedBuffer, captured},
         config::NodeConfig,
-        signing::{custody::SoftwareKeys, fake_admin_api::FakeAdminApi},
+        signing::{
+            custody::SoftwareKeys,
+            fake_admin_api::{FakeAdminApi, TestNode},
+        },
     };
 
     const REQUIRED: [&str; 4] = [
@@ -816,10 +819,7 @@ mod tests {
     }
 
     /// A node whose Admin API is `fake`, with `auth` as its credentials.
-    async fn node(
-        fake: &FakeAdminApi,
-        auth: Option<AdminApiAuthConfig>,
-    ) -> Result<crate::signing::fake_admin_api::TestNode> {
+    async fn node(fake: &FakeAdminApi, auth: Option<AdminApiAuthConfig>) -> Result<TestNode> {
         let mut node = fake.node(SoftwareKeys::Refused, false).await?;
         node.config.canton.admin_api_auth = auth.map(AdminApiAuth::new).transpose()?.map(Arc::new);
         Ok(node)

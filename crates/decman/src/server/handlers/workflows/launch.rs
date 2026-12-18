@@ -429,6 +429,8 @@ pub(crate) async fn launch_coordinator(
 
 #[cfg(test)]
 mod launch_tests {
+    use tokio::sync::oneshot;
+
     use super::{
         super::test_support::{
             CapturedLogs, assert_lines, in_progress_run, insert_run, pid, test_node,
@@ -486,7 +488,7 @@ mod launch_tests {
     async fn the_launch_marks_the_run_in_progress_first(pool: SqlitePool) -> TestResult {
         let node = test_node(pool.clone(), &pid(1)?).await?;
         let instance = registered_run(&pool, &node.data).await?;
-        let (release, released) = tokio::sync::oneshot::channel::<()>();
+        let (release, released) = oneshot::channel::<()>();
         let invites = Box::pin(async move {
             let _ = released.await;
             Err(anyhow::anyhow!("no route to the peers"))

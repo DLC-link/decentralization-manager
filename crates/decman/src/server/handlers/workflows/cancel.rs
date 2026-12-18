@@ -357,6 +357,7 @@ mod tests {
         db::MIGRATOR,
         error::Result,
         server::{respawn_coordinator, types::WorkflowRun},
+        signing::fake_admin_api::{FakeAdminApi, TestNode},
         workflow::{self},
     };
 
@@ -367,10 +368,7 @@ mod tests {
         pool: &SqlitePool,
         status: &str,
         instance: &str,
-    ) -> Result<(
-        crate::signing::fake_admin_api::FakeAdminApi,
-        crate::signing::fake_admin_api::TestNode,
-    )> {
+    ) -> Result<(FakeAdminApi, TestNode)> {
         use crate::{
             canton_id::{NAMESPACE_LENGTH, Namespace},
             noise::NoiseKeypair,

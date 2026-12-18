@@ -16,7 +16,11 @@ use crate::{
         HealthCache, PeerJob, PendingInvitation, WorkflowRegistry, external_parties,
         peer_status::LastSeen, tenant_rate_limit,
     },
+    workflow::party_replication::relay::RelaySessions,
 };
+
+#[cfg(test)]
+use crate::server::handlers::MAX_CONCURRENT_DISCOVERIES;
 
 /// TTL for a cached chunked response (per peer): a DAR a peer asked to read
 /// before accepting its invite.
@@ -64,7 +68,7 @@ pub struct AppState {
     /// Held here rather than per-request because both ends keep a Canton stream
     /// open across HTTP calls: the source an `ExportPartyAcs`, the joiner an
     /// `ImportPartyAcs` plus the synchronizer disconnect it requires.
-    pub relay_sessions: Arc<crate::workflow::party_replication::relay::RelaySessions>,
+    pub relay_sessions: Arc<RelaySessions>,
     /// Every in-flight workflow this node owns, keyed by `instance_name`.
     /// Replaces the single-tenant per-kind `HttpWorkflowState` singletons, the
     /// global in-flight gate, and the single `active_workflow` routing slot:
@@ -182,14 +186,10 @@ impl AppState {
             party_credentials: Arc::new(RwLock::new(Vec::new())),
             bootstrap_mu: Arc::new(Mutex::new(())),
             tenant_import_mu: Arc::new(Mutex::new(())),
-            relay_sessions: Arc::new(
-                crate::workflow::party_replication::relay::RelaySessions::new(),
-            ),
+            relay_sessions: Arc::new(RelaySessions::new()),
             test_mode: true,
             refreshing_prefixes: Arc::new(RwLock::new(HashSet::new())),
-            discovery_permits: Arc::new(Semaphore::new(
-                crate::server::handlers::MAX_CONCURRENT_DISCOVERIES,
-            )),
+            discovery_permits: Arc::new(Semaphore::new(MAX_CONCURRENT_DISCOVERIES)),
             discovery_generations: Arc::new(RwLock::new(HashMap::new())),
             discovery_completed: Arc::new(RwLock::new(HashMap::new())),
             http_client: reqwest::Client::new(),
