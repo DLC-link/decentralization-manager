@@ -239,6 +239,83 @@ the next approval then fails with 403.
 **Reset browser data** deletes the covalidators that the dApp keeps in this
 browser, for every tab. The proposals are contracts on the ledger and stay.
 
+## Act as a party's wallet over WalletConnect
+
+To other dApps, the DecMan dApp is the wallet of a party with several owners.
+A dApp connects to it over WalletConnect, takes the party as its account and
+sends transactions as usual. The DecMan dApp holds each transaction until the
+owners have signed it, and then tells the dApp the outcome.
+
+### Set the project id
+
+WalletConnect needs a project id from the WalletConnect dashboard,
+<https://dashboard.reown.com>. Create a project there and copy its id. The
+dApp reads it from `VITE_WALLETCONNECT_PROJECT_ID` when it builds or starts:
+
+```sh
+cd crates/decman-dapp/frontend
+VITE_WALLETCONNECT_PROJECT_ID=<your project id> npm run dev
+```
+
+Or put the line `VITE_WALLETCONNECT_PROJECT_ID=<your project id>` in
+`frontend/.env.local`. Git ignores that file. Never commit a project id.
+
+Without a project id, the WalletConnect pages say that WalletConnect is not
+configured. Everything else works, and the build leaves WalletConnect out.
+
+### Connect a dApp
+
+1. Log in, and make sure you have a party: every owner has signed its proposal.
+2. In the other dApp, choose WalletConnect and copy the connection URI. It
+   starts with `wc:`.
+3. On **Connected dApps**, paste the URI and press **Pair**.
+4. Review the request: the dApp's name, URL and icon, what WalletConnect's
+   Verify API says about its domain, the networks and the methods it asks for.
+   Choose the party to offer and the network, then press **Approve**, or
+   press **Reject**.
+5. The dApp now lists the party as its account. **Disconnect** ends the
+   connection. A dApp that asks for another namespace as well, such as
+   `eip155`, is refused at once, and the page says why.
+
+WalletKit keeps the connections and their keys in this browser's storage, one
+set per owner. Only one tab per owner runs WalletConnect. Another tab of the
+same owner says so.
+
+### What a connected dApp can do
+
+| Method                       | What the DecMan dApp does                                     |
+| ---------------------------- | ------------------------------------------------------------- |
+| `canton_status`              | Answers at once: connected, on the connection's network       |
+| `canton_getActiveNetwork`    | Answers at once with the connection's network                 |
+| `canton_listAccounts`        | Answers at once with the party                                |
+| `canton_getPrimaryAccount`   | Answers at once with the party                                |
+| `canton_ledgerApi`           | Sends a read to your node through your wallet, see below      |
+| `canton_prepareSignExecute`  | Waits for your review, then proposes it to the owners         |
+| `canton_signMessage`         | Refuses: the party has no single key that could sign          |
+
+The party has several keys, so its account has an empty `publicKey`.
+
+`canton_ledgerApi` takes only reads, and every read must name the connected
+party and no other. The DecMan dApp refuses commands, reads for any party and
+query parameters. Your wallet sends the read with your rights, and may refuse
+a read as a party other than your own.
+
+A transaction acts as the connected party only. The DecMan dApp refuses an
+`actAs` or `readAs` that names another party.
+
+### Not standardized yet
+
+No standard defines Canton over WalletConnect yet. The DecMan dApp follows
+the convention of Digital Asset's dApp SDK (`@canton-network/dapp-sdk`) and
+its example wallet: the `canton` namespace, chains such as `canton:devnet`,
+the party id URL-encoded in the account, and CIP-103 methods with a
+`canton_` prefix. This namespace is provisional and may change once the
+standard exists.
+
+WalletConnect support uses Reown WalletKit and `@walletconnect/core`, which
+come under the WalletConnect Community License, not an open source license.
+Portions © 2025 Reown, Inc. All Rights Reserved.
+
 ## Layout
 
 - `src/` holds the Rust code. `cargo test -p decman-dapp` runs its tests.
@@ -252,8 +329,12 @@ browser, for every tab. The proposals are contracts on the ledger and stay.
   contracts, and what this tab saw each host do.
 - `frontend/src/settings.ts` keeps the covalidators.
 - `frontend/src/onboarding.ts` creates the party on the participants.
+- `frontend/src/walletconnect/` makes the dApp a party's wallet over
+  WalletConnect. `walletKit.ts` is the only file that talks to WalletKit.
+  `transactions.ts` defines `TransactionProposer`, and `proposerAdapter.ts`
+  connects it to the transaction path.
 - `frontend/src/pages/` holds one file per page.
-- `npm test` runs the frontend tests in `frontend/src/*.test.ts`. They load
+- `npm test` runs the frontend tests in `frontend/src/**/*.test.ts`. They load
   the WebAssembly module, so run `npm run build` first. A fake wallet
   extension, fake participants and a fake ledger of proposal contracts in
   `frontend/src/test/` stand in for real ones.
