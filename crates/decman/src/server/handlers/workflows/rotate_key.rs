@@ -1,6 +1,6 @@
 //! The rotate-key workflow: start, status, cancel and invites.
 
-use std::{collections::HashSet, time::Duration};
+use std::collections::HashSet;
 
 use actix_web::{HttpRequest, HttpResponse, Responder, get, post, web};
 use anyhow::Context;
@@ -9,18 +9,19 @@ use sqlx::SqlitePool;
 
 use crate::{
     canton_id::{CantonId, Fingerprint},
-    config::{NetworkConfig, NodeConfig},
+    config::NodeConfig,
     consts::ROTATE_KEY,
     db::schema::SchemaRead,
     error::Result,
-    noise::{Message, MessageType, NoiseKeypair, parse_public_key, send_noise_message},
+    noise::{Message, MessageType},
     server::{
         AppState,
+        error::ApiError,
         middleware::require_admin,
         types::{
             ErrorResponse, MessageResponse, RotateKeyInvitePayload, RotateKeyRequest,
-            WorkflowGuard, WorkflowInstance, WorkflowKind, WorkflowProgress, WorkflowResponse,
-            WorkflowRole, WorkflowStatusResponse,
+            WorkflowInstance, WorkflowKind, WorkflowProgress, WorkflowResponse, WorkflowRole,
+            WorkflowStatusResponse,
         },
     },
     signing::custody,
@@ -30,15 +31,13 @@ use crate::{
 
 use super::{
     cancel::cancel_workflow_state,
-    onboarding::interpret_invite_reply,
+    invites::{InviteLabels, Recipients, invite_log, send_invites},
+    launch::{CoordinatorRequest, RunEnd, StatusOrder, launch_coordinator, run_log},
     preflight::{
         claim_party_for_start, format_incompatible_peers, incompatible_versions, lacking_feature,
         probe_invitee_health,
     },
-    runs::{
-        instance_name_error, kind_status, mark_run_completed, mark_run_failed,
-        register_and_persist, rotate_key_instance_name,
-    },
+    runs::{instance_name_error, kind_status, register_and_persist, rotate_key_instance_name},
 };
 
 // ============================================================================
@@ -71,57 +70,58 @@ pub async fn start_rotate_key(
     if let Err(resp) = require_admin(&http_req, data.admin_role.as_deref()) {
         return resp;
     }
+    start_rotate_key_run(&data, &body)
+        .await
+        .unwrap_or_else(ApiError::into_response)
+}
+
+/// Check a rotate-key request against the cached party, the vault and the
+/// chain, then register the run and start it.
+async fn start_rotate_key_run(
+    data: &web::Data<AppState>,
+    body: &RotateKeyRequest,
+) -> std::result::Result<HttpResponse, ApiError> {
     let party = body.decentralized_party_id.clone();
     tracing::info!("Rotate-key request received: party={party}");
 
-    let members: HashSet<CantonId> = match data.db.get_dec_party_participants(&party).await {
-        Ok(rows) => rows
-            .iter()
-            .filter_map(|r| CantonId::parse(&r.participant_uid).ok())
-            .collect(),
-        Err(e) => {
+    let members: HashSet<CantonId> = data
+        .db
+        .get_dec_party_participants(&party)
+        .await
+        .map_err(|e| {
             tracing::error!("Failed to load dec party participants for rotate-key: {e}");
-            return HttpResponse::InternalServerError().json(ErrorResponse {
-                error: "Failed to load decentralized party members".to_string(),
-            });
-        }
-    };
+            ApiError::Internal("Failed to load decentralized party members".to_string())
+        })?
+        .iter()
+        .filter_map(|r| CantonId::parse(&r.participant_uid).ok())
+        .collect();
     if members.is_empty() {
-        return HttpResponse::Conflict().json(ErrorResponse {
-            error: format!(
-                "No cached membership for {party}. Try refreshing /decentralized-parties first."
-            ),
-        });
+        return Err(ApiError::Conflict(format!(
+            "No cached membership for {party}. Try refreshing /decentralized-parties first."
+        )));
     }
     if !members.contains(data.config.participant_id()) {
-        return HttpResponse::BadRequest().json(ErrorResponse {
-            error: format!(
-                "This node does not host {party}, so it holds no Daml key of it to rotate"
-            ),
-        });
+        return Err(ApiError::BadRequest(format!(
+            "This node does not host {party}, so it holds no Daml key of it to rotate"
+        )));
     }
     if members.len() < 2 {
-        return HttpResponse::BadRequest().json(ErrorResponse {
-            error: format!("Cannot rotate a key of {party}: it has only one member"),
-        });
+        return Err(ApiError::BadRequest(format!(
+            "Cannot rotate a key of {party}: it has only one member"
+        )));
     }
 
     if let Err(e) = require_kms_for_rotation(&data.config, &data.db).await {
         let error = format!("{e:#}");
-        return if canton_unreachable(&e) {
-            HttpResponse::BadGateway().json(ErrorResponse { error })
+        return Err(if canton_unreachable(&e) {
+            ApiError::BadGateway(error)
         } else {
-            HttpResponse::BadRequest().json(ErrorResponse { error })
-        };
+            ApiError::BadRequest(error)
+        });
     }
-    let rotation = match rotation_baseline(&data.config, &data.db, &party, &members).await {
-        Ok(rotation) => rotation,
-        Err(e) => {
-            return HttpResponse::Conflict().json(ErrorResponse {
-                error: format!("{e:#}"),
-            });
-        }
-    };
+    let rotation = rotation_baseline(&data.config, &data.db, &party, &members)
+        .await
+        .map_err(|e| ApiError::Conflict(format!("{e:#}")))?;
     #[cfg(feature = "test-mode")]
     let rotation = match injected_rotated_key().await {
         Some(rotated_key) => RotationBaseline {
@@ -131,35 +131,32 @@ pub async fn start_rotate_key(
         None => rotation,
     };
 
-    let invitees: Vec<CantonId> = match data.db.get_all_peers().await {
-        Ok(peers) => peers
-            .into_iter()
-            .map(|p| p.participant_id)
-            .filter(|p| members.contains(p) && p != data.config.participant_id())
-            .collect(),
-        Err(e) => {
+    let invitees: Vec<CantonId> = data
+        .db
+        .get_all_peers()
+        .await
+        .map_err(|e| {
             tracing::error!("Failed to load peers for rotate-key: {e}");
-            return HttpResponse::InternalServerError().json(ErrorResponse {
-                error: "Failed to load peers".to_string(),
-            });
-        }
-    };
+            ApiError::Internal("Failed to load peers".to_string())
+        })?
+        .into_iter()
+        .map(|p| p.participant_id)
+        .filter(|p| members.contains(p) && p != data.config.participant_id())
+        .collect();
     // Every other member must record the new key. A member that is not a
     // configured peer would keep the old key on record for this node.
     let unreachable = members_missing_from_peers(&members, &invitees, data.config.participant_id());
     if !unreachable.is_empty() {
-        return HttpResponse::Conflict().json(ErrorResponse {
-            error: format!(
-                "Cannot rotate this node's key of {party}: every other member must record the new \
-                 key, but these members are not configured peers: {list}. Add them as peers first",
-                list = unreachable.join(", ")
-            ),
-        });
+        return Err(ApiError::Conflict(format!(
+            "Cannot rotate this node's key of {party}: every other member must record the new \
+             key, but these members are not configured peers: {list}. Add them as peers first",
+            list = unreachable.join(", ")
+        )));
     }
 
     let instance_name = match rotate_key_instance_name(&data.db, &party.prefix).await {
         Ok(name) => name,
-        Err(e) => return instance_name_error(&e),
+        Err(e) => return Err(instance_name_error(&e)),
     };
     let instance = WorkflowInstance::new(
         instance_name.clone(),
@@ -174,116 +171,60 @@ pub async fn start_rotate_key(
         instance_name: instance_name.clone(),
     };
 
-    let _start = match claim_party_for_start(&data, &party).await {
-        Ok(claim) => claim,
-        Err(response) => return response,
-    };
+    let _start = claim_party_for_start(data, &party).await?;
     let health = probe_invitee_health(&data.config, &data.db, &invitees).await;
     let incompatible = incompatible_versions(&health);
     if !incompatible.is_empty() {
-        return HttpResponse::Conflict().json(ErrorResponse {
-            error: format_incompatible_peers(&incompatible),
-        });
+        return Err(ApiError::Conflict(format_incompatible_peers(&incompatible)));
     }
     // An older peer cannot decode the invitation, so the run would stall
     // after the invites went out.
     let lacking = lacking_feature(&health, ROTATE_KEY);
     if !lacking.is_empty() {
-        return HttpResponse::Conflict().json(ErrorResponse {
-            error: format_peers_lacking_rotate_key(&lacking),
-        });
+        return Err(ApiError::Conflict(format_peers_lacking_rotate_key(
+            &lacking,
+        )));
     }
-    if let Err(resp) = register_and_persist(
-        &data,
+    register_and_persist(
+        data,
         &instance,
         RotateKeyStep::WaitingForPeers,
         &rotate_config,
         &invitees,
         Some(party.clone()),
     )
-    .await
-    {
-        return resp;
-    }
+    .await?;
 
     let state = &instance.http;
     *state.invited_peers.write().await = invitees.clone();
 
-    let config = data.config.clone();
-    let db = data.db.clone();
-    let state_clone = instance.http.clone();
-    let instance_for_coord = instance.clone();
-    let kind = instance.kind;
-    let workflows = data.workflows.clone();
-    let last_seen = data.last_seen.clone();
-    let instance_for_task = instance_name.clone();
-
-    // abort_handle/status/error are flipped under simultaneously-held locks —
-    // see start_dars for the cancel-race rationale.
-    let mut abort_guard = state.abort_handle.lock().await;
-    let mut status_guard = state.status.write().await;
-    let mut error_guard = state.error.write().await;
-
-    let join_handle = tokio::spawn(async move {
-        let _workflow_guard = WorkflowGuard::new(workflows, instance_for_task.clone());
-
-        if let Err(e) = send_rotate_key_invites(&config, &db, &rotate_config, &invitees).await {
-            tracing::error!("Failed to send rotate-key invites: {e}");
-            let msg = format!("Failed to send invites: {e}");
-            mark_run_failed(&db, kind, &instance_for_task, &msg).await;
-            *state_clone.status.write().await = WorkflowProgress::Failed;
-            *state_clone.error.write().await = Some(msg);
-            return;
-        }
-
-        // Give peers time to start their peer workflows
-        tokio::time::sleep(Duration::from_secs(2)).await;
-
-        let result = workflow::start_coordinator(
-            config,
-            db.clone(),
-            workflow::WorkflowType::RotateKey,
-            None, // No onboarding config
-            None, // No kick config
-            None, // No contracts config
-            None, // No dars config
-            None, // No add-party config
-            None, // No change-threshold config
-            Some(rotate_config),
-            None, // No auth registry for rotate-key
-            last_seen,
-            instance_for_coord,
+    let invites = {
+        let config = data.config.clone();
+        let db = data.db.clone();
+        let rotate_config = rotate_config.clone();
+        Box::pin(
+            async move { send_rotate_key_invites(&config, &db, &rotate_config, &invitees).await },
         )
-        .await;
+    };
+    launch_coordinator(
+        data,
+        &instance,
+        CoordinatorRequest::RotateKey(rotate_config),
+        None,
+        invites,
+        RunEnd {
+            order: StatusOrder::RowFirstLockingEachAlone,
+            log: run_log!(),
+            after_success: None,
+        },
+    )
+    .await;
 
-        // Durable row first, in-memory status second: see start_change_threshold.
-        match result {
-            Ok(_) => {
-                mark_run_completed(&db, kind, &instance_for_task).await;
-                *state_clone.status.write().await = WorkflowProgress::Completed;
-                tracing::info!("Rotate-key workflow completed successfully");
-            }
-            Err(e) => {
-                let msg = format!("{e}");
-                mark_run_failed(&db, kind, &instance_for_task, &msg).await;
-                *state_clone.status.write().await = WorkflowProgress::Failed;
-                *state_clone.error.write().await = Some(msg);
-                tracing::error!("Rotate-key workflow failed: {e}");
-            }
-        }
-    });
-    *abort_guard = Some(join_handle.abort_handle());
-    *status_guard = WorkflowProgress::InProgress;
-    *error_guard = None;
-    drop(error_guard);
-    drop(status_guard);
-    drop(abort_guard);
-
-    HttpResponse::Accepted().json(WorkflowResponse {
+    Ok(HttpResponse::Accepted().json(WorkflowResponse {
         status: WorkflowProgress::InProgress,
         message: "Rotate-key workflow started".to_string(),
         instance_name,
-    })
+    }))
 }
 
 /// Get the current status of the rotate-key workflow
@@ -431,18 +372,15 @@ async fn rotation_baseline(
     })
 }
 
-/// Send rotate-key invites over Noise to every other member.
-async fn send_rotate_key_invites(
-    config: &NodeConfig,
-    db: &SqlitePool,
+/// The rotate-key invite. Its member set is the invitees and then this
+/// node.
+pub(super) fn rotate_key_invite(
+    coordinator: &CantonId,
     rotate_config: &workflow::RotateKeyConfig,
     invitees: &[CantonId],
-) -> Result {
-    let network_config = NetworkConfig::from_peers(db.get_all_peers().await?);
-    let keypair = NoiseKeypair::from_file(&config.key_file_path()).await?;
-
+) -> Result<Message> {
     let mut participants = invitees.to_vec();
-    participants.push(config.participant_id().clone());
+    participants.push(coordinator.clone());
     let payload = RotateKeyInvitePayload {
         dec_party_id: rotate_config.decentralized_party_id.clone(),
         rotated_key: rotate_config.rotated_key.to_string(),
@@ -451,46 +389,34 @@ async fn send_rotate_key_invites(
         participants,
         workflow_instance: Some(rotate_config.instance_name.clone()),
     };
-    let invite_message = Message::new(
+    Ok(Message::new(
         MessageType::InviteRotateKey,
         serde_json::to_vec(&payload).context("encode RotateKeyInvitePayload")?,
-    );
+    ))
+}
 
-    let invitee_set: HashSet<&CantonId> = invitees.iter().collect();
-    for peer in &network_config.peers {
-        if !invitee_set.contains(&peer.participant_id) {
-            continue;
-        }
-        let peer_pub_key = match parse_public_key(&peer.public_key) {
-            Ok(pk) => pk,
-            Err(e) => {
-                tracing::warn!(
-                    "Skipping rotate-key invite to {} - invalid public key: {e}",
-                    peer.participant_id
-                );
-                continue;
-            }
-        };
-        let psk = keypair.derive_psk(&peer_pub_key);
-        let identity = config.participant_id().to_string();
-        tracing::info!("Sending rotate-key invite to {}", peer.participant_id);
-        match send_noise_message(
-            &peer.address,
-            peer.port,
-            &psk,
-            identity.as_bytes(),
-            &invite_message,
-        )
-        .await
-        {
-            Ok(response) => interpret_invite_reply(&peer.participant_id, "rotate-key", &response)?,
-            Err(e) => tracing::error!(
-                "Failed to send rotate-key invite to {}: {e}",
-                peer.participant_id
-            ),
-        }
-    }
-    Ok(())
+/// Send rotate-key invites over Noise to every other member.
+async fn send_rotate_key_invites(
+    config: &NodeConfig,
+    db: &SqlitePool,
+    rotate_config: &workflow::RotateKeyConfig,
+    invitees: &[CantonId],
+) -> Result {
+    send_invites(
+        config,
+        db,
+        Recipients::Members(invitees),
+        InviteLabels {
+            kind: "rotate-key",
+            skip: "rotate-key ",
+            failed: "rotate-key ",
+            address: false,
+            empty_key_warning: false,
+        },
+        invite_log!(),
+        || rotate_key_invite(config.participant_id(), rotate_config, invitees),
+    )
+    .await
 }
 
 /// Operator-facing 409 message naming each peer that cannot take part in a
@@ -741,5 +667,341 @@ mod tests {
         let unreachable = anyhow::Error::from(tonic::Status::unavailable("connection refused"))
             .context("listing the vault's keys");
         assert!(canton_unreachable(&unreachable));
+    }
+}
+
+#[cfg(test)]
+mod start_rotate_key_tests {
+    //! Pins every answer `POST /rotate-key` gives before it starts a run:
+    //! the status code, the headers and the exact JSON error body. A fake
+    //! Canton admin API serves the vault and the party's topology.
+
+    use std::sync::Arc;
+
+    use actix_web::http::StatusCode;
+    use canton_proto_rs::com::digitalasset::canton::{
+        crypto::v30::SigningKeysWithThreshold,
+        protocol::v30::{
+            PartyToParticipant, enums::ParticipantPermission,
+            party_to_participant::HostingParticipant,
+        },
+    };
+    use serde_json::json;
+
+    use super::super::test_support::{
+        Answer, TestNode, break_table, cache_hosted_party, closed_port, in_progress_run,
+        insert_peers, insert_run, peer, pid, post_as, post_as_admin, refuse_run_writes, test_node,
+    };
+    use super::*;
+    use crate::{
+        db::MIGRATOR,
+        signing::{
+            custody::SoftwareKeys,
+            fake_admin_api::{self, FakeAdminApi, VaultKey},
+        },
+    };
+
+    type Result<T = ()> = anyhow::Result<T>;
+
+    /// A node `pid(1)` whose admin API is a fake Canton that holds this
+    /// node's KMS key for party `pid(9)`. The party is hosted on the chain
+    /// by `pid(1)` and `pid(2)`, and the cache names `cached` as its hosts.
+    /// The fake and the node's files live as long as the returned values.
+    struct RotationNode {
+        data: web::Data<AppState>,
+        _fake: FakeAdminApi,
+        _files: fake_admin_api::TestNode,
+    }
+
+    async fn rotation_node(pool: SqlitePool, cached: &[CantonId]) -> Result<RotationNode> {
+        let party = pid(9)?;
+        let daml = VaultKey::kms("party-daml-transactions", 2)?;
+        let fake =
+            FakeAdminApi::start(vec![VaultKey::kms("participant", 1)?, daml.clone()]).await?;
+        let mut files = fake.node(SoftwareKeys::Refused, false).await?;
+        files.config.node.participant_id = Some(pid(1)?);
+        tokio::fs::create_dir_all(files.config.data_dir()).await?;
+        crate::noise::NoiseKeypair::generate()
+            .save_to_file(files.config.key_file_path())
+            .await?;
+        files.record_daml_key(&pool, &party, &daml).await?;
+        let other = VaultKey::kms("other-daml-transactions", 3)?;
+        fake.publish_p2p(
+            1,
+            PartyToParticipant {
+                party: party.to_string(),
+                threshold: 1,
+                participants: [pid(1)?, pid(2)?]
+                    .iter()
+                    .map(|id| HostingParticipant {
+                        participant_uid: id.to_string(),
+                        permission: ParticipantPermission::Confirmation as i32,
+                        onboarding: None,
+                    })
+                    .collect(),
+                party_signing_keys: Some(SigningKeysWithThreshold {
+                    keys: vec![daml.public_key.clone(), other.public_key],
+                    threshold: 1,
+                }),
+            },
+        );
+        let hosts: Vec<(&CantonId, Option<&str>)> = cached.iter().map(|id| (id, None)).collect();
+        cache_hosted_party(&pool, &party, 1, &hosts, &[]).await?;
+        let state = Arc::try_unwrap(AppState::for_test(None).await?.into_inner())
+            .map_err(|_| anyhow::anyhow!("a fresh test state has one owner"))?;
+        let data = web::Data::new(AppState {
+            db: pool,
+            config: files.config.clone(),
+            ..state
+        });
+        Ok(RotationNode {
+            data,
+            _fake: fake,
+            _files: files,
+        })
+    }
+
+    /// As [`rotation_node`], with the chain's hosts cached and `pid(2)` a
+    /// peer, whose Noise key parses only if `reachable_key`.
+    async fn ready_node(pool: SqlitePool, reachable_key: bool) -> Result<RotationNode> {
+        insert_peers(&pool, &[peer(&pid(2)?, closed_port()?, reachable_key)]).await?;
+        rotation_node(pool, &[pid(1)?, pid(2)?]).await
+    }
+
+    fn request() -> Result<serde_json::Value> {
+        Ok(json!({ "decentralized_party_id": pid(9)?.to_string() }))
+    }
+
+    async fn rotate(data: &web::Data<AppState>) -> Result<Answer> {
+        Ok(post_as_admin(data, start_rotate_key, "/rotate-key", request()?).await)
+    }
+
+    /// A node on closed Canton ports with `members` cached as the hosts.
+    async fn plain_node(pool: SqlitePool, members: &[CantonId]) -> Result<TestNode> {
+        let hosts: Vec<(&CantonId, Option<&str>)> = members.iter().map(|id| (id, None)).collect();
+        cache_hosted_party(&pool, &pid(9)?, 1, &hosts, &[]).await?;
+        test_node(pool, &pid(1)?).await
+    }
+
+    #[sqlx::test(migrator = "MIGRATOR")]
+    async fn an_anonymous_caller_is_unauthorized(pool: SqlitePool) -> Result {
+        let node = plain_node(pool, &[pid(1)?, pid(2)?]).await?;
+        post_as(
+            &node.data,
+            start_rotate_key,
+            "/rotate-key",
+            request()?,
+            None,
+        )
+        .await
+        .assert_error(StatusCode::UNAUTHORIZED, "authentication required");
+        Ok(())
+    }
+
+    #[sqlx::test(migrator = "MIGRATOR")]
+    async fn a_failed_member_read_answers_500(pool: SqlitePool) -> Result {
+        let node = plain_node(pool.clone(), &[pid(1)?, pid(2)?]).await?;
+        break_table(&pool, "dec_party_participant").await?;
+        rotate(&node.data).await?.assert_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "Failed to load decentralized party members",
+        );
+        Ok(())
+    }
+
+    #[sqlx::test(migrator = "MIGRATOR")]
+    async fn a_party_without_cached_members_is_a_conflict(pool: SqlitePool) -> Result {
+        let node = test_node(pool, &pid(1)?).await?;
+        let party = pid(9)?;
+        rotate(&node.data).await?.assert_error(
+            StatusCode::CONFLICT,
+            &format!(
+                "No cached membership for {party}. Try refreshing /decentralized-parties first."
+            ),
+        );
+        Ok(())
+    }
+
+    #[sqlx::test(migrator = "MIGRATOR")]
+    async fn a_node_that_does_not_host_the_party_is_a_bad_request(pool: SqlitePool) -> Result {
+        let node = plain_node(pool, &[pid(2)?, pid(3)?]).await?;
+        let party = pid(9)?;
+        rotate(&node.data).await?.assert_error(
+            StatusCode::BAD_REQUEST,
+            &format!("This node does not host {party}, so it holds no Daml key of it to rotate"),
+        );
+        Ok(())
+    }
+
+    #[sqlx::test(migrator = "MIGRATOR")]
+    async fn a_lone_member_is_a_bad_request(pool: SqlitePool) -> Result {
+        let node = plain_node(pool, &[pid(1)?]).await?;
+        let party = pid(9)?;
+        rotate(&node.data).await?.assert_error(
+            StatusCode::BAD_REQUEST,
+            &format!("Cannot rotate a key of {party}: it has only one member"),
+        );
+        Ok(())
+    }
+
+    #[sqlx::test(migrator = "MIGRATOR")]
+    async fn an_unreachable_canton_is_a_bad_gateway(pool: SqlitePool) -> Result {
+        let node = plain_node(pool.clone(), &[pid(1)?, pid(2)?]).await?;
+        let error = require_kms_for_rotation(&node.data.config, &pool)
+            .await
+            .err()
+            .ok_or_else(|| anyhow::anyhow!("a closed admin port must fail the check"))?;
+        assert!(canton_unreachable(&error), "{error:#}");
+        rotate(&node.data)
+            .await?
+            .assert_error(StatusCode::BAD_GATEWAY, &format!("{error:#}"));
+        Ok(())
+    }
+
+    #[sqlx::test(migrator = "MIGRATOR")]
+    async fn a_participant_without_kms_is_a_bad_request(pool: SqlitePool) -> Result {
+        let fake = FakeAdminApi::start(vec![VaultKey::software("participant", 1)]).await?;
+        let mut files = fake.node(SoftwareKeys::Refused, false).await?;
+        files.config.node.participant_id = Some(pid(1)?);
+        let node = plain_node(pool.clone(), &[pid(1)?, pid(2)?]).await?;
+        let state = Arc::try_unwrap(AppState::for_test(None).await?.into_inner())
+            .map_err(|_| anyhow::anyhow!("a fresh test state has one owner"))?;
+        let data = web::Data::new(AppState {
+            db: pool.clone(),
+            config: files.config.clone(),
+            ..state
+        });
+        drop(node);
+        let error = require_kms_for_rotation(&data.config, &pool)
+            .await
+            .err()
+            .ok_or_else(|| anyhow::anyhow!("a software vault must fail the check"))?;
+        assert!(!canton_unreachable(&error), "{error:#}");
+        rotate(&data)
+            .await?
+            .assert_error(StatusCode::BAD_REQUEST, &format!("{error:#}"));
+        Ok(())
+    }
+
+    #[sqlx::test(migrator = "MIGRATOR")]
+    async fn a_cache_that_differs_from_the_chain_is_a_conflict(pool: SqlitePool) -> Result {
+        let node = rotation_node(pool, &[pid(1)?, pid(3)?]).await?;
+        let (party, p1, p2, p3) = (pid(9)?, pid(1)?, pid(2)?, pid(3)?);
+        rotate(&node.data).await?.assert_error(
+            StatusCode::CONFLICT,
+            &format!(
+                "This node's cached members of {party} differ from the chain (cache \
+                 {{\"{p1}\", \"{p3}\"}}, chain {{\"{p1}\", \"{p2}\"}}). Refresh \
+                 /decentralized-parties and retry"
+            ),
+        );
+        Ok(())
+    }
+
+    #[sqlx::test(migrator = "MIGRATOR")]
+    async fn a_failed_peer_read_answers_500(pool: SqlitePool) -> Result {
+        let node = ready_node(pool.clone(), false).await?;
+        break_table(&pool, "peers").await?;
+        rotate(&node.data)
+            .await?
+            .assert_error(StatusCode::INTERNAL_SERVER_ERROR, "Failed to load peers");
+        Ok(())
+    }
+
+    #[sqlx::test(migrator = "MIGRATOR")]
+    async fn a_member_that_is_not_a_peer_is_a_conflict(pool: SqlitePool) -> Result {
+        let node = rotation_node(pool, &[pid(1)?, pid(2)?]).await?;
+        let (party, p2) = (pid(9)?, pid(2)?);
+        rotate(&node.data).await?.assert_error(
+            StatusCode::CONFLICT,
+            &format!(
+                "Cannot rotate this node's key of {party}: every other member must record the \
+                 new key, but these members are not configured peers: {p2}. Add them as peers \
+                 first"
+            ),
+        );
+        Ok(())
+    }
+
+    #[sqlx::test(migrator = "MIGRATOR")]
+    async fn a_party_with_a_run_in_flight_is_a_conflict(pool: SqlitePool) -> Result {
+        let party = pid(9)?;
+        let node = ready_node(pool.clone(), false).await?;
+        insert_run(&pool, &in_progress_run("busy-run", &party)).await?;
+        rotate(&node.data).await?.assert_error(
+            StatusCode::CONFLICT,
+            &format!(
+                "Party {party} already has a Contracts workflow in flight (run busy-run); \
+                 wait for it to finish or cancel it from its coordinator"
+            ),
+        );
+        Ok(())
+    }
+
+    #[sqlx::test(migrator = "MIGRATOR")]
+    async fn a_party_another_request_is_starting_is_a_conflict(pool: SqlitePool) -> Result {
+        let party = pid(9)?;
+        let node = ready_node(pool, false).await?;
+        let _claim = node
+            .data
+            .workflows
+            .claim_start(&party)
+            .ok_or_else(|| anyhow::anyhow!("a fresh registry has no claims"))?;
+        rotate(&node.data).await?.assert_error(
+            StatusCode::CONFLICT,
+            &format!(
+                "Another request is starting a workflow for {party}; retry once it has started"
+            ),
+        );
+        Ok(())
+    }
+
+    #[sqlx::test(migrator = "MIGRATOR")]
+    async fn an_unverifiable_invitee_is_a_conflict(pool: SqlitePool) -> Result {
+        let node = ready_node(pool.clone(), true).await?;
+        let probe = probe_invitee_health(&node.data.config, &pool, &[pid(2)?]).await;
+        let expected = format_incompatible_peers(&incompatible_versions(&probe));
+        assert!(expected.contains(&pid(2)?.to_string()), "{expected}");
+        rotate(&node.data)
+            .await?
+            .assert_error(StatusCode::CONFLICT, &expected);
+        Ok(())
+    }
+
+    #[sqlx::test(migrator = "MIGRATOR")]
+    async fn a_failed_run_write_is_a_conflict_and_leaves_no_run(pool: SqlitePool) -> Result {
+        let node = ready_node(pool.clone(), false).await?;
+        refuse_run_writes(&pool).await?;
+        let answer = rotate(&node.data).await?;
+        assert_eq!(answer.status, StatusCode::CONFLICT, "{}", answer.body);
+        assert_eq!(answer.content_type.as_deref(), Some("application/json"));
+        let body = answer.json()?;
+        let error = body["error"].as_str().unwrap_or_default();
+        assert!(
+            error.starts_with("Failed to start rotate-key workflow: ")
+                && error.contains("workflow_runs"),
+            "{error}"
+        );
+        assert_eq!(body.as_object().map(|o| o.len()), Some(1), "{body}");
+        assert!(node.data.workflows.snapshot().is_empty());
+        Ok(())
+    }
+
+    #[sqlx::test(migrator = "MIGRATOR")]
+    async fn a_valid_rotation_is_accepted(pool: SqlitePool) -> Result {
+        let node = ready_node(pool, false).await?;
+        let answer = rotate(&node.data).await?;
+        assert_eq!(answer.status, StatusCode::ACCEPTED, "{}", answer.body);
+        assert_eq!(answer.content_type.as_deref(), Some("application/json"));
+        let body = answer.json()?;
+        let instance = body["instance_name"].as_str().unwrap_or_default();
+        assert!(instance.starts_with("validator-9-rotate-key-"), "{body}");
+        assert_eq!(
+            answer.body,
+            format!(
+                r#"{{"status":"inprogress","message":"Rotate-key workflow started","instance_name":"{instance}"}}"#
+            )
+        );
+        Ok(())
     }
 }

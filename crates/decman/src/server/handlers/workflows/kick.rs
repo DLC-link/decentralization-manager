@@ -1,6 +1,6 @@
 //! The kick workflow: start, status and invites.
 
-use std::{collections::HashSet, time::Duration};
+use std::collections::HashSet;
 
 use actix_web::{HttpRequest, HttpResponse, Responder, get, post, web};
 use anyhow::Context;
@@ -8,16 +8,17 @@ use sqlx::SqlitePool;
 
 use crate::{
     canton_id::CantonId,
-    config::{NetworkConfig, NodeConfig},
+    config::NodeConfig,
     consts::OWNER_ONLY_KICK,
     db::schema::SchemaRead,
     error::Result,
-    noise::{Message, MessageType, NoiseKeypair, parse_public_key, send_noise_message},
+    noise::{Message, MessageType},
     server::{
         AppState,
+        error::ApiError,
         middleware::require_admin,
         types::{
-            ErrorResponse, KickInvitePayload, KickRequest, KickResponse, KickStatus, WorkflowGuard,
+            ErrorResponse, KickInvitePayload, KickRequest, KickResponse, KickStatus,
             WorkflowInstance, WorkflowKind, WorkflowResponse, WorkflowRole, WorkflowStatusResponse,
         },
     },
@@ -25,6 +26,7 @@ use crate::{
 };
 
 use super::{
+    invites::{InviteLabels, Recipients, invite_log, send_invites},
     kick_signers::{
         KickSigners, check_kick_survivor_keys, kick_key_adoption_refusal, kick_key_check_failure,
         kick_quorum_refusal, kick_signers,
@@ -33,15 +35,12 @@ use super::{
         cached_confirmation_threshold, cached_namespace_threshold, kick_threshold_bound,
         party_member_count, resolve_kick_target,
     },
-    onboarding::interpret_invite_reply,
+    launch::{CoordinatorRequest, RunEnd, StatusOrder, launch_coordinator, run_log},
     preflight::{
         claim_party_for_start, format_incompatible_peers, format_peers_lacking_owner_only_kick,
         incompatible_versions, lacking_feature, probe_invitee_health,
     },
-    runs::{
-        fresh_instance_name, instance_name_error, kind_status, mark_run_completed, mark_run_failed,
-        register_and_persist,
-    },
+    runs::{fresh_instance_name, instance_name_error, kind_status, register_and_persist},
 };
 
 /// Start a kick workflow to remove a participant from a decentralized party
@@ -65,7 +64,17 @@ pub async fn start_kick(
     if let Err(resp) = require_admin(&http_req, data.admin_role.as_deref()) {
         return resp;
     }
+    start_kick_run(&data, &body)
+        .await
+        .unwrap_or_else(ApiError::into_response)
+}
 
+/// Check a kick request against the cached party and the peers, then
+/// register the run and start it.
+async fn start_kick_run(
+    data: &web::Data<AppState>,
+    body: &KickRequest,
+) -> std::result::Result<HttpResponse, ApiError> {
     tracing::info!(
         "Kick request received: party={}, participant_to_kick={:?}, owner_key={:?}, \
          threshold={}",
@@ -81,64 +90,46 @@ pub async fn start_kick(
     let self_id = data.config.participant_id().clone();
 
     if body.participant_id.as_ref() == Some(&self_id) {
-        return HttpResponse::BadRequest().json(ErrorResponse {
-            error: "Cannot kick yourself".to_string(),
-        });
+        return Err(ApiError::BadRequest("Cannot kick yourself".to_string()));
     }
 
-    let member_rows = match data
+    let member_rows = data
         .db
         .get_dec_party_participants(&decentralized_party_id)
         .await
-    {
-        Ok(rows) => rows,
-        Err(e) => {
+        .map_err(|e| {
             tracing::error!("Failed to load dec party participants for kick: {e}");
-            return HttpResponse::InternalServerError().json(ErrorResponse {
-                error: "Failed to load decentralized party members".to_string(),
-            });
-        }
-    };
-    let owner_rows = match data.db.get_dec_party_owners(&decentralized_party_id).await {
-        Ok(rows) => rows,
-        Err(e) => {
+            ApiError::Internal("Failed to load decentralized party members".to_string())
+        })?;
+    let owner_rows = data
+        .db
+        .get_dec_party_owners(&decentralized_party_id)
+        .await
+        .map_err(|e| {
             tracing::error!("Failed to load dec party owners for kick: {e}");
-            return HttpResponse::InternalServerError().json(ErrorResponse {
-                error: "Failed to load decentralized party owners".to_string(),
-            });
-        }
-    };
+            ApiError::Internal("Failed to load decentralized party owners".to_string())
+        })?;
 
     // The server works out the owner key from the cache rather than taking
     // it from the client, so an empty prefill becomes a clear error.
-    let target = match resolve_kick_target(
+    let target = resolve_kick_target(
         body.participant_id.as_ref(),
         body.owner_key.as_deref(),
         &member_rows,
         &owner_rows,
-    ) {
-        Ok(target) => target,
-        Err(e) => return e.into_response(),
-    };
+    )?;
     if target.participant.as_ref() == Some(&self_id) {
-        return HttpResponse::BadRequest().json(ErrorResponse {
-            error: "Cannot kick yourself".to_string(),
-        });
+        return Err(ApiError::BadRequest("Cannot kick yourself".to_string()));
     }
     // The participant that leaves the hosting mapping, if the member hosts.
     let kicked_host = target.participant.clone().filter(|_| target.hosts);
 
     // The peer list decides which members the kick can invite. A DB error
     // here is fatal, because without it the signer count is unknown.
-    let peers = match data.db.get_all_peers().await {
-        Ok(p) => p,
-        Err(e) => {
-            tracing::error!("Failed to load peers for kick: {e}");
-            return HttpResponse::InternalServerError().json(ErrorResponse {
-                error: "Failed to load peers".to_string(),
-            });
-        }
-    };
+    let peers = data.db.get_all_peers().await.map_err(|e| {
+        tracing::error!("Failed to load peers for kick: {e}");
+        ApiError::Internal("Failed to load peers".to_string())
+    })?;
 
     // Scope the kick to this dec party's actual members, not every peer this
     // node has configured. A party can be a strict subset of the configured
@@ -173,16 +164,12 @@ pub async fn start_kick(
     let peer_ids: HashSet<CantonId> = peers.into_iter().map(|p| p.participant_id).collect();
     let signers = kick_signers(&party_member_ids, &peer_ids, &self_id, kicked_host.as_ref());
     let member_count = party_member_count(&party_member_ids, &self_id);
-    let namespace_threshold =
-        match cached_namespace_threshold(&data.db, &decentralized_party_id).await {
-            Ok(threshold) => threshold,
-            Err(e) => {
-                tracing::error!("Failed to read the cached threshold for kick: {e}");
-                return HttpResponse::InternalServerError().json(ErrorResponse {
-                    error: "Failed to read the party's cached thresholds".to_string(),
-                });
-            }
-        };
+    let namespace_threshold = cached_namespace_threshold(&data.db, &decentralized_party_id)
+        .await
+        .map_err(|e| {
+            tracing::error!("Failed to read the cached threshold for kick: {e}");
+            ApiError::Internal("Failed to read the party's cached thresholds".to_string())
+        })?;
 
     // Only the hosts sign. An owner that hosts nothing cannot be asked, so
     // the namespace threshold in force must be reachable without it.
@@ -190,15 +177,13 @@ pub async fn start_kick(
         && let Some(threshold) = namespace_threshold
         && threshold > member_count
     {
-        return HttpResponse::BadRequest().json(ErrorResponse {
-            error: format!(
-                "Cannot kick owner key {key}: the party's namespace threshold is \
-                 {threshold}, but only its {member_count} hosting members can sign. \
-                 The owner being removed would have to sign too, and a kick cannot \
-                 ask it",
-                key = target.owner_key
-            ),
-        });
+        return Err(ApiError::BadRequest(format!(
+            "Cannot kick owner key {key}: the party's namespace threshold is \
+             {threshold}, but only its {member_count} hosting members can sign. \
+             The owner being removed would have to sign too, and a kick cannot \
+             ask it",
+            key = target.owner_key
+        )));
     }
 
     // Validate `new_threshold` before persisting anything. Negative or zero
@@ -230,12 +215,10 @@ pub async fn start_kick(
                 owners = owner_rows.len().saturating_sub(1)
             )
         };
-        return HttpResponse::BadRequest().json(ErrorResponse {
-            error: format!(
-                "new_threshold must be between 1 and {max_threshold} ({reason}); got {got}",
-                got = body.new_threshold,
-            ),
-        });
+        return Err(ApiError::BadRequest(format!(
+            "new_threshold must be between 1 and {max_threshold} ({reason}); got {got}",
+            got = body.new_threshold,
+        )));
     }
 
     // The DNS changes first. Its signatures satisfy the current threshold,
@@ -243,7 +226,7 @@ pub async fn start_kick(
     if let Some(error) =
         kick_quorum_refusal(namespace_threshold, body.new_threshold as usize, &signers)
     {
-        return HttpResponse::BadRequest().json(ErrorResponse { error });
+        return Err(ApiError::BadRequest(error));
     }
     if !signers.not_peers.is_empty() {
         tracing::info!(
@@ -258,21 +241,13 @@ pub async fn start_kick(
         );
     }
 
-    let confirmation_threshold = match cached_confirmation_threshold(
-        &data.db,
-        &decentralized_party_id,
-        post_kick_member_count,
-    )
-    .await
-    {
-        Ok(threshold) => threshold,
-        Err(e) => {
-            tracing::error!("Failed to read the cached thresholds for kick: {e}");
-            return HttpResponse::InternalServerError().json(ErrorResponse {
-                error: "Failed to read the party's cached thresholds".to_string(),
-            });
-        }
-    };
+    let confirmation_threshold =
+        cached_confirmation_threshold(&data.db, &decentralized_party_id, post_kick_member_count)
+            .await
+            .map_err(|e| {
+                tracing::error!("Failed to read the cached thresholds for kick: {e}");
+                ApiError::Internal("Failed to read the party's cached thresholds".to_string())
+            })?;
 
     // Fixed before the InProgress flip so a concurrent /kick/cancel cannot
     // observe InProgress while we're still preparing.
@@ -283,7 +258,7 @@ pub async fn start_kick(
     let base = format!("{}-kick", decentralized_party_id.prefix);
     let instance_name = match fresh_instance_name(&data.db, &base).await {
         Ok(name) => name,
-        Err(e) => return instance_name_error(&e),
+        Err(e) => return Err(instance_name_error(&e)),
     };
 
     // Register this run in the shared registry. A duplicate `instance_name`
@@ -310,10 +285,7 @@ pub async fn start_kick(
     // party's topology mutations must not interleave (two kicks, or a kick
     // racing a contracts deployment, conflict at the Canton layer with
     // confusing step failures).
-    let _start = match claim_party_for_start(&data, &decentralized_party_id).await {
-        Ok(claim) => claim,
-        Err(response) => return response,
-    };
+    let _start = claim_party_for_start(data, &decentralized_party_id).await?;
 
     let removed = kick_config.participant_id.as_ref().map_or_else(
         || kick_config.namespace_fingerprint.clone(),
@@ -328,7 +300,7 @@ pub async fn start_kick(
     )
     .await
     {
-        return kick_key_check_failure(&decentralized_party_id, &e);
+        return Err(kick_key_check_failure(&decentralized_party_id, &e));
     }
     match kick_key_adoption_refusal(
         &data.config,
@@ -340,9 +312,9 @@ pub async fn start_kick(
     )
     .await
     {
-        Ok(Some(error)) => return HttpResponse::BadRequest().json(ErrorResponse { error }),
+        Ok(Some(error)) => return Err(ApiError::BadRequest(error)),
         Ok(None) => {}
-        Err(e) => return kick_key_check_failure(&decentralized_party_id, &e),
+        Err(e) => return Err(kick_key_check_failure(&decentralized_party_id, &e)),
     }
 
     // Refuse to invite any peer that can't speak the concurrent-workflows wire
@@ -350,132 +322,59 @@ pub async fn start_kick(
     let health = probe_invitee_health(&data.config, &data.db, &invitees).await;
     let incompatible = incompatible_versions(&health);
     if !incompatible.is_empty() {
-        return HttpResponse::Conflict().json(ErrorResponse {
-            error: format_incompatible_peers(&incompatible),
-        });
+        return Err(ApiError::Conflict(format_incompatible_peers(&incompatible)));
     }
     // An older peer refuses an owner-only kick with an error that does not
     // say why, so the run would fail after the invites went out.
     if !target.hosts {
         let lacking = lacking_feature(&health, OWNER_ONLY_KICK);
         if !lacking.is_empty() {
-            return HttpResponse::Conflict().json(ErrorResponse {
-                error: format_peers_lacking_owner_only_kick(&lacking),
-            });
+            return Err(ApiError::Conflict(format_peers_lacking_owner_only_kick(
+                &lacking,
+            )));
         }
     }
 
     // Register + persist atomically w.r.t. duplicates (registry insert dedups
     // before the upsert; a persist failure unregisters so nothing leaks).
-    if let Err(resp) = register_and_persist(
-        &data,
+    register_and_persist(
+        data,
         &instance,
         KickStep::WaitingForPeers,
         &kick_config,
         &invitees,
         Some(decentralized_party_id.clone()),
     )
-    .await
-    {
-        return resp;
-    }
+    .await?;
 
     *kick_state.invited_peers.write().await = invitees;
 
-    // Spawn the kick workflow in the background
-    let config = data.config.clone();
-    let db = data.db.clone();
-    let kick_state_clone = instance.http.clone();
-    let instance_for_coord = instance.clone();
-    let kind = instance.kind;
-    let workflows = data.workflows.clone();
-    let last_seen = data.last_seen.clone();
-    let instance_for_task = instance_name.clone();
+    // Send kick invites to the surviving party members before starting workflow
+    let invites = {
+        let config = data.config.clone();
+        let db = data.db.clone();
+        let kick_config = kick_config.clone();
+        Box::pin(async move { send_kick_invites(&config, &db, &kick_config, &signers).await })
+    };
+    launch_coordinator(
+        data,
+        &instance,
+        CoordinatorRequest::Kick(kick_config),
+        None,
+        invites,
+        RunEnd {
+            order: StatusOrder::MemoryFirst,
+            log: run_log!(),
+            after_success: None,
+        },
+    )
+    .await;
 
-    // See start_dars below for the rationale: abort_handle, status, and error
-    // are flipped under simultaneously-held locks so a concurrent /kick/cancel
-    // can never observe "status=InProgress + abort_handle=None" and bail.
-    let mut abort_guard = kick_state.abort_handle.lock().await;
-    let mut status_guard = kick_state.status.write().await;
-    let mut error_guard = kick_state.error.write().await;
-
-    let join_handle = tokio::spawn(async move {
-        // Removes this run from the registry on return (success/failure/abort).
-        let _workflow_guard = WorkflowGuard::new(workflows, instance_for_task.clone());
-
-        // Send kick invites to the surviving party members before starting workflow
-        let invite_result = send_kick_invites(&config, &db, &kick_config, &signers).await;
-        if let Err(e) = invite_result {
-            tracing::error!("Failed to send kick invites: {e}");
-            let msg = format!("Failed to send invites: {e}");
-            {
-                let mut status = kick_state_clone.status.write().await;
-                let mut error = kick_state_clone.error.write().await;
-                *status = KickStatus::Failed;
-                *error = Some(msg.clone());
-            }
-            mark_run_failed(&db, kind, &instance_for_task, &msg).await;
-            return;
-        }
-
-        // Give peers time to start their peer workflows
-        tokio::time::sleep(Duration::from_secs(2)).await;
-
-        let result = workflow::start_coordinator(
-            config,
-            db.clone(),
-            workflow::WorkflowType::Kick,
-            None, // No onboarding config
-            Some(kick_config),
-            None, // No contracts config
-            None, // No dars config
-            None, // No add-party config
-            None, // No change-threshold config
-            None, // No rotate-key config
-            None, // No auth registry for kick
-            last_seen,
-            instance_for_coord,
-        )
-        .await;
-
-        // Update in-memory state in tight scopes — never hold the RwLock
-        // across a DB await. /kick/status acquires a read lock to serve
-        // every poll; if a writer holds the lock during the DB write, every
-        // concurrent read blocks for that duration on a slow runner.
-        match result {
-            Ok(_) => {
-                {
-                    let mut status = kick_state_clone.status.write().await;
-                    *status = KickStatus::Completed;
-                }
-                tracing::info!("Kick workflow completed successfully");
-                mark_run_completed(&db, kind, &instance_for_task).await;
-            }
-            Err(e) => {
-                let msg = format!("{e}");
-                {
-                    let mut status = kick_state_clone.status.write().await;
-                    let mut error = kick_state_clone.error.write().await;
-                    *status = KickStatus::Failed;
-                    *error = Some(msg.clone());
-                }
-                tracing::error!("Kick workflow failed: {e}");
-                mark_run_failed(&db, kind, &instance_for_task, &msg).await;
-            }
-        }
-    });
-    *abort_guard = Some(join_handle.abort_handle());
-    *status_guard = KickStatus::InProgress;
-    *error_guard = None;
-    drop(error_guard);
-    drop(status_guard);
-    drop(abort_guard);
-
-    HttpResponse::Accepted().json(KickResponse {
+    Ok(HttpResponse::Accepted().json(KickResponse {
         status: KickStatus::InProgress,
         message: "Kick workflow started".to_string(),
         instance_name,
-    })
+    }))
 }
 
 /// Get the current status of the kick workflow
@@ -518,6 +417,18 @@ fn kick_invite_payload(
     }
 }
 
+/// The kick invite, which pins the surviving host set. Members that are
+/// not peers stay on the topology, so the invite lists them too.
+pub(super) fn kick_invite(
+    kick_config: &workflow::KickConfig,
+    signers: &KickSigners,
+    coordinator: &CantonId,
+) -> Result<Message> {
+    let payload = kick_invite_payload(kick_config, signers, coordinator);
+    let payload_bytes = serde_json::to_vec(&payload).context("encode KickInvitePayload")?;
+    Ok(Message::new(MessageType::InviteKick, payload_bytes))
+}
+
 /// Send kick invites only to the reachable members selected for this run.
 async fn send_kick_invites(
     config: &NodeConfig,
@@ -525,100 +436,33 @@ async fn send_kick_invites(
     kick_config: &workflow::KickConfig,
     signers: &KickSigners,
 ) -> Result {
-    let network_config = NetworkConfig::from_peers(db.get_all_peers().await?);
-    let keypair = NoiseKeypair::from_file(&config.key_file_path()).await?;
-
-    let current_participant_id = config.participant_id();
     let kicked_participant = kick_config.participant_id.as_ref();
-    let invitee_set: HashSet<&CantonId> = signers.invitees.iter().collect();
-    let payload = kick_invite_payload(kick_config, signers, current_participant_id);
-    let payload_bytes = serde_json::to_vec(&payload).context("encode KickInvitePayload")?;
-    let invite_message = Message::new(MessageType::InviteKick, payload_bytes);
-
-    tracing::info!(
-        "Kick invites: self={current_participant_id}, kicked={kicked_participant:?}, \
-         owner key={}",
-        kick_config.namespace_fingerprint
-    );
-
-    for peer in &network_config.peers {
-        tracing::debug!(
-            "Checking peer {}: self_match={}, kicked_match={}",
-            peer.participant_id,
-            peer.participant_id == *current_participant_id,
-            Some(&peer.participant_id) == kicked_participant
-        );
-
-        // Only invite this run's surviving party members (see start_kick). The
-        // self/kicked skips below are now subsumed by this but kept for clarity.
-        if !invitee_set.contains(&peer.participant_id) {
-            continue;
-        }
-
-        // Skip self
-        if peer.participant_id == *current_participant_id {
-            tracing::debug!("Skipping {} - this is self", peer.participant_id);
-            continue;
-        }
-
-        // Skip the peer being kicked (they won't participate in the kick workflow)
-        if Some(&peer.participant_id) == kicked_participant {
+    send_invites(
+        config,
+        db,
+        Recipients::KickSurvivors {
+            invitees: &signers.invitees,
+            kicked: kicked_participant,
+        },
+        InviteLabels {
+            kind: "kick",
+            skip: "",
+            failed: "kick ",
+            address: true,
+            empty_key_warning: true,
+        },
+        invite_log!(),
+        || {
+            let invite_message = kick_invite(kick_config, signers, config.participant_id())?;
             tracing::info!(
-                "Skipping invite to {} - they are being kicked",
-                peer.participant_id
+                "Kick invites: self={}, kicked={kicked_participant:?}, owner key={}",
+                config.participant_id(),
+                kick_config.namespace_fingerprint
             );
-            continue;
-        }
-
-        if peer.public_key.is_empty() {
-            tracing::warn!(
-                "Skipping invite to {} - no public key configured",
-                peer.participant_id
-            );
-            continue;
-        }
-
-        let peer_pub_key = match parse_public_key(&peer.public_key) {
-            Ok(pk) => pk,
-            Err(e) => {
-                tracing::warn!(
-                    "Skipping invite to {} - invalid public key: {e}",
-                    peer.participant_id
-                );
-                continue;
-            }
-        };
-
-        let psk = keypair.derive_psk(&peer_pub_key);
-        // Use participant_id as identity (must match what server expects in peer_keys lookup)
-        let identity = config.participant_id().to_string();
-
-        tracing::info!(
-            "Sending kick invite to {} at {}:{}",
-            peer.participant_id,
-            peer.address,
-            peer.port
-        );
-
-        match send_noise_message(
-            &peer.address,
-            peer.port,
-            &psk,
-            identity.as_bytes(),
-            &invite_message,
-        )
-        .await
-        {
-            Ok(response) => {
-                interpret_invite_reply(&peer.participant_id, "kick", &response)?;
-            }
-            Err(e) => {
-                tracing::error!("Failed to send kick invite to {}: {e}", peer.participant_id);
-            }
-        }
-    }
-
-    Ok(())
+            Ok(invite_message)
+        },
+    )
+    .await
 }
 
 #[cfg(test)]
@@ -1122,6 +966,478 @@ mod tests {
             "{body}"
         );
         assert!(body.contains("namespace threshold is 3"), "{body}");
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod start_kick_tests {
+    //! Pins every answer `POST /kick` gives before it starts a run: the
+    //! status code, the headers and the exact JSON error body.
+
+    use actix_web::http::StatusCode;
+    use serde_json::json;
+
+    use super::super::{
+        preflight::{format_incompatible_peers, incompatible_versions, probe_invitee_health},
+        test_support::{
+            Answer, TestNode, break_table, cache_hosted_party, closed_port, in_progress_run,
+            insert_peers, insert_run, kick_public_key, peer, pid, post_as, post_as_admin,
+            record_signing_keys, refuse_run_writes, test_node,
+        },
+    };
+    use super::*;
+    use crate::{db::MIGRATOR, utils};
+
+    type Result<T = ()> = anyhow::Result<T>;
+
+    /// This node is `pid(1)` and hosts the party `pid(9)` with `pid(2)` and
+    /// `pid(3)`. Each host holds the owner key named after it, and has
+    /// claimed it. Hosts 2 and 3 are this node's peers, without a usable
+    /// Noise key unless `reachable_keys`.
+    async fn three_host_party(pool: SqlitePool, reachable_keys: bool) -> Result<TestNode> {
+        let (p1, p2, p3) = (pid(1)?, pid(2)?, pid(3)?);
+        cache_hosted_party(
+            &pool,
+            &pid(9)?,
+            2,
+            &[(&p1, Some("k1")), (&p2, Some("k2")), (&p3, Some("k3"))],
+            &[("k1", Some(&p1)), ("k2", Some(&p2)), ("k3", Some(&p3))],
+        )
+        .await?;
+        let port = closed_port()?;
+        insert_peers(
+            &pool,
+            &[
+                peer(&p2, port, reachable_keys),
+                peer(&p3, port, reachable_keys),
+            ],
+        )
+        .await?;
+        test_node(pool, &p1).await
+    }
+
+    /// As [`three_host_party`], plus owner key `k4`, claimed by `pid(4)`,
+    /// which hosts nothing. The party's namespace threshold is `threshold`.
+    async fn party_with_an_owner_only_member(pool: SqlitePool, threshold: i64) -> Result<TestNode> {
+        let (p1, p2, p3, p4) = (pid(1)?, pid(2)?, pid(3)?, pid(4)?);
+        cache_hosted_party(
+            &pool,
+            &pid(9)?,
+            threshold,
+            &[(&p1, Some("k1")), (&p2, Some("k2")), (&p3, Some("k3"))],
+            &[
+                ("k1", Some(&p1)),
+                ("k2", Some(&p2)),
+                ("k3", Some(&p3)),
+                ("k4", Some(&p4)),
+            ],
+        )
+        .await?;
+        let port = closed_port()?;
+        insert_peers(&pool, &[peer(&p2, port, false), peer(&p3, port, false)]).await?;
+        test_node(pool, &p1).await
+    }
+
+    /// Record the signing key of each of `hosts` of the party `pid(9)`, so
+    /// the survivor key check passes.
+    async fn record_keys(pool: &SqlitePool, hosts: &[u8]) -> Result {
+        let keys: Vec<(u8, u8)> = hosts.iter().map(|host| (*host, *host)).collect();
+        record_signing_keys(pool, &pid(9)?, &keys).await
+    }
+
+    async fn kick(node: &TestNode, request: serde_json::Value) -> Answer {
+        post_as_admin(&node.data, start_kick, "/kick", request).await
+    }
+
+    fn kick_host(participant: &CantonId, new_threshold: i32) -> Result<serde_json::Value> {
+        Ok(json!({
+            "decentralized_party_id": pid(9)?.to_string(),
+            "participant_id": participant.to_string(),
+            "new_threshold": new_threshold,
+        }))
+    }
+
+    fn kick_owner_key(owner_key: &str, new_threshold: i32) -> Result<serde_json::Value> {
+        Ok(json!({
+            "decentralized_party_id": pid(9)?.to_string(),
+            "owner_key": owner_key,
+            "new_threshold": new_threshold,
+        }))
+    }
+
+    #[sqlx::test(migrator = "MIGRATOR")]
+    async fn an_anonymous_caller_is_unauthorized(pool: SqlitePool) -> Result {
+        let node = three_host_party(pool, false).await?;
+        post_as(
+            &node.data,
+            start_kick,
+            "/kick",
+            kick_host(&pid(2)?, 1)?,
+            None,
+        )
+        .await
+        .assert_error(StatusCode::UNAUTHORIZED, "authentication required");
+        Ok(())
+    }
+
+    #[sqlx::test(migrator = "MIGRATOR")]
+    async fn kicking_this_node_by_participant_is_refused(pool: SqlitePool) -> Result {
+        let node = three_host_party(pool, false).await?;
+        kick(&node, kick_host(&pid(1)?, 1)?)
+            .await
+            .assert_error(StatusCode::BAD_REQUEST, "Cannot kick yourself");
+        Ok(())
+    }
+
+    #[sqlx::test(migrator = "MIGRATOR")]
+    async fn a_failed_member_read_answers_500(pool: SqlitePool) -> Result {
+        let node = three_host_party(pool.clone(), false).await?;
+        break_table(&pool, "dec_party_participant").await?;
+        kick(&node, kick_host(&pid(2)?, 1)?).await.assert_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "Failed to load decentralized party members",
+        );
+        Ok(())
+    }
+
+    #[sqlx::test(migrator = "MIGRATOR")]
+    async fn a_failed_owner_read_answers_500(pool: SqlitePool) -> Result {
+        let node = three_host_party(pool.clone(), false).await?;
+        break_table(&pool, "dec_party_owner").await?;
+        kick(&node, kick_host(&pid(2)?, 1)?).await.assert_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "Failed to load decentralized party owners",
+        );
+        Ok(())
+    }
+
+    #[sqlx::test(migrator = "MIGRATOR")]
+    async fn an_unnamed_member_is_a_bad_request(pool: SqlitePool) -> Result {
+        let node = three_host_party(pool, false).await?;
+        let request = json!({
+            "decentralized_party_id": pid(9)?.to_string(),
+            "new_threshold": 1,
+        });
+        kick(&node, request).await.assert_error(
+            StatusCode::BAD_REQUEST,
+            "Name the member to kick with participant_id, owner_key, or both",
+        );
+        Ok(())
+    }
+
+    #[sqlx::test(migrator = "MIGRATOR")]
+    async fn kicking_this_node_by_owner_key_is_refused(pool: SqlitePool) -> Result {
+        let node = three_host_party(pool, false).await?;
+        kick(&node, kick_owner_key("k1", 1)?)
+            .await
+            .assert_error(StatusCode::BAD_REQUEST, "Cannot kick yourself");
+        Ok(())
+    }
+
+    #[sqlx::test(migrator = "MIGRATOR")]
+    async fn a_failed_peer_read_answers_500(pool: SqlitePool) -> Result {
+        let node = three_host_party(pool.clone(), false).await?;
+        break_table(&pool, "peers").await?;
+        kick(&node, kick_host(&pid(2)?, 1)?)
+            .await
+            .assert_error(StatusCode::INTERNAL_SERVER_ERROR, "Failed to load peers");
+        Ok(())
+    }
+
+    /// The only other member that stays is not a peer, so this node would
+    /// sign alone below the current threshold.
+    #[sqlx::test(migrator = "MIGRATOR")]
+    async fn a_kick_needs_another_co_signer(pool: SqlitePool) -> Result {
+        let (p1, p2, p3) = (pid(1)?, pid(2)?, pid(3)?);
+        cache_hosted_party(
+            &pool,
+            &pid(9)?,
+            2,
+            &[(&p1, Some("k1")), (&p2, Some("k2")), (&p3, Some("k3"))],
+            &[("k1", Some(&p1)), ("k2", Some(&p2)), ("k3", Some(&p3))],
+        )
+        .await?;
+        insert_peers(&pool, &[peer(&p2, closed_port()?, false)]).await?;
+        let node = test_node(pool, &p1).await?;
+        kick(&node, kick_host(&p2, 1)?).await.assert_error(
+            StatusCode::BAD_REQUEST,
+            &format!(
+                "Cannot kick: the party's current namespace threshold is 2. Only this node can \
+                 sign. {p3} is a member of the party but is not a configured peer of this \
+                 node. Add it as a peer, then retry."
+            ),
+        );
+        Ok(())
+    }
+
+    /// No other member stays, so nobody co-signs, although the threshold
+    /// would allow it.
+    #[sqlx::test(migrator = "MIGRATOR")]
+    async fn a_kick_without_any_co_signer_is_a_bad_request(pool: SqlitePool) -> Result {
+        let (p1, p2) = (pid(1)?, pid(2)?);
+        cache_hosted_party(
+            &pool,
+            &pid(9)?,
+            1,
+            &[(&p1, Some("k1")), (&p2, Some("k2"))],
+            &[("k1", Some(&p1)), ("k2", Some(&p2))],
+        )
+        .await?;
+        let node = test_node(pool, &p1).await?;
+        kick(&node, kick_host(&p2, 1)?).await.assert_error(
+            StatusCode::BAD_REQUEST,
+            "Cannot kick: this node has no other hosting member to co-sign the kick.",
+        );
+        Ok(())
+    }
+
+    #[sqlx::test(migrator = "MIGRATOR")]
+    async fn a_participant_outside_the_party_is_a_bad_request(pool: SqlitePool) -> Result {
+        let node = three_host_party(pool, false).await?;
+        let p5 = pid(5)?;
+        kick(&node, kick_host(&p5, 1)?).await.assert_error(
+            StatusCode::BAD_REQUEST,
+            &format!("Cannot kick {p5}: not a member of this decentralized party"),
+        );
+        Ok(())
+    }
+
+    /// The kicked host has no peer entry. A kick never contacts it, so the
+    /// kick starts.
+    #[sqlx::test(migrator = "MIGRATOR")]
+    async fn a_kicked_host_need_not_be_a_peer(pool: SqlitePool) -> Result {
+        let (p1, p2, p3) = (pid(1)?, pid(2)?, pid(3)?);
+        cache_hosted_party(
+            &pool,
+            &pid(9)?,
+            2,
+            &[(&p1, Some("k1")), (&p2, Some("k2")), (&p3, Some("k3"))],
+            &[("k1", Some(&p1)), ("k2", Some(&p2)), ("k3", Some(&p3))],
+        )
+        .await?;
+        insert_peers(&pool, &[peer(&p3, closed_port()?, false)]).await?;
+        record_keys(&pool, &[3]).await?;
+        let node = test_node(pool, &p1).await?;
+        let answer = kick(&node, kick_host(&p2, 1)?).await;
+        assert_eq!(answer.status, StatusCode::ACCEPTED, "{}", answer.body);
+        Ok(())
+    }
+
+    #[sqlx::test(migrator = "MIGRATOR")]
+    async fn a_host_kick_threshold_out_of_range_is_a_bad_request(pool: SqlitePool) -> Result {
+        let node = three_host_party(pool, false).await?;
+        kick(&node, kick_host(&pid(2)?, 3)?).await.assert_error(
+            StatusCode::BAD_REQUEST,
+            "new_threshold must be between 1 and 2 (party member count 3, minus the \
+             participant being kicked); got 3",
+        );
+        Ok(())
+    }
+
+    #[sqlx::test(migrator = "MIGRATOR")]
+    async fn an_owner_kick_threshold_out_of_range_is_a_bad_request(pool: SqlitePool) -> Result {
+        let node = party_with_an_owner_only_member(pool, 2).await?;
+        kick(&node, kick_owner_key("k4", 4)?).await.assert_error(
+            StatusCode::BAD_REQUEST,
+            "new_threshold must be between 1 and 3 (the party keeps its 3 hosts and 3 \
+             owners); got 4",
+        );
+        Ok(())
+    }
+
+    #[sqlx::test(migrator = "MIGRATOR")]
+    async fn an_owner_kick_the_hosts_cannot_sign_is_a_bad_request(pool: SqlitePool) -> Result {
+        let node = party_with_an_owner_only_member(pool, 4).await?;
+        kick(&node, kick_owner_key("k4", 2)?).await.assert_error(
+            StatusCode::BAD_REQUEST,
+            "Cannot kick owner key k4: the party's namespace threshold is 4, but only its 3 \
+             hosting members can sign. The owner being removed would have to sign too, and \
+             a kick cannot ask it",
+        );
+        Ok(())
+    }
+
+    #[sqlx::test(migrator = "MIGRATOR")]
+    async fn an_owner_kick_with_a_failed_threshold_read_answers_500(pool: SqlitePool) -> Result {
+        let node = party_with_an_owner_only_member(pool.clone(), 2).await?;
+        break_table(&pool, "dec_party").await?;
+        kick(&node, kick_owner_key("k4", 2)?).await.assert_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "Failed to read the party's cached thresholds",
+        );
+        Ok(())
+    }
+
+    #[sqlx::test(migrator = "MIGRATOR")]
+    async fn a_host_kick_with_a_failed_threshold_read_answers_500(pool: SqlitePool) -> Result {
+        let node = three_host_party(pool.clone(), false).await?;
+        break_table(&pool, "dec_party").await?;
+        kick(&node, kick_host(&pid(2)?, 1)?).await.assert_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "Failed to read the party's cached thresholds",
+        );
+        Ok(())
+    }
+
+    #[sqlx::test(migrator = "MIGRATOR")]
+    async fn a_party_with_a_run_in_flight_is_a_conflict(pool: SqlitePool) -> Result {
+        let party = pid(9)?;
+        let node = three_host_party(pool.clone(), false).await?;
+        insert_run(&pool, &in_progress_run("busy-run", &party)).await?;
+        kick(&node, kick_host(&pid(2)?, 1)?).await.assert_error(
+            StatusCode::CONFLICT,
+            &format!(
+                "Party {party} already has a Contracts workflow in flight (run busy-run); \
+                 wait for it to finish or cancel it from its coordinator"
+            ),
+        );
+        Ok(())
+    }
+
+    #[sqlx::test(migrator = "MIGRATOR")]
+    async fn a_party_another_request_is_starting_is_a_conflict(pool: SqlitePool) -> Result {
+        let party = pid(9)?;
+        let node = three_host_party(pool, false).await?;
+        let _claim = node
+            .data
+            .workflows
+            .claim_start(&party)
+            .ok_or_else(|| anyhow::anyhow!("a fresh registry has no claims"))?;
+        kick(&node, kick_host(&pid(2)?, 1)?).await.assert_error(
+            StatusCode::CONFLICT,
+            &format!(
+                "Another request is starting a workflow for {party}; retry once it has started"
+            ),
+        );
+        Ok(())
+    }
+
+    #[sqlx::test(migrator = "MIGRATOR")]
+    async fn a_survivor_without_a_recorded_key_is_unavailable(pool: SqlitePool) -> Result {
+        let node = three_host_party(pool, false).await?;
+        let p3 = pid(3)?;
+        kick(&node, kick_host(&pid(2)?, 1)?).await.assert_error(
+            StatusCode::SERVICE_UNAVAILABLE,
+            &format!(
+                "Cannot kick: this node has no record of the signing key of {p3}. The kick \
+                 must keep the key of each member that stays. Refresh /decentralized-parties \
+                 so each peer reports its key, then retry."
+            ),
+        );
+        Ok(())
+    }
+
+    #[sqlx::test(migrator = "MIGRATOR")]
+    async fn two_survivors_with_one_key_are_a_conflict(pool: SqlitePool) -> Result {
+        let party = pid(9)?;
+        let (p2, p3) = (pid(2)?, pid(3)?);
+        cache_hosted_party(
+            &pool,
+            &party,
+            2,
+            &[
+                (&pid(1)?, Some("k1")),
+                (&p2, Some("k2")),
+                (&p3, Some("k3")),
+                (&pid(4)?, Some("k4")),
+            ],
+            &[("k1", None), ("k2", None), ("k3", None), ("k4", None)],
+        )
+        .await?;
+        let port = closed_port()?;
+        insert_peers(&pool, &[peer(&p2, port, false), peer(&p3, port, false)]).await?;
+        record_signing_keys(&pool, &party, &[(2, 2), (3, 2)]).await?;
+        let node = test_node(pool, &pid(1)?).await?;
+        let fingerprint = utils::compute_fingerprint(&kick_public_key(2));
+        kick(&node, kick_host(&pid(4)?, 2)?).await.assert_error(
+            StatusCode::CONFLICT,
+            &format!(
+                "Cannot kick: members {p2} and {p3} both claim signing key {fingerprint}. The \
+                 kick cannot tell which claim is wrong. Check which of the two nodes holds \
+                 that key, then refresh /decentralized-parties."
+            ),
+        );
+        Ok(())
+    }
+
+    /// A member that stays is not a peer, so the kick reads the topology
+    /// for its key. Canton is unreachable.
+    #[sqlx::test(migrator = "MIGRATOR")]
+    async fn an_unreadable_key_adoption_check_is_unavailable(pool: SqlitePool) -> Result {
+        let party = pid(9)?;
+        let (p1, p2, p3, p4) = (pid(1)?, pid(2)?, pid(3)?, pid(4)?);
+        cache_hosted_party(
+            &pool,
+            &party,
+            2,
+            &[
+                (&p1, Some("k1")),
+                (&p2, Some("k2")),
+                (&p3, Some("k3")),
+                (&p4, Some("k4")),
+            ],
+            &[("k1", None), ("k2", None), ("k3", None), ("k4", None)],
+        )
+        .await?;
+        insert_peers(&pool, &[peer(&p2, closed_port()?, false)]).await?;
+        record_keys(&pool, &[2, 3]).await?;
+        let node = test_node(pool, &p1).await?;
+        kick(&node, kick_host(&p4, 2)?).await.assert_error(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "Cannot check the party's signing keys right now. Retry later.",
+        );
+        Ok(())
+    }
+
+    #[sqlx::test(migrator = "MIGRATOR")]
+    async fn an_unverifiable_invitee_is_a_conflict(pool: SqlitePool) -> Result {
+        let node = three_host_party(pool.clone(), true).await?;
+        record_keys(&pool, &[3]).await?;
+        let probe = probe_invitee_health(&node.data.config, &pool, &[pid(3)?]).await;
+        let expected = format_incompatible_peers(&incompatible_versions(&probe));
+        assert!(expected.contains(&pid(3)?.to_string()), "{expected}");
+        kick(&node, kick_host(&pid(2)?, 1)?)
+            .await
+            .assert_error(StatusCode::CONFLICT, &expected);
+        Ok(())
+    }
+
+    #[sqlx::test(migrator = "MIGRATOR")]
+    async fn a_failed_run_write_is_a_conflict_and_leaves_no_run(pool: SqlitePool) -> Result {
+        let node = three_host_party(pool.clone(), false).await?;
+        record_keys(&pool, &[3]).await?;
+        refuse_run_writes(&pool).await?;
+        let answer = kick(&node, kick_host(&pid(2)?, 1)?).await;
+        assert_eq!(answer.status, StatusCode::CONFLICT, "{}", answer.body);
+        assert_eq!(answer.content_type.as_deref(), Some("application/json"));
+        let body = answer.json()?;
+        let error = body["error"].as_str().unwrap_or_default();
+        assert!(
+            error.starts_with("Failed to start kick workflow: ") && error.contains("workflow_runs"),
+            "{error}"
+        );
+        assert_eq!(body.as_object().map(|o| o.len()), Some(1), "{body}");
+        assert!(node.data.workflows.snapshot().is_empty());
+        Ok(())
+    }
+
+    #[sqlx::test(migrator = "MIGRATOR")]
+    async fn a_valid_kick_is_accepted(pool: SqlitePool) -> Result {
+        let node = three_host_party(pool.clone(), false).await?;
+        record_keys(&pool, &[3]).await?;
+        let answer = kick(&node, kick_host(&pid(2)?, 1)?).await;
+        assert_eq!(answer.status, StatusCode::ACCEPTED, "{}", answer.body);
+        assert_eq!(answer.content_type.as_deref(), Some("application/json"));
+        let body = answer.json()?;
+        let instance = body["instance_name"].as_str().unwrap_or_default();
+        assert!(instance.starts_with("validator-9-kick-"), "{body}");
+        assert_eq!(
+            answer.body,
+            format!(
+                r#"{{"status":"inprogress","message":"Kick workflow started","instance_name":"{instance}"}}"#
+            )
+        );
         Ok(())
     }
 }

@@ -5,9 +5,11 @@ mod cancel;
 mod change_threshold;
 mod contracts;
 mod dars;
+mod invites;
 mod kick;
 mod kick_signers;
 mod kick_target;
+mod launch;
 mod listing;
 mod onboarding;
 mod preflight;
@@ -30,11 +32,15 @@ pub use dars::{
     upload_dars_local,
 };
 pub use kick::{get_kick_status, start_kick};
+pub(crate) use launch::{
+    CoordinatorRequest, NodeHandles, RunEnd, RunLog, StatusOrder, TaskStart, run_log,
+    spawn_coordinator_task,
+};
 pub use listing::{dismiss_workflow, list_external_parties, list_workflows, retry_workflow};
 pub use onboarding::{get_onboarding_status, start_onboarding};
 pub(super) use preflight::claim_party_for_start;
 pub use rotate_key::{cancel_rotate_key, get_rotate_key_status, start_rotate_key};
-pub(crate) use runs::{mark_run_completed, mark_run_failed, register_run_metrics};
+pub(crate) use runs::{mark_run_failed, register_run_metrics};
 
 // The onboarding and contracts handlers reach these as `super::…`.
 use super::{Discovery, DiscoveryGate, discover_and_cache};

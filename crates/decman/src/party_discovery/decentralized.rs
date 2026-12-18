@@ -11,8 +11,8 @@ use canton_proto_rs::com::digitalasset::canton::{
     },
     protocol::v30::{DecentralizedNamespaceDefinition, PartyToParticipant},
     topology::admin::v30::{
-        BaseQuery, ListDecentralizedNamespaceDefinitionRequest, ListPartiesRequest,
-        ListPartyToParticipantRequest, StoreId, Synchronizer, base_query, store_id, synchronizer,
+        ListDecentralizedNamespaceDefinitionRequest, ListPartiesRequest,
+        ListPartyToParticipantRequest,
         topology_aggregation_service_client::TopologyAggregationServiceClient,
         topology_manager_read_service_client::TopologyManagerReadServiceClient,
     },
@@ -20,10 +20,10 @@ use canton_proto_rs::com::digitalasset::canton::{
 
 use crate::{
     auth::admin_api::AdminChannel, canton_id::CantonId, config::PartyCredentials, error::Result,
-    utils,
+    utils, workflow::topology,
 };
 
-use super::discovery::bounded_read;
+use super::bounded::bounded_read;
 
 /// Most parties `ListParties` returns for one participant.
 ///
@@ -44,7 +44,7 @@ const MAX_HOSTED_PARTIES: i32 = 5_000;
 /// matches nothing however the store reads it. `ListParties` takes a
 /// participant filter, which is the question discovery actually asks, and
 /// answers with full party IDs the exact-filter path can use.
-pub(super) async fn discover_hosted_party_ids(
+pub(crate) async fn discover_hosted_party_ids(
     aggregation_client: &mut TopologyAggregationServiceClient<AdminChannel>,
     synchronizer_id: &str,
     participant_id: &str,
@@ -160,7 +160,7 @@ fn parties_in_namespaces(
 }
 
 /// This node's namespace signing-key fingerprints, from the local vault.
-pub(super) async fn my_namespace_fingerprints(
+pub(crate) async fn my_namespace_fingerprints(
     vault_client: &mut VaultServiceClient<AdminChannel>,
 ) -> Result<HashSet<String>> {
     let response = bounded_read(
@@ -195,7 +195,7 @@ pub(super) async fn my_namespace_fingerprints(
 /// parties. It goes through the namespaces rather than the parties because a
 /// party is only selectable by an in-memory participant filter, while a
 /// namespace is a store-level predicate.
-pub(super) async fn owned_decentralized_namespaces(
+pub(crate) async fn owned_decentralized_namespaces(
     topology_client: &mut TopologyManagerReadServiceClient<AdminChannel>,
     synchronizer_id: &str,
     my_fingerprints: &HashSet<String>,
@@ -244,7 +244,7 @@ pub(super) async fn owned_decentralized_namespaces(
 /// same owners share one and a namespace-scoped query returns both. Keeping one
 /// party per namespace silently dropped the other, and left a prefix query
 /// answering empty depending on which of them arrived last.
-pub(super) fn pair_namespaces_with_parties(
+pub(crate) fn pair_namespaces_with_parties(
     namespace_definitions: Vec<DecentralizedNamespaceDefinition>,
     parties_by_namespace: &HashMap<String, Vec<PartyToParticipant>>,
     my_fingerprints: &HashSet<String>,
@@ -284,27 +284,17 @@ pub(super) fn pair_namespaces_with_parties(
 /// `filter_party` is the only scalable filter here. Canton splits it on `::`
 /// and compiles both halves into the store query, while `filter_participant`
 /// and `filter_signed_key` are applied in memory after every party has been
-/// loaded. So every caller must pass a party filter: an exact id, or
-/// [`namespace_party_filter`] for a whole namespace.
-pub(super) fn build_party_to_participant_request(
+/// loaded. So the discovery callers pass a party filter: an exact id, or
+/// [`namespace_party_filter`] for a whole namespace. The external-party
+/// listing passes `None`, because it needs every mapping that names this
+/// participant.
+pub(crate) fn build_party_to_participant_request(
     synchronizer_id: &str,
     party_filter: Option<&str>,
     participant_id: &str,
 ) -> ListPartyToParticipantRequest {
     ListPartyToParticipantRequest {
-        base_query: Some(BaseQuery {
-            store: Some(StoreId {
-                store: Some(store_id::Store::Synchronizer(Synchronizer {
-                    kind: Some(synchronizer::Kind::PhysicalId(synchronizer_id.to_string())),
-                })),
-            }),
-            proposals: false,
-            operation: 0,
-            time_query: Some(base_query::TimeQuery::HeadState(())),
-            filter_signed_key: String::new(),
-            protocol_version: None,
-            client_version: None,
-        }),
+        base_query: Some(topology::head_state_query(synchronizer_id)),
         filter_party: party_filter.unwrap_or_default().to_string(),
         filter_participant: participant_id.to_string(),
     }
@@ -317,24 +307,12 @@ pub(super) fn build_party_to_participant_request(
 /// reads one small slice of the topology store rather than all of it: a
 /// synchronizer holds a handful of decentralized namespaces against a
 /// `PartyToParticipant` mapping for every party on it.
-pub(super) fn build_decentralized_namespace_request(
+pub(crate) fn build_decentralized_namespace_request(
     synchronizer_id: &str,
     namespace: &str,
 ) -> ListDecentralizedNamespaceDefinitionRequest {
     ListDecentralizedNamespaceDefinitionRequest {
-        base_query: Some(BaseQuery {
-            store: Some(StoreId {
-                store: Some(store_id::Store::Synchronizer(Synchronizer {
-                    kind: Some(synchronizer::Kind::PhysicalId(synchronizer_id.to_string())),
-                })),
-            }),
-            proposals: false,
-            operation: 0,
-            time_query: Some(base_query::TimeQuery::HeadState(())),
-            filter_signed_key: String::new(),
-            protocol_version: None,
-            client_version: None,
-        }),
+        base_query: Some(topology::head_state_query(synchronizer_id)),
         filter_namespace: namespace.to_string(),
     }
 }
@@ -350,7 +328,7 @@ pub(super) fn build_decentralized_namespace_request(
 /// The validator operator party's credential is skipped. It exists for the
 /// Splice cleanup of an unhost, the party is not decentralized, and as the only
 /// exact filter it would stop the discovery of the parties this node hosts.
-pub(super) fn known_party_filters(
+pub(crate) fn known_party_filters(
     party_credentials: &[PartyCredentials],
     validator_operator_party: Option<&CantonId>,
     workflow_party_ids: impl IntoIterator<Item = String>,
@@ -565,6 +543,19 @@ mod tests {
         let request = build_decentralized_namespace_request("sync::physical", namespace);
 
         assert_eq!(request.filter_namespace, namespace);
+    }
+
+    /// Both discovery requests read the synchronizer's authorized head state,
+    /// the same query every other topology read sends.
+    #[test]
+    fn discovery_requests_read_the_synchronizer_head_state() {
+        let head_state = Some(topology::head_state_query("sync::physical"));
+
+        let party = build_party_to_participant_request("sync::physical", None, "participant::a");
+        let namespace = build_decentralized_namespace_request("sync::physical", "");
+
+        assert_eq!(party.base_query, head_state);
+        assert_eq!(namespace.base_query, head_state);
     }
 
     #[test]
