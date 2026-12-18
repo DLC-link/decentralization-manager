@@ -177,7 +177,9 @@ counts as locked until one minute after its lock's `expiresAt`, which allows
 for clock drift. After that, a send can spend it. Canton Coin unlocks an
 expired holding when a transfer spends it. Other registries may not, so a
 send spends such a holding only when the holdings without a lock do not
-cover the amount. A lock without an `expiresAt` counts as locked.
+cover the amount. A lock without an `expiresAt` counts as locked. A party's
+page shows the totals and the offers to and from the party, once the
+owner's node hosts the party.
 
 A read can be incomplete in three ways: it returns the gateway's limit of
 100 contracts, the node cannot compute some views, or some contracts are
@@ -202,8 +204,8 @@ A send and an accept are transaction requests, as above:
 - An offer from the party stays listed after its `executeBefore`, marked as
   expired. Its sender can still withdraw it, which the dApp cannot do yet.
 
-The dApp keeps one registry for each instrument admin in the browser. It
-reads the admin from the registry's `/registry/metadata/v1/info`.
+The dApp keeps one registry for each instrument admin, on the **Settings**
+page. It reads the admin from the registry's `/registry/metadata/v1/info`.
 Canton Coin's registry is a Splice scan. A registry's server must allow
 calls from the dApp's site. `frontend/src/tokenStandard.ts` holds
 `assetsOf`, `sendFromParty` and `acceptOffer`.
@@ -308,15 +310,17 @@ port and fail if it is taken. `npm run dev` and `npm run build` build the
 WebAssembly module first, into `frontend/src/wasm`.
 
 The Vite dev server proxies the localnet participants' JSON Ledger APIs, so
-the browser needs no CORS to reach a covalidator:
+the browser needs no CORS to reach a covalidator. It also proxies Canton
+Coin's registry:
 
-| Path in the dApp              | Participant  | JSON Ledger API          |
-| ----------------------------- | ------------ | ------------------------ |
-| `/participants/app-provider`  | App provider | `http://localhost:3975`  |
-| `/participants/app-user`      | App user     | `http://localhost:2975`  |
-| `/participants/sv`            | SV           | `http://localhost:4975`  |
+| Path in the dApp             | What it reaches                                              | URL                                                 |
+| ---------------------------- | ------------------------------------------------------------ | --------------------------------------------------- |
+| `/participants/app-provider` | App provider's JSON Ledger API                               | `http://localhost:3975`                             |
+| `/participants/app-user`     | App user's JSON Ledger API                                   | `http://localhost:2975`                             |
+| `/participants/sv`           | SV's JSON Ledger API                                         | `http://localhost:4975`                             |
+| `/registries/localnet`       | Canton Coin's registry, through the app provider's validator | `http://localhost:3903/api/validator/v0/scan-proxy` |
 
-The covalidator form fills in the localnet token. It is the public
+The covalidator and registry forms fill in the localnet token. It is the public
 `ledger-api-user` token from `integration-tests/env.sh`, and it works only on
 a localnet.
 
@@ -360,6 +364,18 @@ the next approval then fails with 403.
    this browser.
 9. Once your node has received the party, approve for each covalidator with
    its stand-in button.
+
+To move Canton Coin as the party:
+
+1. On **Settings**, add a registry. The form fills in the localnet's Canton
+   Coin registry and token.
+2. Send Canton Coin to the party from any wallet. The offer appears on the
+   party's page.
+3. As one owner, choose **Propose to accept** and sign in the wallet.
+4. As another owner, sign the request on the party's page. Then choose
+   **Run on your node**. The party's holdings then show the coin.
+5. Use **Send** on the party's page to propose a transfer from the party.
+   The other owners sign and run it the same way.
 
 **Reset browser data** deletes the covalidators and registries that the dApp
 keeps in this browser, for every tab. The proposals are contracts on the
