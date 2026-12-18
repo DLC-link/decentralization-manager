@@ -1,8 +1,6 @@
-use std::time::{SystemTime, UNIX_EPOCH};
-
 use sqlx::{SqliteConnection, SqliteExecutor, SqlitePool};
 
-use crate::{auth::Principal, canton_id::CantonId, error::Result};
+use crate::{auth::Principal, canton_id::CantonId, error::Result, utils::now_secs};
 
 use super::types::GovernanceType;
 
@@ -238,10 +236,7 @@ async fn try_insert_audit_row<'c>(
     executor: impl SqliteExecutor<'c>,
     row: AuditRow<'_>,
 ) -> sqlx::Result<()> {
-    let now = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_secs() as i64;
+    let now = now_secs();
 
     sqlx::query(
         r"

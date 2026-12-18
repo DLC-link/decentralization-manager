@@ -22,6 +22,7 @@ use crate::{
     error::Result,
     noise::MessageType,
     server::{InvitationAcceptance, WorkflowKind},
+    utils,
     workflow::{
         party_replication::pipe::{ExportSession, PipeBlock},
         storage::WorkflowStorage,
@@ -637,10 +638,7 @@ impl<S: WorkflowStep + 'static> WorkflowState<S> {
     }
 
     async fn persist_step_progress(&self, step: S, completed: Vec<CantonId>) {
-        let updated_at = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map(|d| d.as_secs() as i64)
-            .unwrap_or(0);
+        let updated_at = utils::now_secs();
 
         let mut tx = match self.db.begin_transaction().await {
             Ok(t) => t,

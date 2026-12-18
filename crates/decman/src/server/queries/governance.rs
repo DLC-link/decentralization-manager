@@ -1,9 +1,6 @@
 //! Governance confirmation queue and proposal paging.
 
-use std::{
-    collections::{HashMap, HashSet},
-    time::{SystemTime, UNIX_EPOCH},
-};
+use std::collections::{HashMap, HashSet};
 
 use canton_proto_rs::com::daml::ledger::api::v2::{GetEventsByContractIdRequest, Identifier};
 use decman_lib::catalog::interpret::{
@@ -15,6 +12,7 @@ use crate::{
     config::{NodeConfig, PackageConfig},
     error::Result,
     utils,
+    utils::now_secs,
 };
 
 use crate::server::{
@@ -123,10 +121,7 @@ pub async fn get_governance_confirmations(
     let proposal_infos_complete = proposals_read_ok;
     proposal_infos.extend(batch);
 
-    let now_seconds = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_secs() as i64)
-        .unwrap_or(0);
+    let now_seconds = now_secs();
 
     // With several pages of proposals, no single page proves that a
     // confirmation's proposal is gone. An orphan that cannot be archived must
@@ -825,10 +820,7 @@ pub async fn page_proposal_summaries(
         })
         .await?;
 
-    let now_seconds = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_secs() as i64)
-        .unwrap_or(0);
+    let now_seconds = now_secs();
     let confirmations = read_domain_confirmations(config, party_id, token_for_counts, packages)
         .await
         .map(|(read, _)| read)

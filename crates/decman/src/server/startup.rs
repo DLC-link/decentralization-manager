@@ -1,4 +1,5 @@
-//! Server startup: auth, state, background tasks and routes, and the metrics server.
+//! Server startup: auth, state, background tasks, and the metrics server.
+//! The API route list lives in [`super::routes`].
 
 use std::{
     collections::{HashMap, HashSet},
@@ -14,12 +15,14 @@ use tokio::sync::{Mutex, RwLock, Semaphore, mpsc};
 use utoipa_actix_web::AppExt;
 use utoipa_swagger_ui::SwaggerUi;
 
+use super::routes::api_routes;
+
 use crate::{
     auth::{
         AuthRegistry, JwtValidator, MockAuthRegistry, MockValidator, TokenValidator, WorkflowAuth,
     },
     canton_id::CantonId,
-    config::{Network, NodeConfig},
+    config::{Network, NodeConfig, PartyCredentials},
     db::schema::{SchemaRead, SchemaWrite},
     error::Result,
     server::{
@@ -114,6 +117,69 @@ pub async fn start_server(
     // permissive wildcard token".
     let insecure = config.insecure || cfg!(any(test, feature = "test-mode"));
 
+    log_auth_policy(insecure, admin_role.as_deref());
+
+    let auth = build_auth(
+        &db,
+        &config,
+        insecure,
+        admin_role.as_deref(),
+        jwt_role_claim,
+    )
+    .await?;
+
+    let (app_state, peer_job_receiver) =
+        build_app_state(&db, &config, auth, admin_role, insecure).await;
+
+    recover_after_restart(&app_state).await?;
+
+    spawn_background_tasks(&app_state, peer_job_receiver);
+
+    register_metrics();
+    start_metrics(host, port, &app_state);
+
+    spawn_relay_reaper(&app_state);
+
+    tracing::info!("Starting HTTP server on {host}:{port}");
+    tracing::info!("Frontend available at http://{host}:{port}/");
+
+    let http_keep_alive = Duration::from_secs(config.http_keep_alive_secs);
+    HttpServer::new(move || {
+        let cors = cors_policy(allowed_origin.as_deref());
+
+        let json_config = json_config(MAX_REQUEST_BODY);
+        let payload_config = web::PayloadConfig::default().limit(MAX_REQUEST_BODY);
+
+        // Build app with utoipa-actix-web: each .service() call both registers
+        // the actix route AND collects its OpenAPI path automatically.
+        // No separate path list to maintain.
+        let (app, api) = api_routes(
+            App::new()
+                .into_utoipa_app()
+                .app_data(json_config)
+                .app_data(payload_config)
+                .app_data(app_state.clone()),
+        )
+        .split_for_parts();
+
+        let mut app = app.wrap(AuthMiddleware).wrap(cors);
+        if insecure {
+            app = app
+                .service(SwaggerUi::new("/swagger-ui/{_:.*}").url("/api-docs/openapi.json", api));
+        }
+        app.service(assets::serve_frontend)
+    })
+    .keep_alive(http_keep_alive)
+    .bind((host, port))?
+    .run()
+    .await?;
+
+    Ok(())
+}
+
+/// Log the auth policy this node boots with: insecure or real JWT
+/// validation, and whether an admin role gates the admin endpoints.
+fn log_auth_policy(insecure: bool, admin_role: Option<&str>) {
     if insecure {
         tracing::warn!(
             "INSECURE MODE ENABLED: inbound auth accepts ANY token and Canton auth uses an \
@@ -127,7 +193,7 @@ pub async fn start_server(
     // doesn't quietly lose authorization on multi-user upgrade. With
     // `admin_role = None` (the default since the gating became opt-in),
     // every authenticated caller passes `require_admin`.
-    match admin_role.as_deref() {
+    match admin_role {
         Some(role) if !role.is_empty() => {
             tracing::info!("Admin gate active: requests must carry role '{role}'");
         }
@@ -140,7 +206,26 @@ pub async fn start_server(
             );
         }
     }
+}
 
+/// The node's auth: the stored party credentials, the outbound auth decman
+/// presents to Canton, the inbound token validator, and the HTTP client
+/// they share.
+struct NodeAuth {
+    party_credentials: Arc<RwLock<Vec<PartyCredentials>>>,
+    auth: Arc<RwLock<Option<WorkflowAuth>>>,
+    token_validator: TokenValidator,
+    http_client: reqwest::Client,
+}
+
+/// Load the stored party credentials and build the node's auth from them.
+async fn build_auth(
+    db: &SqlitePool,
+    config: &NodeConfig,
+    insecure: bool,
+    admin_role: Option<&str>,
+    jwt_role_claim: Option<String>,
+) -> Result<NodeAuth> {
     let db_party_creds = db.get_all_party_credentials().await.unwrap_or_else(|e| {
         tracing::warn!("Failed to load party credentials from DB: {e}");
         Vec::new()
@@ -168,8 +253,6 @@ pub async fn start_server(
 
     let auth = Arc::new(RwLock::new(auth));
 
-    // Inbound token validator. Production verifies JWT signatures locally
-    // against the JWKS of any trusted issuer derived from the top-level
     // Single process-wide `reqwest::Client`. Shared by `AppState.http_client`
     // (proxy-style handlers) and the JWT/OIDC validators so all outbound
     // HTTPS traffic goes through the same connection pool / TLS session
@@ -179,12 +262,40 @@ pub async fn start_server(
         .build()
         .expect("reqwest client build");
 
-    // keycloak config plus any `party_credentials` rows. The permissive
-    // `MockValidator` is selected only in insecure mode; production verifies
-    // real JWTs.
-    let token_validator = if insecure {
+    let token_validator = build_token_validator(
+        config,
+        insecure,
+        admin_role,
+        jwt_role_claim,
+        &party_credentials,
+        &http_client,
+    )
+    .await;
+
+    Ok(NodeAuth {
+        party_credentials,
+        auth,
+        token_validator,
+        http_client,
+    })
+}
+
+/// Inbound token validator. Production verifies JWT signatures locally
+/// against the JWKS of any trusted issuer derived from the top-level
+/// keycloak config plus any `party_credentials` rows. The permissive
+/// `MockValidator` is selected only in insecure mode; production verifies
+/// real JWTs.
+async fn build_token_validator(
+    config: &NodeConfig,
+    insecure: bool,
+    admin_role: Option<&str>,
+    jwt_role_claim: Option<String>,
+    party_credentials: &Arc<RwLock<Vec<PartyCredentials>>>,
+    http_client: &reqwest::Client,
+) -> TokenValidator {
+    if insecure {
         TokenValidator::Mock(Arc::new(MockValidator::new(
-            admin_role.clone().unwrap_or_default(),
+            admin_role.unwrap_or_default().to_string(),
         )))
     } else {
         let no_top_level_config = !config.has_top_level_idp();
@@ -211,9 +322,24 @@ pub async fn start_server(
             party_credentials.clone(),
             http_client.clone(),
         )))
-    };
+    }
+}
 
-    let peer_status = Arc::new(RwLock::new(HashMap::new()));
+/// The state every handler shares, and the receiving end of the peer-job
+/// queue. Loads the invitations still pending from before the restart.
+async fn build_app_state(
+    db: &SqlitePool,
+    config: &NodeConfig,
+    auth: NodeAuth,
+    admin_role: Option<String>,
+    insecure: bool,
+) -> (web::Data<AppState>, mpsc::UnboundedReceiver<PeerJob>) {
+    let NodeAuth {
+        party_credentials,
+        auth,
+        token_validator,
+        http_client,
+    } = auth;
     let last_seen: LastSeen = Arc::new(RwLock::new(HashMap::new()));
     let (peer_job_sender, peer_job_receiver) = mpsc::unbounded_channel::<PeerJob>();
     let workflows = WorkflowRegistry::new();
@@ -246,7 +372,7 @@ pub async fn start_server(
         relay_sessions: relay_sessions.clone(),
         workflows: workflows.clone(),
         // "test_mode" here means the permissive/wildcard-token mode; driven by
-        // `--insecure` (or tests). See the `insecure` binding above.
+        // `--insecure` (or tests). See the `insecure` binding in `start_server`.
         test_mode: insecure,
         refreshing_prefixes: Arc::new(RwLock::new(HashSet::new())),
         discovery_permits: Arc::new(Semaphore::new(
@@ -260,14 +386,58 @@ pub async fn start_server(
         tenant_rate_limiter: Default::default(),
     });
 
-    // A coordinator killed while it signed a party proposal leaves that
-    // proposal's temporary topology store on the participant. Sweep them
-    // before any run resumes, because a resumed run creates its own and a
-    // sweep running alongside would drop it (#448). Bounded, so a participant
-    // that is down does not hold up the boot.
+    (app_state, peer_job_receiver)
+}
+
+/// Repair what the last shutdown left behind, then resume its workflow
+/// runs.
+async fn recover_after_restart(app_state: &web::Data<AppState>) -> Result {
+    sweep_leftover_stores(&app_state.config).await;
+    fail_interrupted_purges(&app_state.db).await?;
+
+    // Before anything lists runs: older releases kept a DAR run's bytes in its
+    // config, so every listing loaded them.
+    match workflow::dars::move_inline_dars(&app_state.db).await {
+        Ok(0) => {}
+        Ok(moved) => tracing::info!("Moved the DARs of {moved} run(s) out of their configs"),
+        Err(e) => tracing::warn!("Could not move DARs out of run configs: {e:#}"),
+    }
+
+    // Boot-time workflow recovery. For any `workflow_runs` row that was
+    // InProgress when we shut down, re-spawn the coordinator task (which
+    // resumes at the persisted `current_step` via `WorkflowState::from_persisted`)
+    // or re-enqueue the peer job so the peer listener picks the run back up.
+    recover_in_progress_workflows(
+        app_state.db.clone(),
+        app_state.config.clone(),
+        app_state.workflows.clone(),
+        app_state.peer_job_sender.clone(),
+        app_state.auth.clone(),
+        app_state.last_seen.clone(),
+    )
+    .await;
+    // A DAR run resumed at WaitingForPeers cannot tell whether its invitations
+    // reached the peers, so ask them.
+    tokio::spawn(dar_invitations::reconcile_waiting_runs(
+        app_state.db.clone(),
+        app_state.config.clone(),
+        app_state.workflows.clone(),
+    ));
+
+    Ok(())
+}
+
+/// Drop the temporary topology stores an earlier process left behind.
+///
+/// A coordinator killed while it signed a party proposal leaves that
+/// proposal's temporary topology store on the participant. Sweep them
+/// before any run resumes, because a resumed run creates its own and a
+/// sweep running alongside would drop it (#448). Bounded, so a participant
+/// that is down does not hold up the boot.
+async fn sweep_leftover_stores(config: &NodeConfig) {
     match tokio::time::timeout(
         Duration::from_secs(15),
-        workflow::proposal_store::drop_leftover_stores(&config),
+        workflow::proposal_store::drop_leftover_stores(config),
     )
     .await
     {
@@ -282,11 +452,15 @@ pub async fn start_server(
         ),
         Err(_) => tracing::warn!("Timed out sweeping leftover temporary topology stores"),
     }
+}
 
-    // A purge runs inside this process, so one still marked running was cut
-    // off by the restart and will never record its own outcome. Its row would
-    // block every later purge and workflow start, so decman does not start
-    // until the row is repaired.
+/// Mark the purges a restart interrupted as failed, with their audit rows.
+///
+/// A purge runs inside this process, so one still marked running was cut
+/// off by the restart and will never record its own outcome. Its row would
+/// block every later purge and workflow start, so decman does not start
+/// until the row is repaired.
+async fn fail_interrupted_purges(db: &SqlitePool) -> Result {
     let interrupted = db
         .fail_interrupted_purges(former_parties::INTERRUPTED_PURGE_ERROR)
         .await
@@ -302,7 +476,7 @@ pub async fn start_server(
         match CantonId::parse(party_id) {
             Ok(party) => {
                 audit::log_purge_audit(
-                    &db,
+                    db,
                     audit::PurgeAuditEvent::End(Err(
                         former_parties::INTERRUPTED_PURGE_ERROR.to_string()
                     )),
@@ -314,65 +488,16 @@ pub async fn start_server(
             Err(e) => tracing::warn!("Skipping the audit row of an interrupted purge: {e}"),
         }
     }
+    Ok(())
+}
 
-    // Before anything lists runs: older releases kept a DAR run's bytes in its
-    // config, so every listing loaded them.
-    match workflow::dars::move_inline_dars(&db).await {
-        Ok(0) => {}
-        Ok(moved) => tracing::info!("Moved the DARs of {moved} run(s) out of their configs"),
-        Err(e) => tracing::warn!("Could not move DARs out of run configs: {e:#}"),
-    }
-
-    // Boot-time workflow recovery. For any `workflow_runs` row that was
-    // InProgress when we shut down, re-spawn the coordinator task (which
-    // resumes at the persisted `current_step` via `WorkflowState::from_persisted`)
-    // or re-enqueue the peer job so the peer listener picks the run back up.
-    recover_in_progress_workflows(
-        db.clone(),
-        config.clone(),
-        workflows.clone(),
-        peer_job_sender.clone(),
-        app_state.auth.clone(),
-        last_seen.clone(),
-    )
-    .await;
-    // A DAR run resumed at WaitingForPeers cannot tell whether its invitations
-    // reached the peers, so ask them.
-    tokio::spawn(dar_invitations::reconcile_waiting_runs(
-        db.clone(),
-        config.clone(),
-        workflows.clone(),
-    ));
-
-    // Start heartbeat background task (pings peers, listens for invites, and
-    // routes workflow commands to the matching coordinator run).
-    let heartbeat_config = config.clone();
-    let heartbeat_db = db.clone();
-    let heartbeat_status = peer_status.clone();
-    let heartbeat_last_seen = last_seen.clone();
-    let heartbeat_triggers = WorkflowTriggers {
-        pending_invitations: pending_invitations.clone(),
-        config: config.clone(),
-        peer_chunk_cache: Arc::new(Mutex::new(HashMap::new())),
-        db: db.clone(),
-        party_credentials: party_credentials.clone(),
-        workflows: workflows.clone(),
-        peer_job_sender: peer_job_sender.clone(),
-    };
-    spawn_supervised(
-        "heartbeat",
-        "peer liveness stops updating until this node restarts",
-        async move {
-            run_heartbeat(
-                heartbeat_config,
-                heartbeat_db,
-                heartbeat_status,
-                heartbeat_last_seen,
-                heartbeat_triggers,
-            )
-            .await;
-        },
-    );
+/// Start the tasks that run for the life of the process, and the one-off
+/// party sync.
+fn spawn_background_tasks(
+    app_state: &web::Data<AppState>,
+    peer_job_receiver: mpsc::UnboundedReceiver<PeerJob>,
+) {
+    spawn_heartbeat(app_state);
 
     // Background task: CIP-104 Mode A reward-assignment automation. Clone the
     // existing `web::Data<AppState>` (an Arc) so the loop shares the SAME state —
@@ -386,14 +511,14 @@ pub async fn start_server(
         },
     );
 
-    let custody_config = config.clone();
-    let custody_db = db.clone();
+    let custody_config = app_state.config.clone();
+    let custody_db = app_state.db.clone();
     tokio::spawn(async move {
         crate::signing::custody::log_rule_at_boot(&custody_config, &custody_db).await;
     });
 
-    let key_migration_config = config.clone();
-    let key_migration_db = db.clone();
+    let key_migration_config = app_state.config.clone();
+    let key_migration_db = app_state.db.clone();
     spawn_supervised(
         "party key migration",
         "keys not yet in DecMan's key store stay uncopied until this node restarts",
@@ -415,9 +540,9 @@ pub async fn start_server(
     // Single peer-job listener: drains the queue and spawns one
     // `workflow::start_peer` per accepted / retried / resumed invite, so this
     // node can be a peer in many concurrent workflows at once.
-    let peer_listener_config = config.clone();
-    let peer_listener_db = db.clone();
-    let peer_listener_auth = auth.clone();
+    let peer_listener_config = app_state.config.clone();
+    let peer_listener_db = app_state.db.clone();
+    let peer_listener_auth = app_state.auth.clone();
     spawn_supervised(
         "peer listener",
         "this node accepts no further peer jobs until it restarts",
@@ -432,12 +557,48 @@ pub async fn start_server(
         },
     );
 
-    // Background task: sync decentralized parties from Canton on startup
-    let sync_config = config.clone();
-    let sync_db = db.clone();
+    spawn_startup_sync(app_state);
+}
+
+/// Start the heartbeat background task (pings peers, listens for invites,
+/// and routes workflow commands to the matching coordinator run).
+fn spawn_heartbeat(app_state: &web::Data<AppState>) {
+    let heartbeat_config = app_state.config.clone();
+    let heartbeat_db = app_state.db.clone();
+    let heartbeat_status = Arc::new(RwLock::new(HashMap::new()));
+    let heartbeat_last_seen = app_state.last_seen.clone();
+    let heartbeat_triggers = WorkflowTriggers {
+        pending_invitations: app_state.pending_invitations.clone(),
+        config: app_state.config.clone(),
+        peer_chunk_cache: Arc::new(Mutex::new(HashMap::new())),
+        db: app_state.db.clone(),
+        party_credentials: app_state.party_credentials.clone(),
+        workflows: app_state.workflows.clone(),
+        peer_job_sender: app_state.peer_job_sender.clone(),
+    };
+    spawn_supervised(
+        "heartbeat",
+        "peer liveness stops updating until this node restarts",
+        async move {
+            run_heartbeat(
+                heartbeat_config,
+                heartbeat_db,
+                heartbeat_status,
+                heartbeat_last_seen,
+                heartbeat_triggers,
+            )
+            .await;
+        },
+    );
+}
+
+/// Background task: sync decentralized parties from Canton on startup.
+fn spawn_startup_sync(app_state: &web::Data<AppState>) {
+    let sync_config = app_state.config.clone();
+    let sync_db = app_state.db.clone();
     let sync_auth = app_state.auth.clone();
     let sync_party_creds = app_state.party_credentials.clone();
-    let sync_gate = handlers::DiscoveryGate::of(&app_state);
+    let sync_gate = handlers::DiscoveryGate::of(app_state);
     tokio::spawn(async move {
         // Delay to let Canton stabilize after startup
         tokio::time::sleep(Duration::from_secs(5)).await;
@@ -478,25 +639,34 @@ pub async fn start_server(
             }
         }
     });
+}
 
+/// Register every metric this node reports.
+fn register_metrics() {
     reward_automation::register_metrics();
     node_health::register_metrics();
     handlers::register_run_metrics();
     peer_status::register_metrics();
     handlers::register_governance_metrics();
     governance_poller::register_metrics();
+}
 
-    // Separate from the API server, whose ingress forwards every path. 0 disables it.
+/// Start the metrics server and keep the node-health gauges fresh.
+///
+/// Separate from the API server, whose ingress forwards every path. 0
+/// disables it.
+fn start_metrics(host: &str, api_port: u16, app_state: &web::Data<AppState>) {
+    let config = &app_state.config;
     let metrics_port = config.metrics_port;
     if metrics_port == 0 {
         tracing::info!("Metrics endpoint disabled (metrics_port = 0)");
-    } else if metrics_port == port || metrics_port == config.node.port {
+    } else if metrics_port == api_port || metrics_port == config.node.port {
         // The metrics listener binds first, so racing it against the API or the
         // noise server would let a signal take down governance. It yields the
         // port instead, which is the same rule the bind-failure arm below keeps.
         tracing::error!(
             metrics_port,
-            api_port = port,
+            api_port,
             noise_port = config.node.port,
             "metrics_port collides with another listener; this node reports no metrics"
         );
@@ -542,186 +712,39 @@ pub async fn start_server(
             },
         );
     }
+}
 
-    // A wallet-relayed transfer holds a Canton export stream open on the source
-    // and keeps the joiner off the synchronizer for the duration. A wallet that
-    // vanishes mid-transfer would leave both that way, so idle sessions are
-    // reaped — which fails the import and reconnects the participant.
-    {
-        let sessions = relay_sessions.clone();
-        spawn_supervised(
-            "ACS relay session reaper",
-            "a wallet that abandons a transfer leaves its joiner off the synchronizer",
-            async move {
-                crate::workflow::party_replication::relay::reap_forever(sessions).await;
-            },
-        );
+/// A wallet-relayed transfer holds a Canton export stream open on the source
+/// and keeps the joiner off the synchronizer for the duration. A wallet that
+/// vanishes mid-transfer would leave both that way, so idle sessions are
+/// reaped — which fails the import and reconnects the participant.
+fn spawn_relay_reaper(app_state: &web::Data<AppState>) {
+    let sessions = app_state.relay_sessions.clone();
+    spawn_supervised(
+        "ACS relay session reaper",
+        "a wallet that abandons a transfer leaves its joiner off the synchronizer",
+        async move {
+            crate::workflow::party_replication::relay::reap_forever(sessions).await;
+        },
+    );
+}
+
+/// Frontend is embedded and served from this same origin, so no
+/// cross-origin access is required by default. `Cors::default()` is
+/// same-origin only — tightening the previous `Cors::permissive()`.
+///
+/// For split-origin deployments (reverse proxy, separate dev server,
+/// etc.) the operator can set `--allowed-origin` to permit one
+/// additional origin with credentials.
+fn cors_policy(allowed_origin: Option<&str>) -> Cors {
+    match allowed_origin {
+        Some(origin) => Cors::default()
+            .allowed_origin(origin)
+            .allow_any_method()
+            .allow_any_header()
+            .supports_credentials(),
+        None => Cors::default(),
     }
-
-    tracing::info!("Starting HTTP server on {host}:{port}");
-    tracing::info!("Frontend available at http://{host}:{port}/");
-
-    let http_keep_alive = Duration::from_secs(config.http_keep_alive_secs);
-    HttpServer::new(move || {
-        // Frontend is embedded and served from this same origin, so no
-        // cross-origin access is required by default. `Cors::default()` is
-        // same-origin only — tightening the previous `Cors::permissive()`.
-        //
-        // For split-origin deployments (reverse proxy, separate dev server,
-        // etc.) the operator can set `--allowed-origin` to permit one
-        // additional origin with credentials.
-        let cors = match allowed_origin.as_deref() {
-            Some(origin) => Cors::default()
-                .allowed_origin(origin)
-                .allow_any_method()
-                .allow_any_header()
-                .supports_credentials(),
-            None => Cors::default(),
-        };
-
-        let json_config = json_config(MAX_REQUEST_BODY);
-        let payload_config = web::PayloadConfig::default().limit(MAX_REQUEST_BODY);
-
-        // Build app with utoipa-actix-web: each .service() call both registers
-        // the actix route AND collects its OpenAPI path automatically.
-        // No separate path list to maintain.
-        let (app, api) = App::new()
-            .into_utoipa_app()
-            .app_data(json_config)
-            .app_data(payload_config)
-            .app_data(app_state.clone())
-            .service(handlers::healthz)
-            .service(handlers::get_network_config)
-            .service(handlers::save_network_config)
-            .service(handlers::get_node_config)
-            .service(handlers::get_decentralized_parties)
-            .service(handlers::get_participants_status)
-            .service(handlers::get_node_health)
-            .service(handlers::compare_peer_packages)
-            .service(handlers::get_vetted_packages)
-            .service(handlers::get_expected_versions)
-            .service(handlers::clear_acs_import_quarantine)
-            .service(handlers::list_former_parties)
-            .service(handlers::preview_former_party_purge)
-            .service(handlers::purge_former_party)
-            .service(handlers::reconnect_after_purge)
-            .service(handlers::dismiss_former_party)
-            .service(handlers::start_kick)
-            .service(handlers::get_kick_status)
-            .service(handlers::cancel_kick)
-            .service(handlers::start_add_party)
-            .service(handlers::get_add_party_status)
-            .service(handlers::cancel_add_party)
-            .service(handlers::start_change_threshold)
-            .service(handlers::get_change_threshold_status)
-            .service(handlers::cancel_change_threshold)
-            .service(handlers::start_rotate_key)
-            .service(handlers::get_rotate_key_status)
-            .service(handlers::cancel_rotate_key)
-            .service(handlers::list_external_parties)
-            .service(handlers::unhost_external_party)
-            .service(handlers::preview_unhost_external_party)
-            .service(handlers::get_unhost_audit)
-            .service(handlers::get_tenant_call_audit)
-            .service(handlers::tenant_prepare)
-            .service(handlers::tenant_execute)
-            .service(handlers::tenant_add_hosts_prepare)
-            .service(handlers::tenant_add_hosts_authorize)
-            .service(handlers::tenant_add_hosts_execute)
-            .service(handlers::tenant_add_hosts_stage)
-            .service(handlers::tenant_add_hosts_publish)
-            .service(handlers::tenant_acs_snapshot)
-            .service(handlers::tenant_acs_import)
-            .service(handlers::tenant_threshold_prepare)
-            .service(handlers::tenant_threshold_authorize)
-            .service(handlers::tenant_threshold_execute)
-            .service(handlers::tenant_local_party_adopt_prepare)
-            .service(handlers::tenant_local_party_adopt_execute)
-            .service(handlers::tenant_party_state)
-            .service(handlers::tenant_unhost)
-            .service(handlers::tenant_status)
-            .service(handlers::start_onboarding)
-            .service(handlers::get_onboarding_status)
-            .service(handlers::cancel_onboarding)
-            .service(handlers::start_contracts)
-            .service(handlers::get_contracts_status)
-            .service(handlers::cancel_contracts)
-            .service(handlers::upload_dars_local)
-            .service(handlers::start_dars)
-            .service(handlers::start_dars_for_package)
-            .service(handlers::get_dars_status)
-            .service(handlers::cancel_dars)
-            .service(handlers::list_workflows)
-            .service(handlers::dismiss_workflow)
-            .service(handlers::retry_workflow)
-            .service(handlers::cancel_workflow_instance)
-            .service(handlers::resend_workflow_invitations)
-            .service(handlers::get_key_status)
-            .service(handlers::check_kms_signing)
-            .service(handlers::get_invitations)
-            .service(handlers::list_handled_invitations)
-            .service(handlers::get_invitation_dar)
-            .service(handlers::accept_invitation)
-            .service(handlers::decline_invitation)
-            .service(handlers::get_auth_config)
-            .service(handlers::get_auth_status)
-            .service(handlers::test_auth)
-            .service(handlers::grant_rights)
-            .service(handlers::get_governance)
-            .service(handlers::get_governance_state)
-            .service(handlers::get_proposals_page)
-            .service(handlers::get_known_members)
-            .service(handlers::get_provider_services_handler)
-            .service(handlers::get_user_services_handler)
-            .service(handlers::get_credential_offers_handler)
-            .service(handlers::get_credentials_handler)
-            .service(handlers::get_registrar_service_requests_handler)
-            .service(handlers::get_provider_configurations_handler)
-            .service(handlers::get_block_list_shards_handler)
-            .service(handlers::get_registrar_services_handler)
-            .service(handlers::get_instruments_handler)
-            .service(handlers::get_transfer_instructions_handler)
-            .service(handlers::get_mint_requests_handler)
-            .service(handlers::get_burn_requests_handler)
-            .service(handlers::get_transfer_preapprovals_handler)
-            .service(handlers::get_transfer_factories_handler)
-            .service(handlers::get_holdings_handler)
-            .service(handlers::query_contracts_handler)
-            .service(handlers::get_packages)
-            .service(handlers::propose_action)
-            .service(handlers::confirm_action)
-            .service(handlers::execute_action)
-            .service(handlers::expire_confirmation)
-            .service(handlers::cancel_confirmation)
-            .service(handlers::cancel_proposal)
-            .service(handlers::hide_confirmations)
-            .service(handlers::unhide_confirmations)
-            .service(handlers::get_governance_audit)
-            .service(handlers::get_governance_chain_audit)
-            .service(handlers::get_token_standard_contracts)
-            .service(handlers::get_coupon_reassignment_delegation)
-            .service(handlers::get_reward_status)
-            .service(handlers::get_network_info)
-            .service(handlers::get_open_mining_round)
-            .service(handlers::get_operator_info)
-            .service(handlers::get_party_config)
-            .service(handlers::save_party_config)
-            .service(handlers::discover_member_party)
-            .split_for_parts();
-
-        let mut app = app.wrap(AuthMiddleware).wrap(cors);
-        if insecure {
-            app = app
-                .service(SwaggerUi::new("/swagger-ui/{_:.*}").url("/api-docs/openapi.json", api));
-        }
-        app.service(assets::serve_frontend)
-    })
-    .keep_alive(http_keep_alive)
-    .bind((host, port))?
-    .run()
-    .await?;
-
-    Ok(())
 }
 
 /// Binds and starts the server that answers `/metrics`.

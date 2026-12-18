@@ -4,12 +4,11 @@ use crate::{
     db::schema::{Commitable, SchemaWrite},
     noise::MessageType,
     server::WorkflowKind,
-    workflow::state::WorkflowStep,
-};
-
-use crate::workflow::{
-    AddPartyStep, ChangeThresholdStep, ContractsStep, DarsStep, KickStep, OnboardingStep,
-    RotateKeyStep,
+    utils,
+    workflow::{
+        AddPartyStep, ChangeThresholdStep, ContractsStep, DarsStep, KickStep, OnboardingStep,
+        RotateKeyStep, state::WorkflowStep,
+    },
 };
 
 /// Whether a command belongs to the workflow kind the operator accepted.
@@ -64,10 +63,7 @@ pub(super) async fn persist_peer_step(
     let Some((step_name, step_index, _step_total)) = peer_step_for_command(kind, command) else {
         return;
     };
-    let now = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_secs() as i64)
-        .unwrap_or(0);
+    let now = utils::now_secs();
     let mut tx = match db.begin_transaction().await {
         Ok(t) => t,
         Err(e) => {

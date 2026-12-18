@@ -2,7 +2,12 @@ use std::sync::Arc;
 
 use anyhow::Context;
 use sqlx::SqlitePool;
+use tokio::time::Duration;
 
+use super::{
+    AddPartyConfig, AddPartyStep, resolve_ledger_token,
+    steps::{create_proposals, export_state, submit_clear_proposal, submit_proposals},
+};
 use crate::{
     auth::WorkflowAuth,
     config::{NetworkConfig, NodeConfig},
@@ -11,22 +16,32 @@ use crate::{
     server::{WorkflowInstance, peer_status::LastSeen},
     utils,
     workflow::{
+        CoordinatorSteps, StepFlow,
         party_replication::{
             collect_party_package_ids, open_export_session, wait_for_flag_cleared,
         },
+        run_coordinator,
         signature_pairs::{
             peers_without_artifact, save_signature_pairs as save_recorded_signature_pairs,
         },
         state::WorkflowState,
         storage::{WorkflowStorage, artifact_kinds, identity_kinds},
+        topology::retire_legacy_keys_for_run,
+        write_topology,
     },
 };
 
-use super::{
-    AddPartyConfig, AddPartyStep, resolve_ledger_token,
-    steps::{create_proposals, export_state, submit_clear_proposal, submit_proposals},
-};
-
+/// Run the add-party workflow on this node as its coordinator, until the run
+/// completes or fails.
+///
+/// # Errors
+///
+/// Returns an error if the Noise key file cannot be read, or if a resumed run's
+/// saved proposals are missing. Returns an error if a step fails, for example a
+/// Canton API call or a read or write of the run's stored artefacts. Returns an
+/// error if the add fails a check, for example the new member is already a host
+/// or has not vetted a needed package. Returns an error if the peers the run
+/// waits on give up or go silent, or if the workflow task panics.
 pub async fn start_coordinator(
     node_config: NodeConfig,
     network_config: NetworkConfig,
@@ -48,7 +63,6 @@ pub async fn start_coordinator(
         last_seen,
     )
     .await?;
-    let server = Arc::new(server);
 
     let workflow_state = server.get_workflow_state();
     if !matches!(
@@ -59,56 +73,72 @@ pub async fn start_coordinator(
             .context("Failed to serialize add-party config")?;
         workflow_state.set_command_payload(config_payload).await;
     }
-    let node_config_clone = node_config.clone();
-    let add_party_config_clone = add_party_config.clone();
-    let db_clone = db.clone();
-    let loop_instance = instance.clone();
-    let workflow_handle = tokio::spawn(async move {
-        run_workflow(
-            workflow_state,
-            loop_instance,
-            node_config_clone,
-            add_party_config_clone,
-            workflow_auth,
-            db_clone,
-        )
-        .await
-    });
-
-    crate::workflow::run_workflow_with_handler(
-        ActiveWorkflow::AddParty(server),
-        instance,
-        workflow_handle,
-    )
-    .await
+    let steps = AddPartySteps::start(
+        instance.clone(),
+        node_config.clone(),
+        add_party_config.clone(),
+        workflow_auth,
+        db.clone(),
+    );
+    run_coordinator(server, ActiveWorkflow::AddParty, instance, steps).await
 }
 
-async fn run_workflow(
-    workflow_state: Arc<WorkflowState<AddPartyStep>>,
-    instance: Arc<WorkflowInstance>,
+/// The add-party coordinator's work at each step.
+struct AddPartySteps {
     node_config: NodeConfig,
-    mut add_party_config: AddPartyConfig,
+    add_party_config: AddPartyConfig,
     workflow_auth: Option<WorkflowAuth>,
     db: SqlitePool,
-) -> Result {
-    let instance_name = add_party_config.instance_name.clone();
-    if let Some(upload) = db
-        .read_artifact(
-            &instance_name,
-            artifact_kinds::ADD_PARTY_SIGNATURE_UPLOAD,
-            Some(&add_party_config.new_participant_id.to_string()),
-        )
-        .await?
-        && let Ok(upload) = serde_json::from_slice::<super::owner_proof::SignatureUpload>(&upload)
-        && upload.version == 1
-    {
-        add_party_config.owner_proof = Some(upload.proof);
-    }
-    let mut config_payload =
-        serde_json::to_vec(&add_party_config).context("Failed to serialize add-party config")?;
+    instance_name: String,
+    instance: Arc<WorkflowInstance>,
+    /// The serialized config: the bare payload of the peer-gated commands.
+    config_payload: Vec<u8>,
+}
 
-    loop {
-        let current_step = workflow_state.current_step().await;
+impl AddPartySteps {
+    /// Serialize the add-party config for the commands that carry it.
+    async fn start(
+        instance: Arc<WorkflowInstance>,
+        node_config: NodeConfig,
+        mut add_party_config: AddPartyConfig,
+        workflow_auth: Option<WorkflowAuth>,
+        db: SqlitePool,
+    ) -> Result<Self> {
+        let instance_name = add_party_config.instance_name.clone();
+        if let Some(upload) = db
+            .read_artifact(
+                &instance_name,
+                artifact_kinds::ADD_PARTY_SIGNATURE_UPLOAD,
+                Some(&add_party_config.new_participant_id.to_string()),
+            )
+            .await?
+            && let Ok(upload) =
+                serde_json::from_slice::<super::owner_proof::SignatureUpload>(&upload)
+            && upload.version == 1
+        {
+            add_party_config.owner_proof = Some(upload.proof);
+        }
+        let config_payload = serde_json::to_vec(&add_party_config)
+            .context("Failed to serialize add-party config")?;
+
+        Ok(Self {
+            node_config,
+            add_party_config,
+            workflow_auth,
+            db,
+            instance_name,
+            instance,
+            config_payload,
+        })
+    }
+}
+
+impl CoordinatorSteps<AddPartyStep> for AddPartySteps {
+    async fn run_step(
+        &mut self,
+        workflow_state: &WorkflowState<AddPartyStep>,
+        current_step: AddPartyStep,
+    ) -> Result<StepFlow> {
         tracing::debug!("Add-party coordinator in step: {current_step:?}");
 
         match current_step {
@@ -119,7 +149,7 @@ async fn run_workflow(
             | AddPartyStep::SignClearOnboarding => {
                 // Peer-gated (or connection-gated) — the listener advances the
                 // state as peers report in; the coordinator just idles.
-                tokio::time::sleep(tokio::time::Duration::from_secs(1)).await;
+                Ok(StepFlow::Idle)
             }
             AddPartyStep::SyncAcs => {
                 // Peer-gated like the arm above, but two things a resumed
@@ -128,9 +158,10 @@ async fn run_workflow(
                 // stream, which has to be re-opened.
                 // Startup seeds the bare config. Compare payloads rather than
                 // checking for emptiness so resumed commands include package IDs.
-                if let Some(saved) = db
+                if let Some(saved) = self
+                    .db
                     .read_artifact(
-                        &instance_name,
+                        &self.instance_name,
                         artifact_kinds::ADD_PARTY_SYNC_ACS_COMMAND,
                         None,
                     )
@@ -151,44 +182,65 @@ async fn run_workflow(
                         "No ACS export is open — re-opening it; the transfer restarts \
                          from the beginning"
                     );
-                    let target = add_party_config.replication_target(&instance_name);
-                    let session = open_export_session(&node_config, &db, &target).await?;
+                    let target = self
+                        .add_party_config
+                        .replication_target(&self.instance_name);
+                    let session = open_export_session(&self.node_config, &self.db, &target).await?;
                     workflow_state
-                        .set_acs_export(add_party_config.new_participant_id.clone(), session)
+                        .set_acs_export(self.add_party_config.new_participant_id.clone(), session)
                         .await;
                 }
-                tokio::time::sleep(tokio::time::Duration::from_secs(1)).await;
+                Ok(StepFlow::Idle)
             }
             AddPartyStep::ExportState => {
                 tracing::info!("Coordinator executing: Export state");
-                save_new_member_keys(&db, &instance_name, &add_party_config).await?;
-                let ledger_token =
-                    resolve_ledger_token(&workflow_auth, &add_party_config.decentralized_party_id)
-                        .await;
+                save_new_member_keys(&self.db, &self.instance_name, &self.add_party_config).await?;
+                let ledger_token = resolve_ledger_token(
+                    &self.workflow_auth,
+                    &self.add_party_config.decentralized_party_id,
+                )
+                .await;
                 export_state(
-                    &node_config,
-                    &db,
-                    &instance_name,
-                    &add_party_config,
+                    &self.node_config,
+                    &self.db,
+                    &self.instance_name,
+                    &self.add_party_config,
                     ledger_token.as_deref(),
                 )
                 .await?;
                 workflow_state.advance_step().await;
+                Ok(StepFlow::Continue)
             }
             AddPartyStep::CreateProposals => {
                 tracing::info!("Coordinator executing: Create proposals");
-                create_proposals(&node_config, &db, &instance_name, &add_party_config).await?;
+                create_proposals(
+                    &self.node_config,
+                    &self.db,
+                    &self.instance_name,
+                    &self.add_party_config,
+                )
+                .await?;
 
-                let dns_data = db
-                    .read_artifact(&instance_name, artifact_kinds::ADD_PARTY_DNS_PROPOSAL, None)
+                let dns_data = self
+                    .db
+                    .read_artifact(
+                        &self.instance_name,
+                        artifact_kinds::ADD_PARTY_DNS_PROPOSAL,
+                        None,
+                    )
                     .await?
                     .ok_or_else(|| {
                         anyhow::anyhow!(
                             "ADD_PARTY_DNS_PROPOSAL artifact missing after CreateProposals"
                         )
                     })?;
-                let p2p_data = db
-                    .read_artifact(&instance_name, artifact_kinds::ADD_PARTY_P2P_PROPOSAL, None)
+                let p2p_data = self
+                    .db
+                    .read_artifact(
+                        &self.instance_name,
+                        artifact_kinds::ADD_PARTY_P2P_PROPOSAL,
+                        None,
+                    )
                     .await?
                     .ok_or_else(|| {
                         anyhow::anyhow!(
@@ -197,42 +249,51 @@ async fn run_workflow(
                     })?;
 
                 let payload =
-                    utils::encode_length_prefixed(&[&config_payload, &dns_data, &p2p_data]);
+                    utils::encode_length_prefixed(&[&self.config_payload, &dns_data, &p2p_data]);
                 workflow_state.set_command_payload(payload).await;
                 workflow_state.advance_step().await;
+                Ok(StepFlow::Continue)
             }
             AddPartyStep::SubmitProposals => {
                 tracing::info!("Coordinator executing: Submit proposals");
-                save_signature_pairs(&workflow_state, &db, &instance_name).await?;
+                save_signature_pairs(workflow_state, &self.db, &self.instance_name).await?;
                 // The identity copy belongs to the write: a cancel that landed
                 // after the submit but before the copy would leave a published
                 // host without its identity records.
-                crate::workflow::write_topology(&db, &instance, async {
-                    submit_proposals(&node_config, &db, &instance_name, &add_party_config).await?;
-                    copy_new_member_identity(&db, &instance_name, &add_party_config).await
+                write_topology(&self.db, &self.instance, async {
+                    submit_proposals(
+                        &self.node_config,
+                        &self.db,
+                        &self.instance_name,
+                        &self.add_party_config,
+                    )
+                    .await?;
+                    copy_new_member_identity(&self.db, &self.instance_name, &self.add_party_config)
+                        .await
                 })
                 .await?;
 
                 let record = async {
-                    if let Some(upload) = db
+                    if let Some(upload) = self
+                        .db
                         .read_artifact(
-                            &instance_name,
+                            &self.instance_name,
                             artifact_kinds::ADD_PARTY_SIGNATURE_UPLOAD,
-                            Some(&add_party_config.new_participant_id.to_string()),
+                            Some(&self.add_party_config.new_participant_id.to_string()),
                         )
                         .await?
                         && let Ok(upload) =
                             serde_json::from_slice::<super::owner_proof::SignatureUpload>(&upload)
                         && upload.version == 1
                     {
-                        add_party_config.owner_proof = Some(upload.proof);
-                        config_payload = serde_json::to_vec(&add_party_config)?;
+                        self.add_party_config.owner_proof = Some(upload.proof);
+                        self.config_payload = serde_json::to_vec(&self.add_party_config)?;
                     }
                     super::owner_proof::record_coordinator(
-                        &node_config,
-                        &db,
-                        &instance_name,
-                        &add_party_config,
+                        &self.node_config,
+                        &self.db,
+                        &self.instance_name,
+                        &self.add_party_config,
                     )
                     .await
                 }
@@ -244,34 +305,43 @@ async fn run_workflow(
                 // The topology is live. Open the export but read nothing from it:
                 // the new member pulls it block by block straight into its own
                 // Canton import, so the snapshot is never assembled here.
-                let target = add_party_config.replication_target(&instance_name);
-                let session = open_export_session(&node_config, &db, &target).await?;
+                let target = self
+                    .add_party_config
+                    .replication_target(&self.instance_name);
+                let session = open_export_session(&self.node_config, &self.db, &target).await?;
                 workflow_state
-                    .set_acs_export(add_party_config.new_participant_id.clone(), session)
+                    .set_acs_export(self.add_party_config.new_participant_id.clone(), session)
                     .await;
 
                 // Package ids the new member must have to validate the imported
                 // ACS — its preflight fails fast (before disconnecting) if any
                 // are missing, instead of the import dying mid-window.
-                let party_id = add_party_config.decentralized_party_id.to_string();
-                let ledger_token =
-                    resolve_ledger_token(&workflow_auth, &add_party_config.decentralized_party_id)
-                        .await;
-                let package_ids =
-                    collect_party_package_ids(&node_config, &party_id, ledger_token.as_deref())
-                        .await?;
-                let package_ids_payload = package_ids.join("\n").into_bytes();
-                let payload =
-                    utils::encode_length_prefixed(&[&config_payload, &package_ids_payload]);
-                db.write_artifact(
-                    &instance_name,
-                    artifact_kinds::ADD_PARTY_SYNC_ACS_COMMAND,
-                    None,
-                    &payload,
+                let party_id = self.add_party_config.decentralized_party_id.to_string();
+                let ledger_token = resolve_ledger_token(
+                    &self.workflow_auth,
+                    &self.add_party_config.decentralized_party_id,
+                )
+                .await;
+                let package_ids = collect_party_package_ids(
+                    &self.node_config,
+                    &party_id,
+                    ledger_token.as_deref(),
                 )
                 .await?;
+                let package_ids_payload = package_ids.join("\n").into_bytes();
+                let payload =
+                    utils::encode_length_prefixed(&[&self.config_payload, &package_ids_payload]);
+                self.db
+                    .write_artifact(
+                        &self.instance_name,
+                        artifact_kinds::ADD_PARTY_SYNC_ACS_COMMAND,
+                        None,
+                        &payload,
+                    )
+                    .await?;
                 workflow_state.set_command_payload(payload).await;
                 workflow_state.advance_step().await;
+                Ok(StepFlow::Continue)
             }
             AddPartyStep::PrepareClearOnboarding => {
                 // SyncAcs is done, so close the Canton export stream rather
@@ -280,9 +350,10 @@ async fn run_workflow(
                 // Swap the SyncAcs payload for the bare config before the next
                 // peer-gated command.
                 workflow_state
-                    .set_command_payload(config_payload.clone())
+                    .set_command_payload(self.config_payload.clone())
                     .await;
                 workflow_state.advance_step().await;
+                Ok(StepFlow::Continue)
             }
             AddPartyStep::PrepareClearSign => {
                 tracing::info!("Coordinator executing: Prepare clearing proposal");
@@ -290,39 +361,44 @@ async fn run_workflow(
                 // requires the onboarding participant to issue the flag-clear
                 // transaction) and arrived as its ProposeClearOnboarding data
                 // upload; other peers replied with skip statuses (no data).
-                let uploaded = db
+                let uploaded = self
+                    .db
                     .read_artifact(
-                        &instance_name,
+                        &self.instance_name,
                         artifact_kinds::ADD_PARTY_CLEAR_PROPOSAL_UPLOAD,
-                        Some(&add_party_config.new_participant_id.to_string()),
+                        Some(&self.add_party_config.new_participant_id.to_string()),
                     )
                     .await?;
                 let proposal_blob = confirmed_clearing_proposal(uploaded, async {
-                    let synchronizer_id = utils::get_synchronizer_id(&node_config).await?;
+                    let synchronizer_id = utils::get_synchronizer_id(&self.node_config).await?;
                     wait_for_flag_cleared(
-                        &node_config,
+                        &self.node_config,
                         &synchronizer_id,
-                        &add_party_config.decentralized_party_id,
-                        &add_party_config.new_participant_id,
+                        &self.add_party_config.decentralized_party_id,
+                        &self.add_party_config.new_participant_id,
                     )
                     .await
                 })
                 .await?;
-                db.write_artifact(
-                    &instance_name,
-                    artifact_kinds::ADD_PARTY_CLEAR_PROPOSAL,
-                    None,
-                    &proposal_blob,
-                )
-                .await?;
-                let payload = utils::encode_length_prefixed(&[&config_payload, &proposal_blob]);
+                self.db
+                    .write_artifact(
+                        &self.instance_name,
+                        artifact_kinds::ADD_PARTY_CLEAR_PROPOSAL,
+                        None,
+                        &proposal_blob,
+                    )
+                    .await?;
+                let payload =
+                    utils::encode_length_prefixed(&[&self.config_payload, &proposal_blob]);
                 workflow_state.set_command_payload(payload).await;
                 workflow_state.advance_step().await;
+                Ok(StepFlow::Continue)
             }
             AddPartyStep::SubmitClearOnboarding => {
-                let proposal = db
+                let proposal = self
+                    .db
                     .read_artifact(
-                        &instance_name,
+                        &self.instance_name,
                         artifact_kinds::ADD_PARTY_CLEAR_PROPOSAL,
                         None,
                     )
@@ -332,51 +408,56 @@ async fn run_workflow(
                     tracing::info!("Onboarding flag already cleared — skipping submit");
                 } else {
                     tracing::info!("Coordinator executing: Submit clearing proposal");
-                    save_clear_signatures(&workflow_state, &db, &instance_name).await?;
-                    crate::workflow::write_topology(
-                        &db,
-                        &instance,
-                        submit_clear_proposal(&node_config, &db, &instance_name, &add_party_config),
+                    save_clear_signatures(workflow_state, &self.db, &self.instance_name).await?;
+                    write_topology(
+                        &self.db,
+                        &self.instance,
+                        submit_clear_proposal(
+                            &self.node_config,
+                            &self.db,
+                            &self.instance_name,
+                            &self.add_party_config,
+                        ),
                     )
                     .await?;
                 }
                 workflow_state
-                    .set_command_payload(config_payload.clone())
+                    .set_command_payload(self.config_payload.clone())
                     .await;
                 workflow_state.advance_step().await;
+                Ok(StepFlow::Continue)
             }
             AddPartyStep::RetireLegacyKeys => {
                 if let Err(error) = super::owner_proof::record_coordinator(
-                    &node_config,
-                    &db,
-                    &instance_name,
-                    &add_party_config,
+                    &self.node_config,
+                    &self.db,
+                    &self.instance_name,
+                    &self.add_party_config,
                 )
                 .await
                 {
                     tracing::warn!(%error, "Coordinator owner proof retry failed; refresh remains available");
                 }
                 workflow_state
-                    .set_command_payload(config_payload.clone())
+                    .set_command_payload(self.config_payload.clone())
                     .await;
-                crate::workflow::topology::retire_legacy_keys_for_run(
-                    &node_config,
-                    &db,
-                    &instance,
-                    &add_party_config.decentralized_party_id,
+                retire_legacy_keys_for_run(
+                    &self.node_config,
+                    &self.db,
+                    &self.instance,
+                    &self.add_party_config.decentralized_party_id,
                 )
                 .await?;
                 workflow_state.advance_step().await;
+                Ok(StepFlow::Continue)
             }
             AddPartyStep::Complete => {
-                wait_for_completion_acknowledgements(&workflow_state, &db).await?;
+                wait_for_completion_acknowledgements(workflow_state, &self.db).await?;
                 tracing::info!("Add-party workflow complete!");
-                break;
+                Ok(StepFlow::Finish(Duration::ZERO))
             }
         }
     }
-
-    Ok(())
 }
 
 pub(crate) async fn wait_for_completion_acknowledgements(

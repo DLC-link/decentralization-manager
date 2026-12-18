@@ -30,6 +30,7 @@ mod queries;
 mod record;
 mod recovery;
 mod reward_automation;
+mod routes;
 mod scan;
 mod startup;
 mod state;
@@ -60,7 +61,7 @@ pub(crate) use queries::compare_versions;
 pub use handlers::NodeConfigResponse;
 #[cfg(test)]
 pub(crate) use handlers::tenant_acs_import as test_tenant_acs_import;
-pub(crate) use handlers::{mark_run_failed, refresh_cached_owner_keys};
+pub(crate) use handlers::{CoordinatorRequest, mark_run_failed, refresh_cached_owner_keys};
 #[cfg(test)]
 pub(crate) use middleware::AuthMiddleware as TestAuthMiddleware;
 pub(crate) use types::*;
