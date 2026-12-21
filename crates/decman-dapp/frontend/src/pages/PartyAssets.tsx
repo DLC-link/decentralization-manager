@@ -7,6 +7,7 @@ import { useRegistries } from '../settings'
 import {
   acceptOffer,
   assetsOf,
+  incompleteRead,
   sendFromParty,
   showAmount,
   type Balance,
@@ -50,6 +51,7 @@ function useAssets(owner: Owner, partyId: string): [Assets | null, string | null
 /** The shared party's holdings and offers, and the form that proposes a send. */
 export function PartyAssets({ owner, partyId }: { owner: Owner; partyId: string }) {
   const [assets, error, reread] = useAssets(owner, partyId)
+  const incomplete = assets && incompleteRead(assets)
   const registries = useRegistries()
   const instruments = [...(assets?.balances ?? []), ...(assets?.incoming ?? [])].map((a) => a.instrumentId)
   const unknown = instruments
@@ -63,9 +65,7 @@ export function PartyAssets({ owner, partyId }: { owner: Owner; partyId: string 
           its receiver, or a transfer in progress.
         </p>
         {error && <p className="warning">{error}</p>}
-        {assets?.possiblyTruncated && (
-          <p className="warning">Your node returned the most contracts that it returns at once. Some may be missing.</p>
-        )}
+        {incomplete && <p className="warning">{incomplete}</p>}
         {assets && assets.balances.length === 0 && (
           <EmptyState icon="wallet">The party holds no tokens yet.</EmptyState>
         )}
@@ -100,8 +100,7 @@ function Balances({ balances }: { balances: Balance[] }) {
       <tbody>
         {balances.map((b) => (
           <tr key={instrumentKey(b.instrumentId)}>
-            <td>{b.instrumentId.id}</td>
-            <td title={b.instrumentId.admin}>{partyHint(b.instrumentId.admin)}</td>
+            <Instrument instrumentId={b.instrumentId} />
             <td>{b.unlocked}</td>
             <td>{b.locked}</td>
             <td>{b.holdings}</td>
@@ -109,6 +108,16 @@ function Balances({ balances }: { balances: Balance[] }) {
         ))}
       </tbody>
     </table>
+  )
+}
+
+/** An instrument's id and its admin, with the admin's full party id on hover. Two admins may use one id. */
+function Instrument({ instrumentId }: { instrumentId: InstrumentId }) {
+  return (
+    <>
+      <td>{instrumentId.id}</td>
+      <td title={instrumentId.admin}>{partyHint(instrumentId.admin)}</td>
+    </>
   )
 }
 
@@ -136,6 +145,8 @@ function Offers({
             <th>Direction</th>
             <th>Other party</th>
             <th>Amount</th>
+            <th>Instrument</th>
+            <th>Admin</th>
             <th>Accept before</th>
             <th />
           </tr>
@@ -149,9 +160,8 @@ function Offers({
               <td>
                 <Person name={partyHint(offer.sender)} title={offer.sender} />
               </td>
-              <td>
-                {showAmount(offer.amount)} {offer.instrumentId.id}
-              </td>
+              <td>{showAmount(offer.amount)}</td>
+              <Instrument instrumentId={offer.instrumentId} />
               <td>{new Date(offer.executeBefore).toLocaleString()}</td>
               <td>
                 <AcceptButton owner={owner} partyId={partyId} offer={offer} />
@@ -166,9 +176,8 @@ function Offers({
               <td>
                 <Person name={partyHint(offer.receiver)} title={offer.receiver} />
               </td>
-              <td>
-                {showAmount(offer.amount)} {offer.instrumentId.id}
-              </td>
+              <td>{showAmount(offer.amount)}</td>
+              <Instrument instrumentId={offer.instrumentId} />
               <td>{new Date(offer.executeBefore).toLocaleString()}</td>
               <td className="muted">Waits for the receiver</td>
             </tr>
@@ -212,10 +221,12 @@ function SendForm({ owner, partyId, balances }: { owner: Owner; partyId: string;
   const [busy, setBusy] = useState(false)
   const [proposed, setProposed] = useState<string | null>(null)
   const [error, run] = useAction()
-  const selected = balances.find((b) => instrumentKey(b.instrumentId) === instrument) ?? balances[0]
+  // A read can drop the chosen instrument. The form then waits for the owner to choose again.
+  const selected = balances.find((b) => instrumentKey(b.instrumentId) === instrument)
 
   const send = () =>
     run(async () => {
+      if (!selected) throw new Error('Choose the instrument to send.')
       setBusy(true)
       setProposed(null)
       try {
@@ -239,7 +250,12 @@ function SendForm({ owner, partyId, balances }: { owner: Owner; partyId: string;
       <div className="form">
         <label>
           Instrument
-          <select value={instrument} onChange={(e) => setInstrument(e.target.value)} disabled={busy}>
+          <select value={selected ? instrument : ''} onChange={(e) => setInstrument(e.target.value)} disabled={busy}>
+            {!selected && (
+              <option value="" disabled>
+                Choose an instrument
+              </option>
+            )}
             {balances.map((b) => (
               <option key={instrumentKey(b.instrumentId)} value={instrumentKey(b.instrumentId)}>
                 {b.instrumentId.id} of {partyHint(b.instrumentId.admin)} ({b.unlocked} available)
@@ -259,10 +275,13 @@ function SendForm({ owner, partyId, balances }: { owner: Owner; partyId: string;
           Description for the other owners (optional)
           <input value={description} onChange={(e) => setDescription(e.target.value)} disabled={busy} />
         </label>
-        <button onClick={send} disabled={busy}>
+        <button onClick={send} disabled={busy || !selected}>
           {busy ? 'Waiting for your wallet…' : 'Propose the send'}
         </button>
       </div>
+      {!selected && (
+        <p className="warning">The party no longer holds the instrument that you chose. Choose the instrument again.</p>
+      )}
       {proposed && <p className="muted">Proposed. The request waits for the other owners below.</p>}
       <ErrorText error={error} />
     </Section>

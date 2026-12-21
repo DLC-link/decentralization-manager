@@ -179,7 +179,10 @@ expired holding when a transfer spends it. Other registries may not, so a
 send spends such a holding only when the holdings without a lock do not
 cover the amount. A lock without an `expiresAt` counts as locked. A party's
 page shows the totals and the offers to and from the party, once the
-owner's node hosts the party.
+owner's node hosts the party. Each total and each offer names its
+instrument's admin, because two admins can use the same instrument id. If a
+read drops the instrument that the send form names, the form waits until
+the owner chooses again.
 
 A read can be incomplete in three ways: it returns the gateway's limit of
 100 contracts, the node cannot compute some views, or some contracts are
