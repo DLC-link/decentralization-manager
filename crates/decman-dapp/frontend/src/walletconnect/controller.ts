@@ -703,6 +703,9 @@ export class WalletConnectController {
   async rejectTransaction(id: number): Promise<void> {
     const tx = this.state.transactions.find((t) => t.id === id)
     if (!tx) return
+    if (tx.proposing) {
+      throw new Error('This transaction is being proposed to the owners, so you can no longer reject it here.')
+    }
     this.set({ transactions: this.state.transactions.filter((t) => t.id !== id) })
     await this.respond(tx.topic, tx.id, {
       error: new RpcError(RPC_ERROR.userRejected, 'The owner rejected the transaction.'),

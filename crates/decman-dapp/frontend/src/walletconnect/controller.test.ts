@@ -972,6 +972,29 @@ describe('transactions', () => {
 
     expect(controller.getState().transactions).toMatchObject([{ id, request: { commandId: request.commandId } }])
   })
+
+  test('refuses to reject a transaction while its proposal is being created', async () => {
+    const topic = await connect()
+    const id = await kit.request(topic, 'canton_prepareSignExecute', { commandId: 'cmd-5', commands: [TRANSFER] })
+    let created!: () => void
+    const propose = proposer.propose.bind(proposer)
+    vi.spyOn(proposer, 'propose').mockImplementationOnce(async (request) => {
+      await new Promise<void>((resolve) => {
+        created = resolve
+      })
+      return propose(request)
+    })
+
+    const approving = controller.approveTransaction(id)
+    expect(controller.getState().transactions).toMatchObject([{ id, proposing: true }])
+    await expect(controller.rejectTransaction(id)).rejects.toThrow('being proposed')
+    created()
+    await approving
+
+    expect(kit.answerTo(id)).toBeUndefined()
+    expect(proposer.proposed).toHaveLength(1)
+    expect(history.list().map((e) => e.status)).toEqual(['proposed', 'connected'])
+  })
 })
 
 test('stays off when another tab of the same owner runs WalletConnect', async () => {
