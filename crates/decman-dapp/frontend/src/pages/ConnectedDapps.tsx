@@ -149,7 +149,12 @@ export function ConnectionReview({
       {party && (
         <p className="hint">
           The dApp sees <PartyId value={party} /> as its account. It can read as this party and ask for transactions.
-          Each transaction waits for your review, and then for the owners' signatures.
+          {!wc.controller.cannotPropose && " Each transaction waits for your review, and then for the owners' signatures."}
+        </p>
+      )}
+      {wc.controller.cannotPropose && (
+        <p className="warning">
+          {wc.controller.cannotPropose} So no transaction that this dApp asks for runs. It can still read as the party.
         </p>
       )}
       <h3>Methods the dApp asks for</h3>

@@ -18,6 +18,12 @@ const OWNER = `alice::1220${'a1'.repeat(32)}`
 const TREASURY = `treasury::1220${'5e'.repeat(32)}`
 const PAYROLL = `payroll::1220${'6f'.repeat(32)}`
 
+/** A transaction path that is wired in, as far as these pages see it. */
+const WIRED: TransactionProposer = {
+  propose: async () => 'request-1',
+  outcome: async () => null,
+}
+
 let kit: FakeWalletKit
 let wc: WalletConnect
 
@@ -134,4 +140,23 @@ test('disables both answers while one is on its way', async () => {
   expect((screen.getByRole('button', { name: 'Reject' }) as HTMLButtonElement).disabled).toBe(true)
   approve()
   await waitFor(() => expect(wc.controller.getState().connections).toHaveLength(1))
+})
+
+describe('the transactions of a connected dApp', () => {
+  test('say plainly that this build cannot propose them', async () => {
+    const proposal = await request()
+    render(<ConnectionReview proposal={proposal} parties={[TREASURY]} wc={wc} />)
+
+    expect(screen.getByText(/cannot propose dApp transactions yet/)).toBeTruthy()
+    expect(screen.queryByText(/then for the owners' signatures/)).toBeNull()
+  })
+
+  test("wait for the owner's review and the owners' signatures once proposals are wired in", async () => {
+    await startWith(WIRED)
+    const proposal = await request()
+    render(<ConnectionReview proposal={proposal} parties={[TREASURY]} wc={wc} />)
+
+    expect(screen.getByText(/then for the owners' signatures/)).toBeTruthy()
+    expect(screen.queryByText(/cannot propose/)).toBeNull()
+  })
 })

@@ -206,9 +206,12 @@ export class WalletConnectController {
     transactions: [],
   }
   private readonly listeners = new Set<() => void>()
+  /** Why this dApp cannot propose dApp transactions, or null when it can. */
+  readonly cannotPropose: string | null
 
   constructor(deps: Dependencies) {
     this.deps = deps
+    this.cannotPropose = deps.proposer.unavailable ?? null
   }
 
   readonly getState = (): WalletConnectState => this.state

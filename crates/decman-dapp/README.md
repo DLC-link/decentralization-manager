@@ -243,8 +243,14 @@ browser, for every tab. The proposals are contracts on the ledger and stay.
 
 To other dApps, the DecMan dApp is the wallet of a party with several owners.
 A dApp connects to it over WalletConnect, takes the party as its account and
-sends transactions as usual. The DecMan dApp holds each transaction until the
-owners have signed it, and then tells the dApp the outcome.
+reads the ledger as the party. A dApp can also send transactions. Once the
+transaction path is wired in, the DecMan dApp holds each transaction until
+the owners have signed it. It then tells the dApp the outcome.
+
+**This build cannot propose a dApp's transactions to the owners yet.** No
+transaction that a connected dApp asks for runs. The connection review says
+so. `proposerFor` in `frontend/src/walletconnect/proposerAdapter.ts` is where
+the transaction path plugs in.
 
 ### Set the project id
 
@@ -293,7 +299,7 @@ WalletConnect does not start, and the page says why.
 | `canton_listAccounts`        | Answers at once with the party                                |
 | `canton_getPrimaryAccount`   | Answers at once with the party                                |
 | `canton_ledgerApi`           | Sends a read to your node through your wallet, see below      |
-| `canton_prepareSignExecute`  | Waits for your review, then proposes it to the owners         |
+| `canton_prepareSignExecute`  | Waits for your review. This build cannot propose it yet       |
 | `canton_signMessage`         | Refuses: the party has no single key that could sign          |
 
 The party has several keys, so its account has an empty `publicKey`.

@@ -30,15 +30,20 @@ export type TransactionOutcome =
  * transaction path implements it for one owner.
  */
 export interface TransactionProposer {
+  /** Why this proposer creates no proposals, or undefined when it creates them. The pages show it. */
+  readonly unavailable?: string
   /** Creates the proposal. Resolves with its request id once the proposal is on the ledger. */
   propose(request: TransactionRequest): Promise<string>
   /** The proposal's outcome, or null while the owners have not finished. */
   outcome(requestId: string): Promise<TransactionOutcome | null>
 }
 
+const NOT_WIRED_REASON = 'This build of the DecMan dApp cannot propose dApp transactions yet.'
+
 /** Stands in until the transaction path is wired in. It proposes nothing. */
 export const NOT_WIRED: TransactionProposer = {
-  propose: () => Promise.reject(new Error('This DecMan dApp cannot propose dApp transactions yet.')),
+  unavailable: NOT_WIRED_REASON,
+  propose: () => Promise.reject(new Error(NOT_WIRED_REASON)),
   outcome: () => Promise.resolve(null),
 }
 
