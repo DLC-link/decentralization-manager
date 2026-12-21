@@ -11,6 +11,10 @@ import { useWalletConnectState, type WalletConnect } from '../walletconnect/useW
 
 export function ConnectedDapps({ owner, wc }: { owner: Owner; wc: WalletConnect | null }) {
   const state = useWalletConnectState(wc)
+  // The parties load with the ledger, so they may arrive after a request.
+  const parties = proposalsOf(useSnapshot().proposals, owner)
+    .filter(isComplete)
+    .map((p) => p.plan.partyId)
   return (
     <WalletConnectGate wc={wc} state={state}>
       {wc && (
@@ -18,7 +22,7 @@ export function ConnectedDapps({ owner, wc }: { owner: Owner; wc: WalletConnect 
           <Pair wc={wc} />
           {state.notice && <p className="warning">{state.notice}</p>}
           {state.proposals.map((proposal) => (
-            <ConnectionReview key={proposal.id} proposal={proposal} owner={owner} wc={wc} />
+            <ConnectionReview key={proposal.id} proposal={proposal} parties={parties} wc={wc} />
           ))}
           <Connections wc={wc} />
           <WalletKitNotice />
@@ -72,13 +76,21 @@ const VERIFY: Record<string, ['ok' | 'warn' | 'error', string]> = {
   UNKNOWN: ['warn', 'Domain not verified'],
 }
 
-function ConnectionReview({ proposal, owner, wc }: { proposal: ConnectionProposal; owner: Owner; wc: WalletConnect }) {
-  const parties = proposalsOf(useSnapshot().proposals, owner)
-    .filter(isComplete)
-    .map((p) => p.plan.partyId)
-  const [chosen, setParty] = useState('')
-  // The parties load with the ledger, so the first one may arrive after this card.
-  const party = parties.includes(chosen) ? chosen : (parties[0] ?? '')
+/** One connection request, and the owner's choice of party and network. `parties` are the owner's parties. */
+export function ConnectionReview({
+  proposal,
+  parties,
+  wc,
+}: {
+  proposal: ConnectionProposal
+  parties: string[]
+  wc: WalletConnect
+}) {
+  // The choice is kept by party id. The first party to load is the first
+  // choice. A refresh that reorders the parties never changes the choice.
+  const [chosen, setChosen] = useState<string | null>(null)
+  if (chosen === null && parties.length > 0) setChosen(parties[0])
+  const party = chosen !== null && parties.includes(chosen) ? chosen : null
   const [chain, setChain] = useState(proposal.defaultChain)
   const [error, run] = useAction()
   const { dapp, verified, ask } = proposal
@@ -103,7 +115,12 @@ function ConnectionReview({ proposal, owner, wc }: { proposal: ConnectionProposa
         {parties.length > 0 && (
           <label>
             Party to offer
-            <select value={party} onChange={(e) => setParty(e.target.value)}>
+            <select value={party ?? ''} onChange={(e) => setChosen(e.target.value)}>
+              {party === null && (
+                <option value="" disabled>
+                  Choose a party
+                </option>
+              )}
               {parties.map((p) => (
                 <option key={p} value={p}>
                   {p}
@@ -115,7 +132,7 @@ function ConnectionReview({ proposal, owner, wc }: { proposal: ConnectionProposa
         <label>
           Network
           <select value={chain} onChange={(e) => setChain(e.target.value)}>
-            {ask.chains.map((c) => (
+            {ask.choices.map((c) => (
               <option key={c} value={c}>
                 {c}
               </option>
@@ -123,8 +140,11 @@ function ConnectionReview({ proposal, owner, wc }: { proposal: ConnectionProposa
           </select>
         </label>
       </div>
-      {parties.length === 0 && (
+      {chosen === null && (
         <p className="warning">You have no party yet. A party exists once every owner has signed its proposal.</p>
+      )}
+      {chosen !== null && party === null && (
+        <p className="warning">The party that you chose is gone from your parties. Choose a party again to approve.</p>
       )}
       {party && (
         <p className="hint">
@@ -143,10 +163,17 @@ function ConnectionReview({ proposal, owner, wc }: { proposal: ConnectionProposa
       </div>
       <p className="hint">Expires {new Date(proposal.expiresAt).toLocaleTimeString()}.</p>
       <div className="actions">
-        <button disabled={!party} onClick={() => run(() => wc.controller.approveConnection(proposal.id, party, chain))}>
+        <button
+          disabled={party === null || proposal.answering}
+          onClick={() => party && run(() => wc.controller.approveConnection(proposal.id, party, chain))}
+        >
           Approve
         </button>
-        <button className="ghost" onClick={() => run(() => wc.controller.rejectConnection(proposal.id))}>
+        <button
+          className="ghost"
+          disabled={proposal.answering}
+          onClick={() => run(() => wc.controller.rejectConnection(proposal.id))}
+        >
           Reject
         </button>
       </div>

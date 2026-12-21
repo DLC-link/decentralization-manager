@@ -1,0 +1,137 @@
+// @vitest-environment jsdom
+// The review of a connection request, rendered. A fake WalletKit stands in
+// for the relay and the dApp at its other end.
+import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest'
+
+import { SDK_NAMESPACES } from '../test/dappSdk'
+import { memoryStorage } from '../test/fakeWalletExtension'
+import { FakeWalletKit } from '../test/fakeWalletKit'
+import { WalletConnectController } from '../walletconnect/controller'
+import { History } from '../walletconnect/history'
+import { accountOf } from '../walletconnect/protocol'
+import { NOT_WIRED, type TransactionProposer } from '../walletconnect/transactions'
+import type { WalletConnect } from '../walletconnect/useWalletConnect'
+import { ConnectionReview } from './ConnectedDapps'
+
+const OWNER = `alice::1220${'a1'.repeat(32)}`
+const TREASURY = `treasury::1220${'5e'.repeat(32)}`
+const PAYROLL = `payroll::1220${'6f'.repeat(32)}`
+
+let kit: FakeWalletKit
+let wc: WalletConnect
+
+async function startWith(proposer: TransactionProposer): Promise<void> {
+  await wc?.controller.stop()
+  const history = new History(OWNER)
+  const controller = new WalletConnectController({
+    startWalletKit: async () => kit,
+    lockTab: async () => () => {},
+    proposer,
+    ownerNode: () => Promise.reject(new Error('These tests read nothing.')),
+    history,
+    origin: 'https://decman.example',
+  })
+  await controller.start()
+  wc = { controller, history }
+}
+
+beforeEach(async () => {
+  vi.stubGlobal('localStorage', memoryStorage())
+  kit = new FakeWalletKit()
+  await startWith(NOT_WIRED)
+})
+
+afterEach(async () => {
+  cleanup()
+  await wc.controller.stop()
+  vi.unstubAllGlobals()
+})
+
+/** The first connection request, after the dApp sends `required` and `optional`. */
+async function request(
+  required: Parameters<FakeWalletKit['propose']>[0] = SDK_NAMESPACES,
+  optional?: Parameters<FakeWalletKit['propose']>[1],
+) {
+  await kit.propose(required, optional)
+  return wc.controller.getState().proposals[0]
+}
+
+const partySelect = () => screen.getByRole('combobox', { name: 'Party to offer' }) as HTMLSelectElement
+const approveButton = () => screen.getByRole('button', { name: 'Approve' }) as HTMLButtonElement
+
+describe('the party to offer', () => {
+  test('stays the first choice when a ledger refresh reorders the parties', async () => {
+    const proposal = await request()
+    const view = render(<ConnectionReview proposal={proposal} parties={[TREASURY, PAYROLL]} wc={wc} />)
+    expect(partySelect().value).toBe(TREASURY)
+
+    view.rerender(<ConnectionReview proposal={proposal} parties={[PAYROLL, TREASURY]} wc={wc} />)
+    expect(partySelect().value).toBe(TREASURY)
+    fireEvent.click(approveButton())
+
+    await waitFor(() => expect(kit.approved).toHaveLength(1))
+    expect(kit.approved[0].namespaces.canton.accounts).toEqual([accountOf('canton:devnet', TREASURY)])
+  })
+
+  test("stays the owner's choice when a ledger refresh reorders the parties", async () => {
+    const proposal = await request()
+    const view = render(<ConnectionReview proposal={proposal} parties={[TREASURY, PAYROLL]} wc={wc} />)
+    fireEvent.change(partySelect(), { target: { value: PAYROLL } })
+
+    view.rerender(<ConnectionReview proposal={proposal} parties={[PAYROLL, TREASURY]} wc={wc} />)
+    view.rerender(<ConnectionReview proposal={proposal} parties={[TREASURY, PAYROLL]} wc={wc} />)
+
+    expect(partySelect().value).toBe(PAYROLL)
+  })
+
+  test('must be chosen again when it disappears, and nothing is approved until then', async () => {
+    const proposal = await request()
+    const view = render(<ConnectionReview proposal={proposal} parties={[TREASURY, PAYROLL]} wc={wc} />)
+    fireEvent.change(partySelect(), { target: { value: PAYROLL } })
+
+    view.rerender(<ConnectionReview proposal={proposal} parties={[TREASURY]} wc={wc} />)
+
+    expect(screen.getByText(/The party that you chose is gone/)).toBeTruthy()
+    expect(partySelect().value).toBe('')
+    expect(approveButton().disabled).toBe(true)
+    fireEvent.click(approveButton())
+    expect(kit.approved).toEqual([])
+
+    fireEvent.change(partySelect(), { target: { value: TREASURY } })
+    expect(approveButton().disabled).toBe(false)
+    expect(screen.queryByText(/The party that you chose is gone/)).toBeNull()
+  })
+})
+
+test('offers only the network that the dApp requires, not an optional one', async () => {
+  const proposal = await request(
+    { 'canton:devnet': { methods: ['canton_status'] } },
+    { optionalNamespaces: { canton: { chains: ['canton:mainnet'], methods: ['canton_ledgerApi'] } } },
+  )
+  render(<ConnectionReview proposal={proposal} parties={[TREASURY]} wc={wc} />)
+
+  const network = screen.getByRole('combobox', { name: 'Network' }) as HTMLSelectElement
+  expect([...network.options].map((o) => o.value)).toEqual(['canton:devnet'])
+})
+
+test('disables both answers while one is on its way', async () => {
+  const proposal = await request()
+  let approve!: () => void
+  const approveSession = kit.approveSession.bind(kit)
+  vi.spyOn(kit, 'approveSession').mockImplementationOnce(async (...args) => {
+    await new Promise<void>((resolve) => {
+      approve = resolve
+    })
+    return approveSession(...args)
+  })
+  const view = render(<ConnectionReview proposal={proposal} parties={[TREASURY]} wc={wc} />)
+
+  fireEvent.click(approveButton())
+  view.rerender(<ConnectionReview proposal={wc.controller.getState().proposals[0]} parties={[TREASURY]} wc={wc} />)
+
+  expect(approveButton().disabled).toBe(true)
+  expect((screen.getByRole('button', { name: 'Reject' }) as HTMLButtonElement).disabled).toBe(true)
+  approve()
+  await waitFor(() => expect(wc.controller.getState().connections).toHaveLength(1))
+})

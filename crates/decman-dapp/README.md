@@ -272,14 +272,17 @@ configured. Everything else works, and the build leaves WalletConnect out.
 4. Review the request: the dApp's name, URL and icon, what WalletConnect's
    Verify API says about its domain, the networks and the methods it asks for.
    Choose the party to offer and the network, then press **Approve**, or
-   press **Reject**.
+   press **Reject**. A dApp that requires a network gets only that network.
+   If the party that you chose leaves your parties, choose a party again.
 5. The dApp now lists the party as its account. **Disconnect** ends the
    connection. A dApp that asks for another namespace as well, such as
    `eip155`, is refused at once, and the page says why.
 
 WalletKit keeps the connections and their keys in this browser's storage, one
 set per owner. Only one tab per owner runs WalletConnect. Another tab of the
-same owner says so.
+same owner says so. The tab takes a lock through the browser's Web Locks API.
+A browser offers that API only over HTTPS or on localhost. Without it,
+WalletConnect does not start, and the page says why.
 
 ### What a connected dApp can do
 
@@ -334,7 +337,8 @@ Portions © 2025 Reown, Inc. All Rights Reserved.
   `transactions.ts` defines `TransactionProposer`, and `proposerAdapter.ts`
   connects it to the transaction path.
 - `frontend/src/pages/` holds one file per page.
-- `npm test` runs the frontend tests in `frontend/src/**/*.test.ts`. They load
-  the WebAssembly module, so run `npm run build` first. A fake wallet
-  extension, fake participants and a fake ledger of proposal contracts in
-  `frontend/src/test/` stand in for real ones.
+- `npm test` runs the frontend tests in `frontend/src/**/*.test.ts` and
+  `*.test.tsx`. They load the WebAssembly module, so run `npm run build`
+  first. A fake wallet extension, fake participants and a fake ledger of
+  proposal contracts in `frontend/src/test/` stand in for real ones. The page
+  tests render in jsdom.
