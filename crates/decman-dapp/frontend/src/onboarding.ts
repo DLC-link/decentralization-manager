@@ -537,6 +537,59 @@ export async function pollLedger(owner: Owner): Promise<string | null> {
   return notice
 }
 
+/** How long one background poll may take before the next poll may start. */
+export const POLL_TIMEOUT_MS = 60_000
+
+/**
+ * Runs the background polls of `owner`, one at a time, and passes each
+ * settled poll's notice to `onNotice`. A poll that has not settled after
+ * `timeoutMs`, for example because the wallet never answered a read, no
+ * longer holds the next poll, and its late notice is dropped. The polls
+ * show no wallet prompt, so this bound never cuts an approval short.
+ */
+export function backgroundPolls(
+  owner: Owner,
+  onNotice: (notice: string | null) => void,
+  timeoutMs = POLL_TIMEOUT_MS,
+): { run: () => void; stop: () => void } {
+  let stopped = false
+  // The poll in progress, and whether a run was asked for meanwhile.
+  let running: object | null = null
+  let again = false
+  let timer: ReturnType<typeof setTimeout> | undefined
+  const end = (poll: object, notice: string | null) => {
+    if (running !== poll) return
+    clearTimeout(timer)
+    running = null
+    if (stopped) return
+    onNotice(notice)
+    if (again) run()
+  }
+  const run = () => {
+    if (stopped) return
+    if (running) {
+      again = true
+      return
+    }
+    const poll = {}
+    running = poll
+    again = false
+    timer = setTimeout(
+      () => end(poll, `${owner.providerName} did not answer this tab's reads in time. The tab tries again on its next poll.`),
+      timeoutMs,
+    )
+    pollLedger(owner).then(
+      (notice) => end(poll, notice),
+      (error: unknown) => end(poll, message(error)),
+    )
+  }
+  const stop = () => {
+    stopped = true
+    clearTimeout(timer)
+  }
+  return { run, stop }
+}
+
 /**
  * Sends a covalidator's hosting approval, which stands in for the approval
  * that the covalidator's DecMan gives in real life. The owner's own node

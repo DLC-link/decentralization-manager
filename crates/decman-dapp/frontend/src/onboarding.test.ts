@@ -18,6 +18,7 @@ import {
 import { shortHex, toHex } from './format'
 import {
   approveAsCovalidator,
+  backgroundPolls,
   closeProposal,
   createProposal,
   hostDetail,
@@ -654,6 +655,67 @@ describe('deadlines', { timeout: 20_000 }, () => {
     expect(network.ledger.offset).toBe(offset)
     expect(reads(nodes.bob)).toBe(read)
     unsubscribe()
+  })
+})
+
+describe('background polls', { timeout: 20_000 }, () => {
+  test('a wallet read that does not settle in time does not stop the polls, and its late answer is dropped', async () => {
+    const { alice, bob } = await owners()
+    await propose(alice, [bob])
+    select('bob')
+    // The wallet holds its answer to the first status request of Bob's tab.
+    let held = false
+    let release = () => {}
+    wallet.beforeAnswer = (method) => {
+      if (method !== 'status' || held) return undefined
+      held = true
+      return new Promise<void>((resolve) => (release = resolve))
+    }
+    const notices: (string | null)[] = []
+    const polls = backgroundPolls(bob, (notice) => notices.push(notice), 200)
+
+    polls.run()
+    await vi.waitFor(() => expect(notices).toHaveLength(1))
+    expect(notices[0]).toBe("Test Wallet did not answer this tab's reads in time. The tab tries again on its next poll.")
+    expect(reads(nodes.bob)).toBe(0)
+    polls.run()
+    await vi.waitFor(() => expect(notices).toHaveLength(2))
+    expect(notices[1]).toBeNull()
+    expect(reads(nodes.bob)).toBe(1)
+    expect(proposalsOf(getSnapshot().proposals, bob)).toHaveLength(1)
+
+    // The first poll now ends. Its notice reaches no one.
+    const statuses = () => wallet.requests.filter((request) => request.method === 'status').length
+    const before = statuses()
+    release()
+    await vi.waitFor(() => expect(wallet.answered.filter((method) => method === 'status')).toHaveLength(before))
+    await new Promise((resolve) => setTimeout(resolve, 200))
+    polls.stop()
+
+    expect(notices).toHaveLength(2)
+  })
+
+  test('an approval that takes longer than the bound still completes, and the polls go on meanwhile', async () => {
+    const { alice, bob } = await owners()
+    await propose(alice, [bob])
+    select('bob')
+    await pollLedger(bob)
+    let approve = () => {}
+    wallet.beforeAnswer = (method) =>
+      method === 'signMessage' ? new Promise<void>((resolve) => (approve = resolve)) : undefined
+    const notices: (string | null)[] = []
+    const polls = backgroundPolls(bob, (notice) => notices.push(notice), 200)
+
+    const signing = signProposal(current(), bob)
+    await vi.waitFor(() => expect(wallet.requests.at(-1)?.method).toBe('signMessage'))
+    await new Promise((resolve) => setTimeout(resolve, 400))
+    polls.run()
+    await vi.waitFor(() => expect(notices).toEqual([null]))
+    approve()
+    await signing
+    polls.stop()
+
+    expect(verified()).toEqual(new Set([alice.publicKey, bob.publicKey]))
   })
 })
 

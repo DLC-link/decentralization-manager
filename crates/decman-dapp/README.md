@@ -70,7 +70,10 @@ from Digital Asset's `canton-signature-request` package:
   which acts as the owner's party.
 - Every 5 seconds, while the tab is visible, the tab reads the ledger end
   through the wallet. It reads the proposal contracts again only when the
-  ledger end moved.
+  ledger end moved. One poll runs at a time. A poll that has not finished
+  after 60 seconds no longer holds the next one, so a wallet that never
+  answers a read cannot stop the polls. This bound applies to the polls
+  only, never to an approval in the wallet.
 - A proposal has a deadline 7 days after its creation. The contract refuses
   a signature or a rejection from the deadline on, and the browser refuses
   both too. After the deadline, any owner can Close an unfinished proposal.

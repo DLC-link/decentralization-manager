@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react'
 
 import { partyHint, shortUid } from './format'
-import { hasSigned, isComplete, isExpired, pollLedger, proposalsOf } from './onboarding'
+import { backgroundPolls, hasSigned, isComplete, isExpired, proposalsOf } from './onboarding'
 import { clearProposals, useSnapshot } from './proposalStore'
 import { NewParty } from './pages/NewParty'
 import { Login } from './pages/Login'
@@ -42,35 +42,16 @@ function useOwnHosting(owner: Owner | null): string | null {
   const [notice, setNotice] = useState<string | null>(null)
   useEffect(() => {
     if (!owner) return
-    let stopped = false
-    let running = false
-    let again = false
-    const run = async () => {
-      if (document.visibilityState !== 'visible') return
-      if (running) {
-        again = true
-        return
-      }
-      running = true
-      try {
-        do {
-          again = false
-          const next = await pollLedger(owner)
-          if (!stopped) setNotice(next)
-        } while (again && !stopped)
-      } catch (error) {
-        if (!stopped) setNotice(error instanceof Error ? error.message : String(error))
-      } finally {
-        running = false
-      }
+    const polls = backgroundPolls(owner, setNotice)
+    const run = () => {
+      if (document.visibilityState === 'visible') polls.run()
     }
-    const onVisible = () => void run()
-    document.addEventListener('visibilitychange', onVisible)
-    const timer = setInterval(() => void run(), HOSTING_POLL_MS)
-    void run()
+    document.addEventListener('visibilitychange', run)
+    const timer = setInterval(run, HOSTING_POLL_MS)
+    run()
     return () => {
-      stopped = true
-      document.removeEventListener('visibilitychange', onVisible)
+      polls.stop()
+      document.removeEventListener('visibilitychange', run)
       clearInterval(timer)
       setNotice(null)
     }
