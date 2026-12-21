@@ -95,6 +95,43 @@ describe('connections', () => {
     expect(history.list()[0]).toMatchObject({ status: 'connection rejected' })
   })
 
+  test('keeps a connection request after a failed approval or rejection, so the owner can try again', async () => {
+    const id = await kit.propose(SDK_NAMESPACES)
+
+    await expect(controller.approveConnection(id, PARTY, 'canton:mainnet')).rejects.toThrow('did not ask for')
+    vi.spyOn(kit, 'rejectSession').mockRejectedValueOnce(new Error('The relay did not answer.'))
+    await expect(controller.rejectConnection(id)).rejects.toThrow('The relay did not answer.')
+    vi.spyOn(kit, 'approveSession').mockRejectedValueOnce(new Error('The relay did not answer.'))
+    await expect(controller.approveConnection(id, PARTY, 'canton:devnet')).rejects.toThrow('The relay did not answer.')
+    expect(controller.getState().proposals).toMatchObject([{ id, answering: false }])
+
+    await controller.approveConnection(id, PARTY, 'canton:devnet')
+
+    expect(controller.getState().proposals).toEqual([])
+    expect(controller.getState().connections).toMatchObject([{ dapp: DAPP, party: PARTY }])
+  })
+
+  test('refuses a second answer while the first is on its way', async () => {
+    const id = await kit.propose(SDK_NAMESPACES)
+    let approve!: () => void
+    const approveSession = kit.approveSession.bind(kit)
+    vi.spyOn(kit, 'approveSession').mockImplementationOnce(async (...args) => {
+      await new Promise<void>((resolve) => {
+        approve = resolve
+      })
+      return approveSession(...args)
+    })
+
+    const approving = controller.approveConnection(id, PARTY, 'canton:devnet')
+    expect(controller.getState().proposals).toMatchObject([{ id, answering: true }])
+    await expect(controller.rejectConnection(id)).rejects.toThrow('being answered')
+    approve()
+    await approving
+
+    expect(kit.rejectedProposals).toEqual([])
+    expect(controller.getState().connections).toHaveLength(1)
+  })
+
   test('ends a connection on disconnect', async () => {
     const topic = await connect()
 

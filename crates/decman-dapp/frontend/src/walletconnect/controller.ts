@@ -36,6 +36,8 @@ export type ConnectionProposal = {
   defaultChain: string
   /** In milliseconds. */
   expiresAt: number
+  /** Whether the owner's approval or rejection is on its way to WalletKit. */
+  answering: boolean
 }
 
 export type Connection = {
@@ -226,6 +228,7 @@ export class WalletConnectController {
       ask,
       defaultChain: defaultChain(ask, params.requiredNamespaces),
       expiresAt: params.expiryTimestamp * 1000,
+      answering: false,
     }
     this.set({ proposals: [...this.state.proposals, proposal] })
   }
@@ -234,23 +237,51 @@ export class WalletConnectController {
     this.set({ proposals: this.state.proposals.filter((p) => p.id !== id) })
   }
 
-  private takeProposal(id: number): ConnectionProposal {
+  private dropProposal(id: number): void {
+    this.set({ proposals: this.state.proposals.filter((p) => p.id !== id) })
+  }
+
+  private markAnswering(id: number, answering: boolean): void {
+    this.set({ proposals: this.state.proposals.map((p) => (p.id === id ? { ...p, answering } : p)) })
+  }
+
+  /**
+   * Starts the owner's answer to connection request `id`. Throws when the
+   * request is gone, expired or already being answered.
+   */
+  private beginAnswer(id: number): ConnectionProposal {
     const proposal = this.state.proposals.find((p) => p.id === id)
     if (!proposal) throw new Error('This connection request is gone. Pair again from the dApp.')
-    this.set({ proposals: this.state.proposals.filter((p) => p.id !== id) })
+    if (proposal.answering) throw new Error('This connection request is being answered.')
+    if (Date.now() >= proposal.expiresAt) {
+      this.dropProposal(id)
+      throw new Error('This connection request expired. Pair again from the dApp.')
+    }
     return proposal
+  }
+
+  /**
+   * Ends an answer that WalletKit did not take. The request stays while
+   * WalletKit still lists it, so the owner can answer again.
+   */
+  private answerFailed(id: number): void {
+    if (this.kit?.pendingProposals().some((p) => p.id === id)) this.markAnswering(id, false)
+    else this.dropProposal(id)
   }
 
   /** Offers `party` on `chain` to the dApp. */
   async approveConnection(id: number, party: string, chain: string): Promise<void> {
     const kit = this.requireKit()
-    const proposal = this.state.proposals.find((p) => p.id === id)
-    if (proposal && Date.now() >= proposal.expiresAt) {
-      this.takeProposal(id)
-      throw new Error('This connection request expired. Pair again from the dApp.')
+    const namespaces = sessionNamespaces(this.beginAnswer(id).ask, chain, party)
+    this.markAnswering(id, true)
+    let session: Session
+    try {
+      session = await kit.approveSession(id, namespaces)
+    } catch (error) {
+      this.answerFailed(id)
+      throw error
     }
-    const namespaces = sessionNamespaces(this.takeProposal(id).ask, chain, party)
-    const session = await kit.approveSession(id, namespaces)
+    this.dropProposal(id)
     this.deps.history.add({
       dapp: session.peer.metadata,
       party,
@@ -263,8 +294,15 @@ export class WalletConnectController {
 
   async rejectConnection(id: number): Promise<void> {
     const kit = this.requireKit()
-    const { dapp } = this.takeProposal(id)
-    await kit.rejectSession(id, SESSION_ERROR.userRejected)
+    const { dapp } = this.beginAnswer(id)
+    this.markAnswering(id, true)
+    try {
+      await kit.rejectSession(id, SESSION_ERROR.userRejected)
+    } catch (error) {
+      this.answerFailed(id)
+      throw error
+    }
+    this.dropProposal(id)
     this.deps.history.add({ dapp, party: null, summary: 'Connection', status: 'connection rejected' })
   }
 
