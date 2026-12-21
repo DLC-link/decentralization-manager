@@ -40,8 +40,30 @@ export type HistoryEntry = {
   reported?: Reported
 }
 
-/** The most entries that the history keeps. The oldest go first. */
+/**
+ * The history keeps this many entries. It is a soft bound. Past it, the
+ * oldest settled entries go first, also when a proposal settles. A proposal
+ * that waits for the owners always stays, because the dApp still needs its
+ * outcome. So the history grows past the bound while more proposals wait.
+ */
 export const HISTORY_LIMIT = 200
+
+/** Whether an entry stays, whatever the bound and whatever the owner clears. */
+const mustKeep = (entry: HistoryEntry) => entry.status === 'proposed'
+
+/** Drops the oldest entries that may go, until the bound holds or only those that must stay are left. */
+function trim(entries: HistoryEntry[]): HistoryEntry[] {
+  let excess = entries.length - HISTORY_LIMIT
+  if (excess <= 0) return entries
+  const kept = [...entries]
+  for (let i = kept.length - 1; i >= 0 && excess > 0; i -= 1) {
+    if (!mustKeep(kept[i])) {
+      kept.splice(i, 1)
+      excess -= 1
+    }
+  }
+  return kept
+}
 
 const storageKey = (owner: string) => `decman-dapp-walletconnect-history-v1:${owner}`
 
@@ -83,22 +105,14 @@ export class History {
 
   add(entry: Omit<HistoryEntry, 'id' | 'at'>): HistoryEntry {
     const added = { ...entry, id: crypto.randomUUID(), at: new Date().toISOString() }
-    const entries = [added, ...this.entries]
-    // A proposal that waits for the owners stays, however many entries follow.
-    let excess = entries.length - HISTORY_LIMIT
-    for (let i = entries.length - 1; i >= 0 && excess > 0; i -= 1) {
-      if (entries[i].status !== 'proposed') {
-        entries.splice(i, 1)
-        excess -= 1
-      }
-    }
-    this.entries = entries
+    this.entries = trim([added, ...this.entries])
     this.save()
     return added
   }
 
+  /** Changes an entry. A proposal that settles may bring the history back to its bound. */
   update(id: string, change: Partial<Omit<HistoryEntry, 'id'>>): void {
-    this.entries = this.entries.map((e) => (e.id === id ? { ...e, ...change, at: new Date().toISOString() } : e))
+    this.entries = trim(this.entries.map((e) => (e.id === id ? { ...e, ...change, at: new Date().toISOString() } : e)))
     this.save()
   }
 
@@ -108,7 +122,7 @@ export class History {
   }
 
   clear(): void {
-    this.entries = this.entries.filter((e) => e.status === 'proposed')
+    this.entries = this.entries.filter(mustKeep)
     this.save()
   }
 }

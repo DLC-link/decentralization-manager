@@ -43,6 +43,26 @@ test('drops the oldest finished entries, never a proposal that waits for the own
   expect(history.list()[0].summary).toBe(`refused ${HISTORY_LIMIT + 4}`)
 })
 
+test('keeps every proposal that waits for the owners, past the limit', () => {
+  const history = new History('alice::1220aa')
+  for (let i = 0; i <= HISTORY_LIMIT; i += 1) history.add(entry('proposed', `waiting ${i}`))
+
+  expect(history.list()).toHaveLength(HISTORY_LIMIT + 1)
+  expect(history.proposed()).toHaveLength(HISTORY_LIMIT + 1)
+})
+
+test('drops settled entries when a proposal settles past the limit, and keeps the proposals that wait', () => {
+  const history = new History('alice::1220aa')
+  for (let i = 0; i <= HISTORY_LIMIT; i += 1) history.add(entry('proposed', `waiting ${i}`))
+  const oldest = history.list().at(-1)!
+
+  history.update(oldest.id, { status: 'executed' })
+
+  expect(history.list()).toHaveLength(HISTORY_LIMIT)
+  expect(history.proposed()).toHaveLength(HISTORY_LIMIT)
+  expect(new History('alice::1220aa').list()).toHaveLength(HISTORY_LIMIT)
+})
+
 test('clears everything but the proposals that wait for the owners', () => {
   const history = new History('alice::1220aa')
   history.add(entry('proposed', 'waiting'))
