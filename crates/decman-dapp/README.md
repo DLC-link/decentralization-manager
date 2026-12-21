@@ -13,7 +13,9 @@ can be two owners.
 The wallet has one selected account for the whole browser. Before each
 signature, and before each call to the owner's node, the dApp checks that the
 selected account is still the tab's owner. If it is not, the dApp asks the user
-to select it.
+to select it. Before each signature, the dApp also checks that the wallet's node
+is the node that the proposal names for the owner. An owner cannot sign a
+proposal that names another node, but can reject it.
 
 Party creation is real:
 

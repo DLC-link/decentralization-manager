@@ -7,6 +7,7 @@ import {
   approveAsCovalidator,
   hostStep,
   isUnconfirmed,
+  namesOtherNode,
   ownerName,
   ownersReached,
   partyHosted,
@@ -98,6 +99,7 @@ function ProposalCard({
   const isProposer = owner.publicKey === proposal.proposerKey
   const refused = refusedEverywhere(proposal)
   const ownNode = plan.owners.find((o) => o.publicKey === owner.publicKey)?.participant ?? ''
+  const otherNode = namesOtherNode(plan, owner)
   const current = partyHosted(proposal) ? 4 : !complete ? 1 : !ownersReached(proposal) ? 2 : 3
   const [tone, label] = statusOf(proposal, complete)
 
@@ -205,10 +207,16 @@ function ProposalCard({
         </p>
       )}
       {isUnconfirmed(proposal) && <p className="warning">{NOT_CONFIRMED_NOTE}</p>}
+      {otherNode && !signed && (
+        <p className="error">
+          This proposal names <Uid value={ownNode} /> as your node, but your node is <Uid value={owner.participantId} />.
+          Do not sign it. Reject it, or ask the proposer to withdraw it.
+        </p>
+      )}
       {open && (
         <div className="actions">
           {partyHosted(proposal) && <button onClick={() => onOpenParty(plan.partyId)}>Open party</button>}
-          {!signed && (
+          {!signed && !otherNode && (
             <button
               disabled={signing}
               onClick={() =>

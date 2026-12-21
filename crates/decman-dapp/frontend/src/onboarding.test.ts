@@ -12,6 +12,7 @@ import {
   hostOwnParties,
   hostStep,
   isUnconfirmed,
+  rejectProposal,
   partyHosted,
   selectAccountText,
   signProposal,
@@ -62,6 +63,7 @@ beforeEach(async () => {
 
 afterEach(() => {
   vi.unstubAllGlobals()
+  vi.restoreAllMocks()
 })
 
 /** Selects an account in the wallet. Each account's wallet reaches that owner's node. */
@@ -224,6 +226,7 @@ describe('owner signatures', { timeout: 20_000 }, () => {
       'GET /v2/parties/participant-id',
       'GET /v2/state/connected-synchronizers',
       'POST /v2/parties/external/generate-topology',
+      'GET /v2/parties/participant-id',
     ])
   })
 
@@ -235,6 +238,49 @@ describe('owner signatures', { timeout: 20_000 }, () => {
 
     await expect(signProposal(stored().proposal.id, bob)).rejects.toThrow(
       `Test Wallet has another account selected. Select the account with key fingerprint ${shortHex(bob.namespace)} in Test Wallet and try again.`,
+    )
+    expect(wallet.requests.slice(before).map((r) => r.method)).not.toContain('signMessage')
+    expect(stored().proposal.signatures.map((s) => s.publicKey)).toEqual([alice.publicKey])
+  })
+
+  test('a proposal that names another node for the owner is refused before the wallet signs, and the owner can reject it', async () => {
+    const { alice, bob } = await owners()
+    // Alice pastes Bob's key with a node that is not his.
+    const proposal: PartyProposal = {
+      partyHint: 'treasury',
+      owners: [
+        { publicKey: alice.publicKey, participant: alice.participantId },
+        { publicKey: bob.publicKey, participant: nodes.sv.participantId },
+      ],
+      signingThreshold: 2,
+      namespaceThreshold: 2,
+      confirmationThreshold: 1,
+      covalidators: [],
+    }
+    select('alice')
+    await createProposal(alice, proposal, { [bob.publicKey]: 'Bob' })
+    const { id } = stored().proposal
+    select('bob')
+    const before = wallet.requests.length
+
+    await expect(signProposal(id, bob)).rejects.toThrow(
+      `The proposal names ${nodes.sv.participantId} as your node, but your node is ${nodes.bob.participantId}. Do not sign it. Reject it, or ask the proposer to withdraw it.`,
+    )
+    expect(wallet.requests.slice(before).map((r) => r.method)).not.toContain('signMessage')
+    expect(stored().proposal.signatures.map((s) => s.publicKey)).toEqual([alice.publicKey])
+    rejectProposal(id, bob)
+    expect(stored().proposal.status).toBe('rejected')
+  })
+
+  test("signing waits until the wallet reaches the node that the proposal names for the owner", async () => {
+    const { alice, bob } = await owners()
+    await propose(alice, [bob])
+    select('bob')
+    wallet.node = nodes.sv
+    const before = wallet.requests.length
+
+    await expect(signProposal(stored().proposal.id, bob)).rejects.toThrow(
+      `Your wallet's node is ${nodes.sv.participantId}, but the proposal names ${nodes.bob.participantId} as your node.`,
     )
     expect(wallet.requests.slice(before).map((r) => r.method)).not.toContain('signMessage')
     expect(stored().proposal.signatures.map((s) => s.publicKey)).toEqual([alice.publicKey])
@@ -288,6 +334,7 @@ describe('owner signatures', { timeout: 20_000 }, () => {
       'status',
       'connect',
       'getPrimaryAccount',
+      'ledgerApi',
       'signMessage',
     ])
     expect(stored().verified.has(bob.publicKey)).toBe(true)

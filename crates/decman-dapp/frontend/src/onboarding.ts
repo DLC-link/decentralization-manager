@@ -59,6 +59,8 @@ export const TOPOLOGY_NOTE =
 const now = () => new Date().toISOString()
 const message = (error: unknown) => (error instanceof Error ? error.message : String(error))
 
+const OTHER_NODE = 'Do not sign it. Reject it, or ask the proposer to withdraw it.'
+
 /** The text of a failed call. A covalidator's refused token most likely expired. */
 const failureText = (error: unknown) =>
   error instanceof ledger.LedgerError && error.status === 401
@@ -101,13 +103,30 @@ async function ownerWallet(
   }
 }
 
-/** The owner's signature on the combined hash, as hex, from the owner's wallet. */
-async function ownerSignature(owner: Owner, onboarding: Onboarding): Promise<string> {
+/**
+ * Refuses unless the wallet's node is `participant`, the node that the
+ * proposal names for the owner. `then` says what the owner can do instead.
+ */
+async function checkWalletNode(extension: WalletExtension, participant: string, then: string): Promise<void> {
+  const reached = await ledger.participantId(ledger.throughWallet(extension))
+  if (reached !== participant) {
+    throw new Error(`Your wallet's node is ${reached}, but the proposal names ${participant} as your node. ${then}`)
+  }
+}
+
+/**
+ * The owner's signature on the combined hash, as hex, from the owner's
+ * wallet. The proposal must name the wallet's node as the owner's node: a
+ * signature on another node's hosting completes a party that the owner's
+ * node never hosts.
+ */
+async function ownerSignature(owner: Owner, onboarding: Onboarding, participant: string): Promise<string> {
   const { providerName } = owner
   const unsupported = `${providerName} cannot sign topology transactions. It must support the ${TOPOLOGY_MESSAGE_TYPE} message type.`
   // Checked before each signature, right before the wallet signs.
   const { extension, supportedMessageTypes } = await ownerWallet(owner, { connect: true })
   if (!supportedMessageTypes.includes(TOPOLOGY_MESSAGE_TYPE)) throw new Error(unsupported)
+  await checkWalletNode(extension, participant, 'Select the account that you logged in with, and try again.')
   let signature: string
   try {
     // The wallet computes the combined hash from the transactions itself.
@@ -136,6 +155,14 @@ function ownParticipant(plan: PartyPlan, owner: Owner): string {
   const own = plan.owners.find((o) => o.publicKey === owner.publicKey)
   if (!own) throw new Error('You are not an owner of this party.')
   return own.participant
+}
+
+/**
+ * Whether the proposal names another node than the owner's as the owner's
+ * node. The owner must not sign it, and can reject it.
+ */
+export function namesOtherNode(plan: PartyPlan, owner: Owner): boolean {
+  return ownParticipant(plan, owner) !== owner.participantId
 }
 
 /** A host is an owner's participant or a covalidator. */
@@ -206,7 +233,7 @@ export async function createProposal(
   // Creating the proposal carries the proposer's signature, after the same
   // check as any other signature.
   const { onboarding } = recheckProposal(entry)
-  const signature = await ownerSignature(owner, onboarding)
+  const signature = await ownerSignature(owner, onboarding, owner.participantId)
   entry.signatures = [{ publicKey: owner.publicKey, signature, signedAt: now() }]
   checkNewPartyId(plan.partyId)
   addProposal(entry)
@@ -263,7 +290,11 @@ export async function signProposal(id: string, owner: Owner): Promise<void> {
   if (proposal.status !== 'open') throw new Error('The proposal is no longer open.')
   // A stored signature that fails to verify is replaced, not kept.
   if (verifiedOwners(plan, onboarding, proposal.signatures).has(owner.publicKey)) return
-  const signature = await ownerSignature(owner, onboarding)
+  const participant = ownParticipant(plan, owner)
+  if (participant !== owner.participantId) {
+    throw new Error(`The proposal names ${participant} as your node, but your node is ${owner.participantId}. ${OTHER_NODE}`)
+  }
+  const signature = await ownerSignature(owner, onboarding, participant)
   const entry: Signature = { publicKey: owner.publicKey, signature, signedAt: now() }
   changeProposal(id, (p) => ({
     ...p,
@@ -407,12 +438,7 @@ async function submit(id: string, owner: Owner, extension: WalletExtension): Pro
     if (proposal.status !== 'open') throw new Error('The proposal is no longer open.')
     const requests = requestsOf(proposal)
     const node = ledger.throughWallet(extension)
-    const reached = await ledger.participantId(node)
-    if (reached !== participant) {
-      throw new Error(
-        `Your wallet's node is ${reached}, but the proposal names ${participant} as your node. Use the wallet account you signed with.`,
-      )
-    }
+    await checkWalletNode(extension, participant, 'Use the wallet account you signed with.')
     const reportedBy = owner.name
     if (await hostsParty(node, plan.partyId)) {
       report(id, participant, { step: 'hosted', detail: 'Already hosts the party.', reportedBy })
