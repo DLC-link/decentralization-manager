@@ -8,6 +8,7 @@ import {
   approveAsCovalidator,
   hostStep,
   isUnconfirmed,
+  isYou,
   namesOtherNode,
   ownerParty,
   ownersReached,
@@ -97,9 +98,10 @@ function ProposalCard({
   const open = proposal.status === 'open'
   const signed = verifiedKeys.has(owner.publicKey)
   const storedBadly = !signed && !!signatureOf(owner.publicKey)
-  const isProposer = owner.publicKey === proposal.proposerKey
+  const you = plan.owners.find((o) => isYou(o, owner))
+  const isProposer = you?.publicKey === proposal.proposerKey
   const refused = refusedEverywhere(proposal)
-  const ownNode = plan.owners.find((o) => o.publicKey === owner.publicKey)?.participant ?? ''
+  const ownNode = you?.participant ?? ''
   const otherNode = namesOtherNode(plan, owner)
   const current = partyHosted(proposal) ? 4 : !complete ? 1 : !ownersReached(proposal) ? 2 : 3
   const [tone, label] = statusOf(proposal, complete)
@@ -184,7 +186,7 @@ function ProposalCard({
             return (
               <tr key={o.publicKey}>
                 <td>
-                  <Person name={o.publicKey === owner.publicKey ? `${name} (you)` : name} title={o.partyId} />
+                  <Person name={isYou(o, owner) ? `${name} (you)` : name} title={o.partyId} />
                 </td>
                 <td>
                   <Uid value={o.participant} />

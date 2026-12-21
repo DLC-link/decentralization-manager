@@ -157,13 +157,22 @@ async function ownerSignature(owner: Owner, onboarding: Onboarding, participant:
 
 // ---- Proposals -------------------------------------------------------------
 
+/**
+ * Whether the proposal's owner `o` is the logged-in owner: the same party
+ * and the same key. A proposal that pairs the owner's key with another
+ * party, or the owner's party with another key, does not name this owner.
+ */
+export function isYou(o: { partyId: string; publicKey: string }, owner: Owner): boolean {
+  return o.publicKey === owner.publicKey && o.partyId === owner.partyId
+}
+
 function isOwner(plan: PartyPlan, owner: Owner): boolean {
-  return plan.owners.some((o) => o.publicKey === owner.publicKey)
+  return plan.owners.some((o) => isYou(o, owner))
 }
 
 /** The participant that the proposal names as `owner`'s node. */
 function ownParticipant(plan: PartyPlan, owner: Owner): string {
-  const own = plan.owners.find((o) => o.publicKey === owner.publicKey)
+  const own = plan.owners.find((o) => isYou(o, owner))
   if (!own) throw new Error('You are not an owner of this party.')
   return own.participant
 }
@@ -342,8 +351,10 @@ export function refusedEverywhere(proposal: Proposal): boolean {
  */
 export function withdrawProposal(id: string, owner: Owner): void {
   const proposal = findProposal(id)
-  recheckProposal(proposal)
-  if (proposal.proposerKey !== owner.publicKey) throw new Error('Only the proposer can withdraw the proposal.')
+  const { plan } = recheckProposal(proposal)
+  if (proposal.proposerKey !== owner.publicKey || !isOwner(plan, owner)) {
+    throw new Error('Only the proposer can withdraw the proposal.')
+  }
   if (!refusedEverywhere(proposal)) {
     if (!untouched(proposal)) throw new Error('A node may already hold the signed bundle. The proposal can only be tried again.')
     if (isComplete(proposal)) throw new Error('Every owner has signed, so the proposal can no longer be withdrawn.')

@@ -12,6 +12,7 @@ import {
   hostOwnParties,
   hostStep,
   isUnconfirmed,
+  proposalsOf,
   rejectProposal,
   partyHosted,
   selectAccountText,
@@ -280,6 +281,34 @@ describe('owner signatures', { timeout: 20_000 }, () => {
     expect(stored().proposal.signatures.map((s) => s.publicKey)).toEqual([alice.publicKey])
     rejectProposal(id, bob)
     expect(stored().proposal.status).toBe('rejected')
+  })
+
+  test("a proposal that pairs the owner's key and node with another party is not the owner's to sign or reject", async () => {
+    const { alice, bob } = await owners()
+    // Alice pastes Bob's key and node with another party's id. Bob's wallet and login stay as they are.
+    const proposal: PartyProposal = {
+      partyHint: 'treasury',
+      owners: [
+        { partyId: alice.partyId, publicKey: alice.publicKey, participant: alice.participantId },
+        { partyId: `carol::1220${'dd'.repeat(32)}`, publicKey: bob.publicKey, participant: bob.participantId },
+      ],
+      signingThreshold: 2,
+      namespaceThreshold: 2,
+      confirmationThreshold: 1,
+      covalidators: [],
+    }
+    select('alice')
+    await createProposal(alice, proposal)
+    const { id } = stored().proposal
+    select('bob')
+    const before = wallet.requests.length
+
+    expect(proposalsOf(getProposals(), bob)).toEqual([])
+    await expect(signProposal(id, bob)).rejects.toThrow('You are not an owner of this party.')
+    expect(() => rejectProposal(id, bob)).toThrow('You are not an owner of this party.')
+    expect(wallet.requests.slice(before)).toEqual([])
+    expect(stored().proposal.signatures.map((s) => s.publicKey)).toEqual([alice.publicKey])
+    expect(stored().proposal.status).toBe('open')
   })
 
   test("signing waits until the wallet reaches the node that the proposal names for the owner", async () => {

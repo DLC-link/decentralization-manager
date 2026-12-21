@@ -18,6 +18,10 @@ is the node that the proposal names for the owner. An owner cannot sign a
 proposal that names another node, but can reject it. Right before the dApp sends
 the party to the owner's node, it checks the account and the node again.
 
+A proposal is the owner's only when one of its owners has both the owner's
+party and the owner's key. A proposal that pairs the owner's key with another
+party does not show, and the owner cannot sign or reject it.
+
 Party creation is real:
 
 - The party id is the decentralized namespace of the owners' keys.
