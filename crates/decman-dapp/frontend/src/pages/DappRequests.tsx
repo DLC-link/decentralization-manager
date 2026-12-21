@@ -28,11 +28,19 @@ export function DappRequests({ wc }: { wc: WalletConnect | null }) {
       {wc && (
         <>
           <Section title="Transactions to review">
-            <p className="hint">
-              A connected dApp asks your party to submit each transaction below. Read it before you approve. Approving
-              creates a proposal, and each owner signs it in their wallet. The dApp learns the outcome once the
-              transaction runs, or once the owners reject it or let it expire.
-            </p>
+            {wc.controller.cannotPropose ? (
+              <p className="warning">
+                {wc.controller.cannotPropose} A connected dApp asks your party to submit each transaction below.
+                Proposing is off, so none of them runs. Reject a transaction to tell the dApp at once. Otherwise the
+                request expires.
+              </p>
+            ) : (
+              <p className="hint">
+                A connected dApp asks your party to submit each transaction below. Read it before you approve.
+                Approving creates a proposal, and each owner signs it in their wallet. The dApp learns the outcome once
+                the transaction runs, or once the owners reject it or let it expire.
+              </p>
+            )}
             {state.transactions.length === 0 && (
               <EmptyState icon="check">No transaction waits for your review.</EmptyState>
             )}
@@ -110,7 +118,11 @@ function TransactionReview({ tx, wc }: { tx: PendingTransaction; wc: WalletConne
         )
       })}
       <div className="actions">
-        <button disabled={tx.proposing || expired} onClick={() => run(() => wc.controller.approveTransaction(tx.id))}>
+        <button
+          disabled={tx.proposing || expired || wc.controller.cannotPropose !== null}
+          title={wc.controller.cannotPropose ?? undefined}
+          onClick={() => run(() => wc.controller.approveTransaction(tx.id))}
+        >
           {tx.proposing ? 'Proposing…' : 'Propose to the owners'}
         </button>
         <button
