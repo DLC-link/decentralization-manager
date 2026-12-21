@@ -441,20 +441,43 @@ function requestsOf(proposal: Proposal): AllocationRequests {
   )
 }
 
+/**
+ * How long one background poll may take before the next poll may start. A
+ * submission's reads before the allocation have the same bound.
+ */
+export const POLL_TIMEOUT_MS = 60_000
+
+/** A submission that this tab runs now. */
+interface Attempt {
+  /** Its reads before the allocation ran past their bound. */
+  expired: boolean
+}
+
 // Submissions that this tab runs now, so that a click and the automatic
-// submission do not send the same bundle at once.
-const submitting = new Set<string>()
+// submission do not send the same bundle at once. An attempt whose reads ran
+// past their bound gives way to the next attempt, and never allocates.
+const submitting = new Map<string, Attempt>()
 
 /**
  * Sends every transaction and every owner signature to the owner's node,
  * which is that node's consent to host the party. A node that already hosts
  * the party is skipped, and one that says the party already exists counts as
- * a success.
+ * a success. The reads before the allocation have `timeoutMs`. The
+ * allocation has no bound, so that two allocations never run at once.
  */
-async function submit(from: Login, proposal: Proposal, owner: Owner, extension: WalletExtension): Promise<void> {
+async function submit(
+  from: Login,
+  proposal: Proposal,
+  owner: Owner,
+  extension: WalletExtension,
+  timeoutMs: number,
+): Promise<void> {
   const { plan } = proposal
-  if (submitting.has(plan.partyId)) return
-  submitting.add(plan.partyId)
+  const running = submitting.get(plan.partyId)
+  if (running && !running.expired) return
+  const attempt: Attempt = { expired: false }
+  submitting.set(plan.partyId, attempt)
+  const bound = setTimeout(() => (attempt.expired = true), timeoutMs)
   try {
     const participant = ownParticipant(plan, owner)
     const requests = requestsOf(proposal)
@@ -466,6 +489,9 @@ async function submit(from: Login, proposal: Proposal, owner: Owner, extension: 
     // account on the owner's node, so both are checked again right here.
     await checkWalletNode(extension, participant, SIGNED_WITH)
     await checkWalletAccount(owner, extension)
+    // A later attempt may run now. This one ends without a word.
+    if (attempt.expired) return
+    clearTimeout(bound)
     if (hosted) {
       report(from, proposal, participant, { step: 'hosted', detail: 'Already hosts the party.' })
       return
@@ -486,7 +512,8 @@ async function submit(from: Login, proposal: Proposal, owner: Owner, extension: 
     }
     report(from, proposal, participant, { step: 'submitted', detail: 'Received every transaction and the owner signatures.' })
   } finally {
-    submitting.delete(plan.partyId)
+    clearTimeout(bound)
+    if (submitting.get(plan.partyId) === attempt) submitting.delete(plan.partyId)
   }
 }
 
@@ -495,7 +522,7 @@ export async function submitToOwnNode(proposal: Proposal, owner: Owner): Promise
   const from = currentLogin()
   if (!isComplete(proposal)) throw new Error('Every owner must sign first.')
   const { extension } = await ownerWallet(owner, { connect: true })
-  await submit(from, proposal, owner, extension)
+  await submit(from, proposal, owner, extension, POLL_TIMEOUT_MS)
 }
 
 /**
@@ -503,9 +530,10 @@ export async function submitToOwnNode(proposal: Proposal, owner: Owner): Promise
  * Then, for each complete party, checks the covalidators that this browser
  * knows, and sends the party to the owner's node once. A failed submission
  * waits for Try again. While the wallet has another account selected, the
- * tab does nothing. Returns what the page should say, if anything.
+ * tab does nothing. The submission's reads before the allocation have
+ * `timeoutMs`. Returns what the page should say, if anything.
  */
-export async function pollLedger(owner: Owner): Promise<string | null> {
+export async function pollLedger(owner: Owner, timeoutMs = POLL_TIMEOUT_MS): Promise<string | null> {
   const from = currentLogin()
   let extension: WalletExtension
   try {
@@ -525,7 +553,7 @@ export async function pollLedger(owner: Owner): Promise<string | null> {
     try {
       const own = ownParticipant(plan, owner)
       await check(from, proposal, own, node)
-      if (hostStep(proposal, own, owner) === 'waiting') await submit(from, proposal, owner, extension)
+      if (hostStep(proposal, own, owner) === 'waiting') await submit(from, proposal, owner, extension, timeoutMs)
       for (const participant of plan.hosts) {
         const covalidator = roleOf(plan, participant) === 'covalidator' && covalidatorOf(participant)
         if (covalidator) await check(from, proposal, participant, ledger.jsonApi(covalidator))
@@ -536,9 +564,6 @@ export async function pollLedger(owner: Owner): Promise<string | null> {
   }
   return notice
 }
-
-/** How long one background poll may take before the next poll may start. */
-export const POLL_TIMEOUT_MS = 60_000
 
 /**
  * Runs the background polls of `owner`, one at a time, and passes each
@@ -578,7 +603,7 @@ export function backgroundPolls(
       () => end(poll, `${owner.providerName} did not answer this tab's reads in time. The tab tries again on its next poll.`),
       timeoutMs,
     )
-    pollLedger(owner).then(
+    pollLedger(owner, timeoutMs).then(
       (notice) => end(poll, notice),
       (error: unknown) => end(poll, message(error)),
     )

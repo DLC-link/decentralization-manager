@@ -695,6 +695,46 @@ describe('background polls', { timeout: 20_000 }, () => {
     expect(notices).toHaveLength(2)
   })
 
+  test('a submission whose wallet read does not settle in time gives way to the next poll, and never allocates', async () => {
+    const { bob } = await signedByBoth()
+    const { allocate } = expectedRequests(current())
+    // The wallet holds its answer to the submission's first read of the node's id.
+    let held = false
+    let release = () => {}
+    wallet.beforeAnswer = (method, params) => {
+      if (held || method !== 'ledgerApi') return undefined
+      if ((params as { resource?: unknown }).resource !== '/v2/parties/participant-id') return undefined
+      held = true
+      return new Promise<void>((resolve) => (release = resolve))
+    }
+    const notices: (string | null)[] = []
+    const polls = backgroundPolls(bob, (notice) => notices.push(notice), 200)
+
+    polls.run()
+    await vi.waitFor(() => expect(notices).toHaveLength(1))
+    expect(allocations(nodes.bob)).toEqual([])
+    polls.run()
+    await vi.waitFor(() => expect(notices).toHaveLength(2))
+    expect(notices[1]).toBeNull()
+    expect(allocations(nodes.bob)).toEqual([allocate])
+    expect(hostStep(current(), nodes.bob.participantId, bob)).toBe('submitted')
+
+    // The first attempt now gets its answer, and ends without a second allocation.
+    const asked = () => wallet.requests.length
+    const before = asked()
+    release()
+    // It asks the wallet again after the held answer, and then gets every answer.
+    await vi.waitFor(() => {
+      expect(asked()).toBeGreaterThan(before)
+      expect(wallet.answered).toHaveLength(asked())
+    })
+    await new Promise((resolve) => setTimeout(resolve, 200))
+    polls.stop()
+
+    expect(allocations(nodes.bob)).toEqual([allocate])
+    expect(hostStep(current(), nodes.bob.participantId, bob)).toBe('submitted')
+  })
+
   test('an approval that takes longer than the bound still completes, and the polls go on meanwhile', async () => {
     const { alice, bob } = await owners()
     await propose(alice, [bob])

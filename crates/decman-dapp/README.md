@@ -74,6 +74,10 @@ from Digital Asset's `canton-signature-request` package:
   after 60 seconds no longer holds the next one, so a wallet that never
   answers a read cannot stop the polls. This bound applies to the polls
   only, never to an approval in the wallet.
+- A submission's reads before the allocation have the same 60-second
+  bound. A submission that runs past it gives way to the next poll, and it
+  never allocates when its answers arrive late. The allocation itself has no
+  bound, so two allocations of one party never run at once.
 - A proposal has a deadline 7 days after its creation. The contract refuses
   a signature or a rejection from the deadline on, and the browser refuses
   both too. After the deadline, any owner can Close an unfinished proposal.
