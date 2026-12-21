@@ -335,15 +335,20 @@ pub fn active_proposals_request(party: &str, offset: i64) -> Value {
 /// # Errors
 ///
 /// Errors when the arguments do not parse, the request does not create a
-/// party, its parameters fail the proposal checks, any of the above
-/// disagrees, the requester is not an owner, or a signature or rejection
-/// names a key that is not an owner's.
+/// party or names a supervisor, its parameters fail the proposal checks,
+/// any of the above disagrees, the requester is not an owner, or a
+/// signature or rejection names a key that is not an owner's.
 pub fn parse_proposal_contract(create_argument: &Value) -> Result<ProposalContract, Error> {
     let invalid = |reason: &str| Error::InvalidProposalContract(reason.to_owned());
     let arguments = RequestArguments::deserialize(create_argument)
         .map_err(|e| Error::InvalidProposalContract(e.to_string()))?;
     if arguments.payload.tag != CREATE_PARTY {
         return Err(invalid("it does not create a party"));
+    }
+    // A supervisor sees the request and can add signatures, and the dApp
+    // never names one. The owners would not see that role in the proposal.
+    if arguments.supervisor.is_some() {
+        return Err(invalid("it names a supervisor, which the dApp never sets"));
     }
     let payload = CreatePartyPayload::deserialize(&arguments.payload.value)
         .map_err(|e| Error::InvalidProposalContract(e.to_string()))?;
@@ -840,6 +845,22 @@ mod tests {
         assert_eq!(second.signer, "owner-2::122002");
         assert_eq!(second.public_key, new.proposal.owners[1].public_key);
         assert_eq!(second.signature, hex::encode([7_u8; 64]));
+    }
+
+    /// The dApp creates every request without a supervisor. A request that
+    /// names one, with every other field as the dApp builds it, is refused.
+    #[test]
+    fn a_contract_with_a_supervisor_is_refused() {
+        let new = new_proposal(31);
+        let mut arguments = create_arguments(&new);
+        assert!(parse_proposal_contract(&arguments).is_ok());
+
+        arguments["supervisor"] = json!("supervisor::1220ff");
+        let result = parse_proposal_contract(&arguments);
+        assert!(
+            matches!(&result, Err(Error::InvalidProposalContract(reason)) if reason.contains("supervisor")),
+            "{result:?}"
+        );
     }
 
     #[test]
