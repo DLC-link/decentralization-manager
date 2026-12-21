@@ -15,7 +15,8 @@ signature, and before each call to the owner's node, the dApp checks that the
 selected account is still the tab's owner. If it is not, the dApp asks the user
 to select it. Before each signature, the dApp also checks that the wallet's node
 is the node that the proposal names for the owner. An owner cannot sign a
-proposal that names another node, but can reject it.
+proposal that names another node, but can reject it. Right before the dApp sends
+the party to the owner's node, it checks the account and the node again.
 
 Party creation is real:
 

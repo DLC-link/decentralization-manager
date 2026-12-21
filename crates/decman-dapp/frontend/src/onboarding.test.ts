@@ -419,6 +419,23 @@ describe('hosting', { timeout: 20_000 }, () => {
     expect(hostStep(stored().proposal, nodes.bob.participantId)).toBe('waiting')
   })
 
+  test('an account switch during the lookup stops the allocation', async () => {
+    const { bob, plan } = await signedByBoth()
+    // Another tab selects Alice's account while Bob's node looks the party up.
+    const handle = nodes.bob.handle.bind(nodes.bob)
+    vi.spyOn(nodes.bob, 'handle').mockImplementation((method, path, body) => {
+      if (path === `/v2/parties/${encodeURIComponent(plan.partyId)}`) select('alice')
+      return handle(method, path, body)
+    })
+
+    expect(await hostOwnParties(bob)).toBe(
+      `Your wallet's node is ${nodes.alice.participantId}, but the proposal names ${nodes.bob.participantId} as your node. Use the wallet account you signed with.`,
+    )
+    expect(allocations(nodes.alice)).toEqual([])
+    expect(allocations(nodes.bob)).toEqual([])
+    expect(hostStep(stored().proposal, nodes.bob.participantId)).toBe('waiting')
+  })
+
   test("a covalidator's stand-in approval follows the owners' nodes", async () => {
     await addCovalidator('SV', SV_URL, 'token')
     const sv = nodes.sv.participantId

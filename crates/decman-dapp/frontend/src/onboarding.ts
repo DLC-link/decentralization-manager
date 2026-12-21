@@ -61,6 +61,8 @@ const message = (error: unknown) => (error instanceof Error ? error.message : St
 
 const OTHER_NODE = 'Do not sign it. Reject it, or ask the proposer to withdraw it.'
 
+const SIGNED_WITH = 'Use the wallet account you signed with.'
+
 /** The text of a failed call. A covalidator's refused token most likely expired. */
 const failureText = (error: unknown) =>
   error instanceof ledger.LedgerError && error.status === 401
@@ -100,6 +102,13 @@ async function ownerWallet(
     return { extension, supportedMessageTypes: status.supportedMessageTypes }
   } catch (error) {
     throw new Error(walletFailure(error, providerName, `The connection was refused in ${providerName}.`))
+  }
+}
+
+/** Refuses unless the wallet still has the owner's account selected. */
+async function checkWalletAccount(owner: Owner, extension: WalletExtension): Promise<void> {
+  if ((await primaryAccountKey(extension)) !== owner.publicKey) {
+    throw new Error(`${owner.providerName} has another account selected. ${selectAccountText(owner)}`)
   }
 }
 
@@ -438,9 +447,15 @@ async function submit(id: string, owner: Owner, extension: WalletExtension): Pro
     if (proposal.status !== 'open') throw new Error('The proposal is no longer open.')
     const requests = requestsOf(proposal)
     const node = ledger.throughWallet(extension)
-    await checkWalletNode(extension, participant, 'Use the wallet account you signed with.')
+    await checkWalletNode(extension, participant, SIGNED_WITH)
     const reportedBy = owner.name
-    if (await hostsParty(node, plan.partyId)) {
+    const hosted = await hostsParty(node, plan.partyId)
+    // Another tab may have selected another account during the lookup. The
+    // lookup's answer and the allocation must both come from the owner's
+    // account on the owner's node, so both are checked again right here.
+    await checkWalletNode(extension, participant, SIGNED_WITH)
+    await checkWalletAccount(owner, extension)
+    if (hosted) {
       report(id, participant, { step: 'hosted', detail: 'Already hosts the party.', reportedBy })
       return
     }
