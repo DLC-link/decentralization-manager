@@ -10,7 +10,7 @@ import {
   hostStep,
   hostedByOwnNode,
   isComplete,
-  isExpired,
+  isClosable,
   isInvalid,
   isYou,
   namesOtherNode,
@@ -74,20 +74,26 @@ function statusOf(proposal: Proposal, owner: Owner): [Tone, string] {
   return ['accent', 'Creating']
 }
 
-/** A proposal past its deadline shows only that, and Close. */
+/** A proposal past its deadline that is no valid party shows only that, and Close. */
 function ExpiredCard({ proposal, owner }: { proposal: Proposal; owner: Owner }) {
   const [error, run] = useAction()
+  const deadline = new Date(proposal.deadline).toLocaleString()
   return (
     <article className="card">
       <div className="card-head">
         <h3>
           <PartyId value={proposal.plan.partyId} />
         </h3>
-        <Badge tone="muted">Expired</Badge>
+        {isInvalid(proposal) ? <Badge tone="error">Invalid</Badge> : <Badge tone="muted">Expired</Badge>}
       </div>
-      <p className="muted">
-        The deadline passed on {new Date(proposal.deadline).toLocaleString()} before every owner signed.
-      </p>
+      {isInvalid(proposal) ? (
+        <p className="error">
+          The contract says that every owner signed, but not every signature verifies in this browser. The deadline
+          passed on {deadline}. Close the proposal to free its party id.
+        </p>
+      ) : (
+        <p className="muted">The deadline passed on {deadline} before every owner signed.</p>
+      )}
       <div className="actions">
         <button className="ghost" onClick={() => run(() => closeProposal(proposal, owner))}>
           Close
@@ -110,7 +116,7 @@ function ProposalCard({
   const [error, run] = useAction()
   // A wallet may wait minutes for the owner's approval.
   const [signing, setSigning] = useState(false)
-  if (isExpired(proposal)) return <ExpiredCard proposal={proposal} owner={owner} />
+  if (isClosable(proposal)) return <ExpiredCard proposal={proposal} owner={owner} />
   const { plan, onboarding } = proposal
   const signatureOf = (publicKey: string) => proposal.signatures.find((s) => s.publicKey === publicKey)
   const verified = verifiedOwners(plan, onboarding, proposal.signatures).size

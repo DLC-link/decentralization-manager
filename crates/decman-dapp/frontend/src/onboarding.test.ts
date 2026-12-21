@@ -24,6 +24,7 @@ import {
   hostStep,
   hostedByOwnNode,
   isComplete,
+  isClosable,
   isExpired,
   isInvalid,
   pollLedger,
@@ -571,15 +572,57 @@ describe('proposal contract', { timeout: 20_000 }, () => {
   })
 
   test('a complete party proposal stays: the contract keeps it until the deadline, and the browser after it', async () => {
-    const { bob } = await signedByBoth()
+    const { alice, bob } = await signedByBoth()
     const close = proposalChoiceCommand(current().contractId, { choice: 'close', signer: bob.partyId })
     expect(refusalOf(() => network.ledger.submit(bob.partyId, close))).toBe(
       'Before its deadline, a completed CreateParty request is the record of the party and cannot be closed.',
     )
     vi.spyOn(Date, 'now').mockReturnValue(Date.parse(current().deadline) + 1)
 
-    await expect(closeProposal(current(), bob)).rejects.toThrow('Only a proposal past its deadline can be closed.')
+    await expect(closeProposal(current(), bob)).rejects.toThrow(
+      'Every owner signed, so the proposal is the record of the party and stays.',
+    )
     expect(isExpired(current())).toBe(false)
+    expect(isClosable(current())).toBe(false)
+    select('alice')
+    await expect(createProposal(alice, current().proposal)).rejects.toThrow(
+      'Your owners already have a proposal or a party with this party id.',
+    )
+    expect(network.ledger.contracts).toHaveLength(1)
+  })
+
+  test('an invalid complete proposal can be closed after its deadline, and its party id can be proposed again', async () => {
+    const { alice, bob } = await owners()
+    const plan = await propose(alice, [bob])
+    // The contract takes any 64 bytes as Bob's signature, and so says every owner signed.
+    const signature = toHex(new Uint8Array(64))
+    network.ledger.submit(
+      bob.partyId,
+      proposalChoiceCommand(current().contractId, {
+        choice: 'sign',
+        signer: bob.partyId,
+        publicKey: bob.publicKey,
+        signature,
+      }),
+    )
+    await pollLedger(alice)
+    const invalid = current()
+    expect(isInvalid(invalid)).toBe(true)
+    await expect(closeProposal(invalid, alice)).rejects.toThrow('Only a proposal past its deadline can be closed.')
+    await expect(createProposal(alice, invalid.proposal)).rejects.toThrow(
+      'Your owners already have a proposal or a party with this party id.',
+    )
+    vi.spyOn(Date, 'now').mockReturnValue(Date.parse(invalid.deadline) + 1)
+
+    expect(isClosable(invalid)).toBe(true)
+    await closeProposal(invalid, alice)
+    expect(getSnapshot().proposals).toEqual([])
+    await createProposal(alice, invalid.proposal)
+
+    const replacement = current()
+    expect(replacement.plan.partyId).toBe(plan.partyId)
+    expect(replacement.contractId).not.toBe(invalid.contractId)
+    expect(replacement.completedBy).toBeNull()
   })
 })
 

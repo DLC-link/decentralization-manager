@@ -79,7 +79,9 @@ from Digital Asset's `canton-signature-request` package:
   signed and every signature verifies in the browser. Otherwise the dApp
   marks it invalid. A complete proposal stays: the contract would close it
   after the deadline, but the dApp does not offer that, since its party list
-  comes from the complete proposals.
+  comes from the complete proposals. An invalid proposal is no party, so after
+  the deadline any owner can Close it. Its party id is then free for a new
+  proposal.
 - A rejected or withdrawn proposal is archived, so it vanishes for every
   owner.
 - Nothing about the hosts goes on the ledger. Each tab keeps in memory what

@@ -218,9 +218,24 @@ export function isInvalid(proposal: Proposal): boolean {
   return proposal.completedBy !== null && !isComplete(proposal)
 }
 
+/** The deadline has passed, by this browser's clock. */
+function isPastDeadline(proposal: Proposal): boolean {
+  return Date.parse(proposal.deadline) <= Date.now()
+}
+
 /** The deadline passed before every owner signed. Only Close is left. */
 export function isExpired(proposal: Proposal): boolean {
-  return proposal.completedBy === null && Date.parse(proposal.deadline) <= Date.now()
+  return proposal.completedBy === null && isPastDeadline(proposal)
+}
+
+/**
+ * Whether an owner can close the proposal: its deadline passed, and it is
+ * no valid party. That is an expired proposal, or an invalid one whose
+ * contract says every owner signed. A valid complete proposal is the record
+ * of its party and stays.
+ */
+export function isClosable(proposal: Proposal): boolean {
+  return isPastDeadline(proposal) && (proposal.completedBy === null || isInvalid(proposal))
 }
 
 export function hasSigned(proposal: Proposal, owner: Owner): boolean {
@@ -229,7 +244,7 @@ export function hasSigned(proposal: Proposal, owner: Owner): boolean {
 
 /** Refuses a party id that an open or complete proposal already holds. A party id names one party. */
 function checkNewPartyId(partyId: string): void {
-  if (getSnapshot().proposals.some((p) => p.plan.partyId === partyId && !isExpired(p))) {
+  if (getSnapshot().proposals.some((p) => p.plan.partyId === partyId && !isClosable(p))) {
     throw new Error(
       'Your owners already have a proposal or a party with this party id. A party id names one party, so choose another party name.',
     )
@@ -353,13 +368,15 @@ export async function withdrawProposal(proposal: Proposal, owner: Owner): Promis
 }
 
 /**
- * Any owner ends a proposal whose deadline passed before every owner signed.
- * The contract closes any request from its deadline on, a complete one too.
- * The dApp keeps a complete one, since its party list comes from it.
+ * Any owner ends a proposal whose deadline passed before every owner signed,
+ * or an invalid one whose contract says every owner signed. The contract
+ * closes any request from its deadline on, a complete one too. The dApp
+ * keeps a valid complete one, since its party list comes from it.
  */
 export async function closeProposal(proposal: Proposal, owner: Owner): Promise<void> {
   if (!isOwner(proposal.plan, owner)) throw new Error('You are not an owner of this party.')
-  if (!isExpired(proposal)) throw new Error('Only a proposal past its deadline can be closed.')
+  if (!isPastDeadline(proposal)) throw new Error('Only a proposal past its deadline can be closed.')
+  if (!isClosable(proposal)) throw new Error('Every owner signed, so the proposal is the record of the party and stays.')
   await exercise(owner, proposal, { choice: 'close', signer: owner.partyId })
 }
 
