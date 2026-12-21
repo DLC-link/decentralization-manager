@@ -111,6 +111,8 @@ export class FakeWalletExtension {
   readonly executed: { commandId: string; command: unknown }[] = []
   /** An answer to prepareExecuteAndWait in place of the executed transaction, like a faulty wallet. */
   executeAnswer: unknown
+  /** Holds the answer to a request, after the wallet handled it, until the promise settles. */
+  beforeAnswer: ((method: string, params: unknown) => Promise<void> | undefined) | null = null
   private readonly win: FakeWindow
 
   constructor(win: FakeWindow, id: string, name: string, account: FakeAccount) {
@@ -150,6 +152,7 @@ export class FakeWalletExtension {
           : { code: -32603, message: String(e) }
       response = { jsonrpc: '2.0', id, error }
     }
+    await this.beforeAnswer?.(method, params)
     await new Promise((resolve) => setTimeout(resolve, this.delayMs[method] ?? 0))
     this.answered.push(method)
     this.win.postMessage({ type: RESPONSE_FRAME, response }, ORIGIN)

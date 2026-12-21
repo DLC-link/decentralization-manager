@@ -25,11 +25,13 @@ import {
 import { shortHex } from './format'
 import * as ledger from './ledger'
 import {
+  currentLogin,
   getSnapshot,
   hostReport,
   refreshProposals,
   setHostReport,
   type HostReport,
+  type Login,
   type HostStep,
   type Proposal,
 } from './proposalStore'
@@ -256,11 +258,12 @@ function checkNewPartyId(partyId: string): void {
  * reads the proposals again. Throws the wallet's own error.
  */
 async function send(owner: Owner, command: LedgerCommand): Promise<void> {
+  const from = currentLogin()
   const { extension } = await ownerWallet(owner, { connect: true })
   try {
     await walletPrepareExecuteAndWait(extension, command)
   } finally {
-    await refreshProposals(ledger.throughWallet(extension), owner.partyId).catch(() => undefined)
+    await refreshProposals(ledger.throughWallet(extension), owner.partyId, from).catch(() => undefined)
   }
 }
 
@@ -407,8 +410,8 @@ export function hostedByOwnNode(proposal: Proposal, owner: Owner): boolean {
   return hostStep(proposal, ownParticipant(proposal.plan, owner), owner) === 'hosted'
 }
 
-function report(proposal: Proposal, participant: string, next: Omit<HostReport, 'at'>): void {
-  setHostReport(proposal.plan.partyId, participant, next)
+function report(from: Login, proposal: Proposal, participant: string, next: Omit<HostReport, 'at'>): void {
+  setHostReport(proposal.plan.partyId, participant, next, from)
 }
 
 async function hostsParty(route: ledger.Route, partyId: string): Promise<boolean> {
@@ -416,15 +419,15 @@ async function hostsParty(route: ledger.Route, partyId: string): Promise<boolean
 }
 
 /** Marks a host as hosting once it reports the party as local. */
-async function check(proposal: Proposal, participant: string, route: ledger.Route): Promise<void> {
+async function check(from: Login, proposal: Proposal, participant: string, route: ledger.Route): Promise<void> {
   const current = hostReport(proposal.plan.partyId, participant)
   if (current?.step === 'hosted') return
   try {
     if (await hostsParty(route, proposal.plan.partyId)) {
-      report(proposal, participant, { step: 'hosted', detail: 'Hosts the party.' })
+      report(from, proposal, participant, { step: 'hosted', detail: 'Hosts the party.' })
     }
   } catch (error) {
-    if (current) report(proposal, participant, { step: current.step, detail: `Still waiting: ${failureText(error)}` })
+    if (current) report(from, proposal, participant, { step: current.step, detail: `Still waiting: ${failureText(error)}` })
   }
 }
 
@@ -448,7 +451,7 @@ const submitting = new Set<string>()
  * the party is skipped, and one that says the party already exists counts as
  * a success.
  */
-async function submit(proposal: Proposal, owner: Owner, extension: WalletExtension): Promise<void> {
+async function submit(from: Login, proposal: Proposal, owner: Owner, extension: WalletExtension): Promise<void> {
   const { plan } = proposal
   if (submitting.has(plan.partyId)) return
   submitting.add(plan.partyId)
@@ -464,7 +467,7 @@ async function submit(proposal: Proposal, owner: Owner, extension: WalletExtensi
     await checkWalletNode(extension, participant, SIGNED_WITH)
     await checkWalletAccount(owner, extension)
     if (hosted) {
-      report(proposal, participant, { step: 'hosted', detail: 'Already hosts the party.' })
+      report(from, proposal, participant, { step: 'hosted', detail: 'Already hosts the party.' })
       return
     }
     try {
@@ -473,15 +476,15 @@ async function submit(proposal: Proposal, owner: Owner, extension: WalletExtensi
       const answer = error instanceof ledger.LedgerError ? error.answer : undefined
       const refusal = allocateRefusal(answer, plan.partyId)
       if (refusal === 'partyExists') {
-        report(proposal, participant, { step: 'submitted', detail: 'Says the party already exists.' })
+        report(from, proposal, participant, { step: 'submitted', detail: 'Says the party already exists.' })
         return
       }
       const said = failureText(error)
       const detail = refusal === 'namespaceConflict' ? `${NAMESPACE_CONFLICT}\nThe participant said: ${said}` : said
-      report(proposal, participant, { step: 'failed', detail })
+      report(from, proposal, participant, { step: 'failed', detail })
       return
     }
-    report(proposal, participant, { step: 'submitted', detail: 'Received every transaction and the owner signatures.' })
+    report(from, proposal, participant, { step: 'submitted', detail: 'Received every transaction and the owner signatures.' })
   } finally {
     submitting.delete(plan.partyId)
   }
@@ -489,9 +492,10 @@ async function submit(proposal: Proposal, owner: Owner, extension: WalletExtensi
 
 /** Sends the allocation to the owner's node again, after a failed attempt. */
 export async function submitToOwnNode(proposal: Proposal, owner: Owner): Promise<void> {
+  const from = currentLogin()
   if (!isComplete(proposal)) throw new Error('Every owner must sign first.')
   const { extension } = await ownerWallet(owner, { connect: true })
-  await submit(proposal, owner, extension)
+  await submit(from, proposal, owner, extension)
 }
 
 /**
@@ -502,6 +506,7 @@ export async function submitToOwnNode(proposal: Proposal, owner: Owner): Promise
  * tab does nothing. Returns what the page should say, if anything.
  */
 export async function pollLedger(owner: Owner): Promise<string | null> {
+  const from = currentLogin()
   let extension: WalletExtension
   try {
     extension = (await ownerWallet(owner, { connect: false })).extension
@@ -510,7 +515,7 @@ export async function pollLedger(owner: Owner): Promise<string | null> {
   }
   const node = ledger.throughWallet(extension)
   try {
-    await refreshProposals(node, owner.partyId)
+    await refreshProposals(node, owner.partyId, from)
   } catch (error) {
     return `This tab cannot read your proposals now. ${message(error)}`
   }
@@ -519,11 +524,11 @@ export async function pollLedger(owner: Owner): Promise<string | null> {
     const { plan } = proposal
     try {
       const own = ownParticipant(plan, owner)
-      await check(proposal, own, node)
-      if (hostStep(proposal, own, owner) === 'waiting') await submit(proposal, owner, extension)
+      await check(from, proposal, own, node)
+      if (hostStep(proposal, own, owner) === 'waiting') await submit(from, proposal, owner, extension)
       for (const participant of plan.hosts) {
         const covalidator = roleOf(plan, participant) === 'covalidator' && covalidatorOf(participant)
-        if (covalidator) await check(proposal, participant, ledger.jsonApi(covalidator))
+        if (covalidator) await check(from, proposal, participant, ledger.jsonApi(covalidator))
       }
     } catch (error) {
       notice ??= message(error)
@@ -538,6 +543,7 @@ export async function pollLedger(owner: Owner): Promise<string | null> {
  * goes first.
  */
 export async function approveAsCovalidator(proposal: Proposal, participant: string, owner: Owner): Promise<void> {
+  const from = currentLogin()
   const { plan } = proposal
   if (!isOwner(plan, owner)) throw new Error('You are not an owner of this party.')
   if (roleOf(plan, participant) !== 'covalidator') throw new Error('This host is not a covalidator.')
@@ -548,7 +554,7 @@ export async function approveAsCovalidator(proposal: Proposal, participant: stri
   const requests = requestsOf(proposal)
   const route = ledger.jsonApi(covalidator)
   if (await hostsParty(route, plan.partyId)) {
-    report(proposal, participant, { step: 'hosted', detail: 'Already hosts the party.' })
+    report(from, proposal, participant, { step: 'hosted', detail: 'Already hosts the party.' })
     return
   }
   try {
@@ -556,11 +562,11 @@ export async function approveAsCovalidator(proposal: Proposal, participant: stri
   } catch (error) {
     const answer = error instanceof ledger.LedgerError ? error.answer : undefined
     if (allocateRefusal(answer, plan.partyId) === 'partyExists') {
-      report(proposal, participant, { step: 'approved', detail: 'Says the party already exists.' })
+      report(from, proposal, participant, { step: 'approved', detail: 'Says the party already exists.' })
       return
     }
-    report(proposal, participant, { step: 'failed', detail: failureText(error) })
+    report(from, proposal, participant, { step: 'failed', detail: failureText(error) })
     return
   }
-  report(proposal, participant, { step: 'approved', detail: 'Signed its hosting approval.' })
+  report(from, proposal, participant, { step: 'approved', detail: 'Signed its hosting approval.' })
 }

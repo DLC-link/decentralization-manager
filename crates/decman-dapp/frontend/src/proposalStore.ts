@@ -54,8 +54,30 @@ export type Snapshot = {
   hosts: Record<string, HostReport>
 }
 
-let snapshot: Snapshot = { party: null, offset: null, proposals: [], invalid: [], possiblyTruncated: false, hosts: {} }
+const EMPTY: Snapshot = { party: null, offset: null, proposals: [], invalid: [], possiblyTruncated: false, hosts: {} }
+
+let snapshot = EMPTY
 const listeners = new Set<() => void>()
+
+/**
+ * Each login of this tab has its own number. A read or a host report that an
+ * earlier login started is dropped, so a late answer for the previous owner
+ * cannot reach the next owner's snapshot.
+ */
+export type Login = number
+
+let login: Login = 0
+
+/** The current login, for a read or a host report to carry. */
+export function currentLogin(): Login {
+  return login
+}
+
+/** Forgets every proposal and host report, at log in and at log out. */
+export function clearProposals(): void {
+  login += 1
+  change(EMPTY)
+}
 
 function change(next: Snapshot): void {
   snapshot = next
@@ -104,12 +126,15 @@ function proposalOf({ contractId, createdAt, createArgument }: CreatedEvent): Pr
 
 /**
  * Reads the proposal contracts that `party` sees, through `route` to the
- * party's node, unless the ledger has not moved since the last read.
+ * party's node, unless the ledger has not moved since the last read. A read
+ * that ends after `from` ended keeps nothing.
  */
-export async function refreshProposals(route: ledger.Route, party: string): Promise<void> {
+export async function refreshProposals(route: ledger.Route, party: string, from: Login = login): Promise<void> {
   const offset = await ledger.ledgerEnd(route)
+  if (from !== login) return
   if (snapshot.party === party && snapshot.offset !== null && offset <= snapshot.offset) return
   const { contracts, possiblyTruncated } = await ledger.activeContracts(route, activeProposalsRequest(party, offset))
+  if (from !== login) return
   const proposals: Proposal[] = []
   const invalid: InvalidContract[] = []
   for (const event of contracts.map(createdEvent)) {
@@ -131,8 +156,14 @@ export function hostReport(partyId: string, participant: string): HostReport | u
   return snapshot.hosts[hostKey(partyId, participant)]
 }
 
-/** Keeps a host's new report. An unchanged report changes nothing. */
-export function setHostReport(partyId: string, participant: string, next: Omit<HostReport, 'at'>): void {
+/** Keeps a host's new report, unless `from` has ended. An unchanged report changes nothing. */
+export function setHostReport(
+  partyId: string,
+  participant: string,
+  next: Omit<HostReport, 'at'>,
+  from: Login = login,
+): void {
+  if (from !== login) return
   const current = hostReport(partyId, participant)
   if (current?.step === next.step && current.detail === next.detail) return
   const report = { ...next, at: new Date().toISOString() }

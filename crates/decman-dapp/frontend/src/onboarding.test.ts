@@ -36,7 +36,7 @@ import {
   verifiedOwners,
   withdrawProposal,
 } from './onboarding'
-import { getSnapshot, type Proposal } from './proposalStore'
+import { clearProposals, getSnapshot, type Proposal } from './proposalStore'
 import { loadOwner, logIn, type Owner } from './session'
 import { addCovalidator, clearCovalidators } from './settings'
 import { checkOtherOwner, parseSigningInfo, signingInfoText } from './signingInfo'
@@ -623,6 +623,38 @@ describe('proposal contract', { timeout: 20_000 }, () => {
     expect(replacement.plan.partyId).toBe(plan.partyId)
     expect(replacement.contractId).not.toBe(invalid.contractId)
     expect(replacement.completedBy).toBeNull()
+  })
+})
+
+describe('logins', { timeout: 20_000 }, () => {
+  /** Whether a wallet request is the read of the active contracts. */
+  const isContractsRead = (method: string, params: unknown) =>
+    method === 'ledgerApi' && (params as { resource?: unknown }).resource === '/v2/state/active-contracts'
+
+  test("a late read from the previous login cannot replace the next owner's proposals", async () => {
+    const { alice, bob } = await owners()
+    await propose(alice, [bob])
+    // The ledger moved, so Alice's next poll reads the contracts again. Its answer comes late.
+    network.ledger.offset += 1
+    let release = () => {}
+    wallet.beforeAnswer = (method, params) =>
+      isContractsRead(method, params) ? new Promise<void>((resolve) => (release = resolve)) : undefined
+    const late = pollLedger(alice)
+    await vi.waitFor(() => expect(reads(nodes.alice)).toBe(2))
+    wallet.beforeAnswer = null
+
+    // Alice logs out, and Bob logs in on the same tab. The app clears the proposals at both.
+    clearProposals()
+    expect(getSnapshot().proposals).toEqual([])
+    const next = await logInTab('bob')
+    clearProposals()
+    expect(await pollLedger(next)).toBeNull()
+    const bobs = getSnapshot()
+    expect(bobs.party).toBe(bob.partyId)
+    release()
+    await late
+
+    expect(getSnapshot()).toBe(bobs)
   })
 })
 

@@ -2,7 +2,7 @@ import { useEffect, useState } from 'react'
 
 import { partyHint, shortUid } from './format'
 import { hasSigned, isComplete, isExpired, pollLedger, proposalsOf } from './onboarding'
-import { useSnapshot } from './proposalStore'
+import { clearProposals, useSnapshot } from './proposalStore'
 import { NewParty } from './pages/NewParty'
 import { Login } from './pages/Login'
 import { Parties, PartyDetail } from './pages/Parties'
@@ -91,7 +91,17 @@ export function App() {
   const notice = useOwnHosting(owner)
   const { proposals, possiblyTruncated } = useSnapshot()
   const [route, navigate] = useHashRoute()
-  if (!owner) return <Login onLoggedIn={setOwner} />
+  if (!owner) {
+    return (
+      <Login
+        onLoggedIn={(next) => {
+          // The new login starts with no proposals, and drops any late read of the previous one.
+          clearProposals()
+          setOwner(next)
+        }}
+      />
+    )
+  }
 
   const mine = proposalsOf(proposals, owner)
   const openParty = (partyId: string) => navigate(`party/${partyId}`)
@@ -156,6 +166,7 @@ export function App() {
               className="ghost"
               onClick={() => {
                 logOut()
+                clearProposals()
                 setOwner(null)
               }}
             >

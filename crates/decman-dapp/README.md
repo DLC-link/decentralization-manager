@@ -87,6 +87,9 @@ from Digital Asset's `canton-signature-request` package:
 - Nothing about the hosts goes on the ledger. Each tab keeps in memory what
   it saw its owner's node and its configured covalidators do. Other owners'
   nodes show as not visible from this browser.
+- Logging out and logging in clear the proposals and host results that the
+  tab keeps. A read or a result that the previous login started is dropped
+  when it arrives.
 - A node returns at most 100 contracts for one read. When it returns 100,
   the dApp warns that some proposals may be missing.
 
