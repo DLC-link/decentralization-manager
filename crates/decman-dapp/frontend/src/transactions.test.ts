@@ -27,6 +27,7 @@ import {
 } from './test/fakeWalletExtension'
 import {
   TRANSACTION_LIFETIME_MS,
+  closeTransaction,
   executeTransaction,
   prepareAsParty,
   proposeTransaction,
@@ -78,6 +79,7 @@ beforeEach(async () => {
 })
 
 afterEach(() => {
+  vi.useRealTimers()
   vi.unstubAllGlobals()
   vi.restoreAllMocks()
 })
@@ -185,6 +187,65 @@ describe('a shared party transaction', { timeout: 20_000 }, () => {
     expect([...network.executions[0].signedBy].sort()).toEqual([fingerprint('alice'), fingerprint('bob')].sort())
     expect(getSnapshot().transactions).toEqual([])
     expect(network.ledger.contracts.filter((c) => c.argument.payload.tag === 'SubmitTransaction')).toEqual([])
+    expect(transactionOutcome(requestId)).toEqual({ state: 'executed', updateId, marked: true })
+  })
+
+  test('after the deadline nobody runs the transaction, even with every signature, and an owner closes it', async () => {
+    const { alice, bob } = await sharedParty()
+    const requestId = await proposed(alice)
+    select('bob')
+    await signTransaction(current(), bob)
+    expect(transactionOutcome(requestId)).toEqual({ state: 'ready' })
+
+    vi.useFakeTimers({ toFake: ['Date'] })
+    vi.setSystemTime(Date.parse(current().deadline) + 1)
+
+    expect(transactionOutcome(requestId)).toEqual({ state: 'expired' })
+    await expect(executeTransaction(current(), bob)).rejects.toThrow('The deadline has passed')
+    expect(nodeCalls(nodes.bob, '/v2/interactive-submission/executeAndWait')).toEqual([])
+    select('alice')
+    await closeTransaction(current(), alice)
+
+    expect(getSnapshot().transactions).toEqual([])
+    expect(transactionOutcome(requestId)).toEqual({ state: 'gone' })
+  })
+
+  test.each(['answer lost', 'no update id'] as const)(
+    'when the node runs the transaction but the answer fails (%s), the dApp never says that it did not run',
+    async (fault) => {
+      const { alice, bob } = await sharedParty()
+      const requestId = await proposed(alice)
+      select('bob')
+      await signTransaction(current(), bob)
+      nodes.bob.executeFaults.push(fault)
+
+      const failure = await executeTransaction(current(), bob).catch((error: unknown) => error)
+
+      expect(failure).toBeInstanceOf(Error)
+      const text = (failure as Error).message
+      expect(text).toContain('Your node did not confirm the transaction, so it may have run.')
+      expect(text).toContain('before you run or propose it again')
+      expect(text).not.toContain('did not run')
+      expect(network.executions).toHaveLength(1)
+      // Without an update id the tab records no run, and the request stays for the owners.
+      expect(getSnapshot().executions[requestId]).toBeUndefined()
+      expect(transactionOutcome(requestId)).toEqual({ state: 'ready' })
+    },
+  )
+
+  test('a refusal by the node says so, and the owner can run the request again', async () => {
+    const { alice, bob } = await sharedParty()
+    const requestId = await proposed(alice)
+    select('bob')
+    await signTransaction(current(), bob)
+    // The topology now needs a key that nobody signed with.
+    network.signing.set(partyId, { keys: [accounts.alice.publicKey, accounts.bob.publicKey], threshold: 3 })
+
+    await expect(executeTransaction(current(), bob)).rejects.toThrow('Your node refused to run the transaction.')
+    expect(network.executions).toEqual([])
+
+    network.signing.set(partyId, { keys: [accounts.alice.publicKey, accounts.bob.publicKey], threshold: 2 })
+    const updateId = await executeTransaction(current(), bob)
     expect(transactionOutcome(requestId)).toEqual({ state: 'executed', updateId, marked: true })
   })
 

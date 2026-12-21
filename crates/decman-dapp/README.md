@@ -134,13 +134,21 @@ A shared party acts through a `SigningRequest` contract with a
   time.
 - The browser reads the request's metadata from the transaction's bytes. It
   refuses a request whose transaction acts as any other party, or whose
-  synchronizer or times differ from the bytes. A request counts only for a
-  party that a complete creation proposal on the ledger names.
+  synchronizer or times differ from the bytes. It also refuses a request
+  whose id or deadline is not the one that the transaction gives. A request
+  counts only for a party that a complete creation proposal on the ledger
+  names.
 - Each other owner signs in their own wallet and adds the signature with
   `AddSignatures`.
 - Once enough owner signatures verify, any owner's tab runs the transaction
   on that owner's node with `executeAndWait`. Then the owner archives the
-  request with `MarkExecuted` and the update id.
+  request with `MarkExecuted` and the update id. Past its deadline a request
+  does not run, even with enough signatures, because the node refuses the
+  transaction after its max record time.
+- Only a refusal by the node or the wallet shows that the transaction did
+  not run. After any other failure, such as a lost answer, the dApp says
+  that the transaction may have run. The owner checks the party's ledger
+  before running or proposing it again.
 - A Canton Coin transfer also names its mining round, which closes after
   about 20 minutes on a localnet. Owners must sign before then.
 

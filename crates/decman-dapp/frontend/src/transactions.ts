@@ -45,7 +45,7 @@ export type TransactionOutcome =
   | { state: 'ready' }
   /** This tab ran the transaction. `marked` says whether the request records it. */
   | { state: 'executed'; updateId: string; marked: boolean }
-  /** The deadline passed before the transaction ran. Only Close is left. */
+  /** The deadline passed before the transaction ran. Only Close is left, even if enough owners signed. */
   | { state: 'expired' }
   /**
    * The request is not on the ledger for this tab. Another owner ran,
@@ -103,8 +103,9 @@ export function transactionOutcome(requestId: string): TransactionOutcome {
   if (execution) return { state: 'executed', updateId: execution.updateId, marked: execution.marked }
   const request = transactions.find((t) => t.requestId === requestId)
   if (!request) return { state: 'gone' }
-  if (isReady(request)) return { state: 'ready' }
+  // The deadline is the transaction's max record time, so the node refuses it after that.
   if (isPastDeadline(request)) return { state: 'expired' }
+  if (isReady(request)) return { state: 'ready' }
   return { state: 'signing', signed: verifiedSigners(request).size, threshold: request.signingThreshold }
 }
 
@@ -270,15 +271,33 @@ export async function markExecuted(request: TransactionRequest, owner: Owner, up
 const executing = new Set<string>()
 
 /**
+ * Why a run failed. Only a refusal by the node, or by the wallet in front of
+ * it, shows that the transaction did not run. Any other failure can come
+ * after the node committed it, such as a lost answer or one without an
+ * update id.
+ */
+function executeFailure(error: unknown): Error {
+  if (error instanceof ledger.LedgerError && error.isRefusal) {
+    return new Error(`Your node refused to run the transaction. ${message(error)}`)
+  }
+  return new Error(
+    `Your node did not confirm the transaction, so it may have run. Check the party's holdings and its ledger history on your node before you run or propose it again. ${message(error)}`,
+  )
+}
+
+/**
  * Runs the transaction on the owner's node with every owner signature that
  * verifies, then asks the owner to mark the request executed. Returns the
  * update id. If the owner refuses the mark, the transaction has still run,
  * and `markExecuted` can record it later.
  */
 export async function executeTransaction(request: TransactionRequest, owner: Owner): Promise<string> {
-  if (!isReady(request)) throw new Error('Not enough owners have signed yet.')
   const known = getSnapshot().executions[request.requestId]
   if (known) return known.updateId
+  if (isPastDeadline(request)) {
+    throw new Error('The deadline has passed, so the node would refuse it. Only Close is left.')
+  }
+  if (!isReady(request)) throw new Error('Not enough owners have signed yet.')
   if (executing.has(request.requestId)) throw new Error('This tab is running the transaction already.')
   executing.add(request.requestId)
   let updateId: string
@@ -288,7 +307,7 @@ export async function executeTransaction(request: TransactionRequest, owner: Own
     try {
       ;({ updateId } = await ledger.executeAndWait(ledger.throughWallet(extension), body))
     } catch (error) {
-      throw new Error(`Your node did not run the transaction. ${message(error)}`)
+      throw executeFailure(error)
     }
     setExecution(request.requestId, { updateId, marked: false })
   } finally {

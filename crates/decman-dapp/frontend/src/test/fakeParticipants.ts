@@ -492,6 +492,12 @@ export class FakeNetwork {
   }
 }
 
+/**
+ * What goes wrong with an execute answer after the ledger committed the
+ * transaction: a gateway loses the answer, or the answer has no update id.
+ */
+export type ExecuteFault = 'answer lost' | 'no update id'
+
 export class FakeParticipant {
   readonly network: FakeNetwork
   readonly participantId: string
@@ -499,6 +505,8 @@ export class FakeParticipant {
   readonly requests: { method: string; path: string; body?: unknown }[] = []
   /** Error answers for the next allocations, used up in order. */
   readonly allocateRefusals: LedgerRefusal[] = []
+  /** Faults for the next executions that run, used up in order. */
+  readonly executeFaults: ExecuteFault[] = []
 
   constructor(network: FakeNetwork, participantId: string) {
     this.network = network
@@ -600,6 +608,9 @@ export class FakeParticipant {
       signedBy,
       updateId,
     })
+    const fault = this.executeFaults.shift()
+    if (fault === 'answer lost') throw new LedgerRefusal(504, { code: 'GATEWAY_TIMEOUT', cause: 'No answer in time.' })
+    if (fault === 'no update id') return { completionOffset: this.network.ledger.offset }
     return { updateId, completionOffset: this.network.ledger.offset }
   }
 }
