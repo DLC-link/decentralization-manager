@@ -149,6 +149,11 @@ pub fn is_party_id_js(party_id: &str) -> bool {
 
 /// The command that creates a proposal contract, as JSON. Throws unless the
 /// initiator is an owner whose signature verifies.
+///
+/// # Errors
+///
+/// Throws when the JSON does not parse, the proposal fails a check, the
+/// initiator is not an owner, or the initiator's signature does not verify.
 #[wasm_bindgen(js_name = createProposalCommand)]
 pub fn create_proposal_command_js(new_proposal_json: &str) -> Result<String, JsError> {
     let command = create_proposal_command(&parse(new_proposal_json)?)?;
@@ -156,6 +161,11 @@ pub fn create_proposal_command_js(new_proposal_json: &str) -> Result<String, JsE
 }
 
 /// The command that exercises a choice on a proposal contract, as JSON.
+///
+/// # Errors
+///
+/// Throws when the JSON does not parse, the contract id is empty, or the
+/// choice's key or signature is malformed.
 #[wasm_bindgen(js_name = proposalChoiceCommand)]
 pub fn proposal_choice_command_js(contract_id: &str, choice_json: &str) -> Result<String, JsError> {
     let command = proposal_choice_command(contract_id, &parse(choice_json)?)?;
@@ -164,6 +174,10 @@ pub fn proposal_choice_command_js(contract_id: &str, choice_json: &str) -> Resul
 
 /// The active-contracts body that lists the proposals `party` sees at
 /// `offset`, as JSON.
+///
+/// # Errors
+///
+/// Throws only when the body does not serialize, which does not happen.
 #[wasm_bindgen(js_name = activeProposalsRequest)]
 pub fn active_proposals_request_js(party: &str, offset: i64) -> Result<String, JsError> {
     let request = active_proposals_request(party, offset);
@@ -172,6 +186,11 @@ pub fn active_proposals_request_js(party: &str, offset: i64) -> Result<String, J
 
 /// A proposal contract read from its created event's arguments, as JSON.
 /// Throws unless its payload is the transactions that its parameters build.
+///
+/// # Errors
+///
+/// Throws when the arguments are not JSON, or the contract is not one that
+/// the dApp builds.
 #[wasm_bindgen(js_name = parseProposalContract)]
 pub fn parse_proposal_contract_js(create_argument_json: &str) -> Result<String, JsError> {
     let contract = parse_proposal_contract(&parse::<Value>(create_argument_json)?)?;
