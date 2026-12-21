@@ -111,6 +111,11 @@ export type ProposedNamespace = { chains?: string[]; methods?: string[]; events?
 /** What a dApp asks for in the Canton namespace, and why the DecMan dApp cannot give it, if it cannot. */
 export type ConnectionAsk = {
   chains: string[]
+  /**
+   * The chains that the owner may offer the party on. A dApp that requires a
+   * chain gets that chain. A dApp that requires none gets any chain it asks for.
+   */
+  choices: string[]
   methods: string[]
   events: string[]
   /** Methods that the session will list, but that the DecMan dApp refuses when called. */
@@ -148,6 +153,8 @@ export function readConnectionAsk(
   const methods = unique([...must.methods, ...may.methods])
   const ask = {
     chains,
+    // An optional chain never replaces a required one.
+    choices: must.chains.length > 0 ? must.chains : chains,
     methods,
     events: unique([...must.events, ...may.events]),
     unsupportedMethods: methods.filter((method) => methodKind(method) === 'unsupported'),
@@ -172,6 +179,9 @@ export function defaultChain(ask: ConnectionAsk, required: Record<string, Propos
 /** The session namespaces that approve `ask` with `party` as the one account on `chain`. */
 export function sessionNamespaces(ask: ConnectionAsk, chain: string, party: string) {
   if (!ask.chains.includes(chain)) throw new Error(`The dApp did not ask for ${chain}.`)
+  if (!ask.choices.includes(chain)) {
+    throw new Error(`The dApp requires ${ask.choices.join(', ')}. Offer the party there, not on ${chain}.`)
+  }
   return {
     [NAMESPACE]: {
       chains: [chain],

@@ -12,6 +12,7 @@ import {
   readConnectionAsk,
   sessionAccount,
   sessionNamespaces,
+  type ProposedNamespace,
 } from './protocol'
 
 const PARTY = `shared::1220${'5e'.repeat(32)}`
@@ -42,11 +43,14 @@ describe('connection asks', () => {
     ])
   })
 
+  // The dApp requires canton:devnet and would also take canton:mainnet.
+  const MIXED: [Record<string, ProposedNamespace>, Record<string, ProposedNamespace>] = [
+    { 'canton:devnet': { methods: ['canton_status'] } },
+    { canton: { chains: ['canton:mainnet'], methods: ['canton_ledgerApi'] }, eip155: { chains: ['eip155:1'] } },
+  ]
+
   test('read chains named as namespace keys and in optional namespaces', () => {
-    const ask = readConnectionAsk(
-      { 'canton:devnet': { methods: ['canton_status'] } },
-      { canton: { chains: ['canton:mainnet'], methods: ['canton_ledgerApi'] }, eip155: { chains: ['eip155:1'] } },
-    )
+    const ask = readConnectionAsk(...MIXED)
     expect(ask).toMatchObject({
       chains: ['canton:devnet', 'canton:mainnet'],
       methods: ['canton_status', 'canton_ledgerApi'],
@@ -70,6 +74,25 @@ describe('connection asks', () => {
   test('approve only a chain that the dApp asked for', () => {
     const ask = readConnectionAsk(SDK_NAMESPACES, undefined)
     expect(() => sessionNamespaces(ask, 'canton:mainnet', PARTY)).toThrow('did not ask for canton:mainnet')
+  })
+
+  test('approve only the required chain, never an optional one in its place', () => {
+    const ask = readConnectionAsk(...MIXED)
+    expect(ask.choices).toEqual(['canton:devnet'])
+    expect(() => sessionNamespaces(ask, 'canton:mainnet', PARTY)).toThrow('The dApp requires canton:devnet.')
+    expect(sessionNamespaces(ask, 'canton:devnet', PARTY).canton).toMatchObject({
+      chains: ['canton:devnet'],
+      accounts: [accountOf('canton:devnet', PARTY)],
+    })
+  })
+
+  test('approve any chain that the dApp asks for when it requires none', () => {
+    const ask = readConnectionAsk(undefined, { canton: { chains: ['canton:devnet', 'canton:mainnet'] } })
+    expect(ask).toMatchObject({ choices: ['canton:devnet', 'canton:mainnet'], refusal: null })
+    expect(sessionNamespaces(ask, 'canton:mainnet', PARTY).canton.accounts).toEqual([
+      accountOf('canton:mainnet', PARTY),
+    ])
+    expect(sessionNamespaces(ask, 'canton:devnet', PARTY).canton.chains).toEqual(['canton:devnet'])
   })
 })
 
