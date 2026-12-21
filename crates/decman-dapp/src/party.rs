@@ -71,6 +71,11 @@ pub struct PlannedOwner {
 ///
 /// The party namespace is the decentralized namespace of the owners' key
 /// namespaces, as the server computes it.
+///
+/// # Errors
+///
+/// Errors when the party name, the number of owners, an owner or a
+/// threshold breaks a rule.
 pub fn plan_party(proposal: &PartyProposal) -> Result<PartyPlan, Error> {
     check_hint(&proposal.party_hint)?;
     if proposal.owners.len() < MIN_OWNERS {

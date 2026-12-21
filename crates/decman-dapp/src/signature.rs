@@ -8,6 +8,11 @@ use crate::Error;
 /// message. Also refuses an encoding that is not the point's canonical one:
 /// decompression accepts some of those, and the namespace fingerprint covers
 /// the bytes, so two encodings of one key would give two namespaces.
+///
+/// # Errors
+///
+/// Errors with [`Error::InvalidPublicKey`] when the text is not 32 bytes of
+/// hex, or the key is weak or not canonical.
 pub fn parse_public_key(public_key_hex: &str) -> Result<VerifyingKey, Error> {
     let bytes: [u8; 32] = hex::decode(public_key_hex)
         .ok()
@@ -26,6 +31,11 @@ pub fn parse_public_key(public_key_hex: &str) -> Result<VerifyingKey, Error> {
 ///
 /// Malformed input is an error. A well-formed signature that does not match
 /// returns `false`.
+///
+/// # Errors
+///
+/// Errors when the key is not valid, the digest is not hex, or the
+/// signature is not 64 bytes of hex.
 pub fn verify_signature(
     public_key_hex: &str,
     digest_hex: &str,

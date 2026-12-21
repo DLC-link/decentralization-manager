@@ -27,3 +27,6 @@ prost = { workspace = true }
 # wasm-opt downloads binaryen on the first build. The module is small, so the
 # build skips it.
 wasm-opt = false
+
+[lints]
+workspace = true

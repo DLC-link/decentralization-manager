@@ -18,20 +18,18 @@
 use std::collections::BTreeSet;
 
 use base64::{Engine, engine::general_purpose::STANDARD};
-use decman_lib::{
-    canton_proto_rs::com::digitalasset::canton::{
-        crypto::v30::SigningKeysWithThreshold,
-        protocol::v30::{
-            DecentralizedNamespaceDefinition, NamespaceDelegation, PartyToParticipant,
-            TopologyMapping, TopologyTransaction,
-            enums::{ParticipantPermission, TopologyChangeOp},
-            namespace_delegation::{CanSignAllMappings, Restriction},
-            party_to_participant::HostingParticipant,
-            topology_mapping::Mapping,
-        },
+use decman_lib::canton_proto_rs::com::digitalasset::canton::{
+    crypto::v30::SigningKeysWithThreshold,
+    protocol::v30::{
+        DecentralizedNamespaceDefinition, NamespaceDelegation, PartyToParticipant, TopologyMapping,
+        TopologyTransaction,
+        enums::{ParticipantPermission, TopologyChangeOp},
+        namespace_delegation::{CanSignAllMappings, Restriction},
+        party_to_participant::HostingParticipant,
+        topology_mapping::Mapping,
     },
-    topology::{self, TopologyFormat},
 };
+use decman_lib::topology::{self, TopologyFormat};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 

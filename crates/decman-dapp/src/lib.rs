@@ -32,6 +32,10 @@ fn parse<T: DeserializeOwned>(json: &str) -> Result<T, Error> {
 }
 
 /// Checks a party proposal and returns its plan, both as JSON.
+///
+/// # Errors
+///
+/// Throws when the JSON does not parse or the proposal fails a check.
 #[wasm_bindgen(js_name = planParty)]
 pub fn plan_party_js(proposal_json: &str) -> Result<String, JsError> {
     let plan = plan_party(&parse(proposal_json)?)?;
@@ -39,6 +43,11 @@ pub fn plan_party_js(proposal_json: &str) -> Result<String, JsError> {
 }
 
 /// The onboarding transactions and the hash every owner signs, as JSON.
+///
+/// # Errors
+///
+/// Throws when the proposal fails a check or the topology version is not
+/// one that the dApp supports.
 #[wasm_bindgen(js_name = onboardingTransactions)]
 pub fn onboarding_transactions_js(
     proposal_json: &str,
@@ -51,6 +60,11 @@ pub fn onboarding_transactions_js(
 
 /// The two `AllocateExternalParty` bodies, as JSON. Throws unless every owner
 /// signed the combined hash.
+///
+/// # Errors
+///
+/// Throws when the JSON does not parse, the proposal fails a check, or an
+/// owner's signature is missing or does not verify.
 #[wasm_bindgen(js_name = allocationRequests)]
 pub fn allocation_requests_js(
     proposal_json: &str,
@@ -66,6 +80,10 @@ pub fn allocation_requests_js(
 }
 
 /// The generate-topology body that probes a participant's topology format.
+///
+/// # Errors
+///
+/// Throws when the public key is not a valid Ed25519 key.
 #[wasm_bindgen(js_name = generateTopologyRequest)]
 pub fn generate_topology_request_js(
     synchronizer_id: &str,
@@ -76,6 +94,11 @@ pub fn generate_topology_request_js(
 }
 
 /// The topology format (30 or 31) of a generate-topology answer.
+///
+/// # Errors
+///
+/// Throws when the answer does not parse or holds no topology transaction
+/// of one supported format.
 #[wasm_bindgen(js_name = topologyVersionOfGenerated)]
 pub fn topology_version_of_generated_js(response_json: &str) -> Result<u32, JsError> {
     let format = topology_format_of_generated(&parse(response_json)?)?;
@@ -84,6 +107,10 @@ pub fn topology_version_of_generated_js(response_json: &str) -> Result<u32, JsEr
 
 /// Why a participant refused an allocate body for `party_id`:
 /// `"partyExists"`, `"namespaceConflict"` or `"other"`.
+///
+/// # Errors
+///
+/// Throws when the answer is not JSON.
 #[wasm_bindgen(js_name = allocateRefusal)]
 pub fn allocate_refusal_js(answer_json: &str, party_id: &str) -> Result<String, JsError> {
     let refusal = allocate_refusal(&parse(answer_json)?, party_id);
@@ -94,12 +121,20 @@ pub fn allocate_refusal_js(answer_json: &str, party_id: &str) -> Result<String, 
 }
 
 /// Whether a get-party answer says the participant hosts `party_id`.
+///
+/// # Errors
+///
+/// Throws when the answer is not JSON.
 #[wasm_bindgen(js_name = partyHostedLocally)]
 pub fn party_hosted_locally_js(response_json: &str, party_id: &str) -> Result<bool, JsError> {
     Ok(party_hosted_locally(&parse(response_json)?, party_id))
 }
 
 /// The Canton namespace of a hex-encoded raw Ed25519 public key.
+///
+/// # Errors
+///
+/// Throws when the key is not a valid Ed25519 public key.
 #[wasm_bindgen(js_name = publicKeyNamespace)]
 pub fn public_key_namespace_js(public_key_hex: &str) -> Result<String, JsError> {
     let key = parse_public_key(public_key_hex)?;
@@ -107,6 +142,10 @@ pub fn public_key_namespace_js(public_key_hex: &str) -> Result<String, JsError> 
 }
 
 /// Whether `signature_hex` is a valid Ed25519 signature of `digest_hex`.
+///
+/// # Errors
+///
+/// Throws when the key, the digest or the signature is malformed.
 #[wasm_bindgen(js_name = verifySignature)]
 pub fn verify_signature_js(
     public_key_hex: &str,
