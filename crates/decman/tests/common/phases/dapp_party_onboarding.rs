@@ -114,6 +114,10 @@ struct Owner {
 /// The last proposal contract that an owner read: its id and its arguments.
 type Found = Arc<Mutex<Option<(String, Value)>>>;
 
+#[allow(
+    clippy::too_many_lines,
+    reason = "A scenario phase reads top to bottom as one sequence of steps."
+)]
 pub async fn run(f: &mut Fixture) -> anyhow::Result<()> {
     info!("Phase: dapp_party_onboarding");
 
