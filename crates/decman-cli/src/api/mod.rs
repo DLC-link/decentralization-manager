@@ -10,12 +10,11 @@ mod routes;
 mod types;
 
 pub use client::{ApiError, AuthSettings, DecmanClient, for_terminal};
-pub use display::run_name;
-pub use display::{PeerView, audit_action, invitation_name, mesh_error_hint, party_name};
-pub use types::{AuthStatusKind, ChainAuditEntry, DiscoverResult, DomainGovAction};
-pub use types::{ExecuteParams, FeedItem, GovAction, GovConfirmation, GovState};
-pub use types::{GovernanceConfirmations, Holding, KeyStatus, KnownMember, NetworkInfo};
-pub use types::{PartyAuthStatus, PartyConfigView, PeerEntry};
-
+pub use display::{PeerView, audit_action, invitation_name, mesh_error_hint, party_name, run_name};
 #[cfg(test)]
 pub use types::AuthRights;
+pub use types::{
+    AuthStatusKind, ChainAuditEntry, DiscoverResult, DomainGovAction, ExecuteParams, FeedItem,
+    GovAction, GovConfirmation, GovState, GovernanceConfirmations, Holding, KeyStatus, KnownMember,
+    NetworkInfo, PartyAuthStatus, PartyConfigView, PeerEntry,
+};

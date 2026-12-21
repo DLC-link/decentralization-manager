@@ -15,8 +15,7 @@ use tokio::sync::{Mutex, RwLock, Semaphore, mpsc};
 use utoipa_actix_web::AppExt;
 use utoipa_swagger_ui::SwaggerUi;
 
-use super::routes::api_routes;
-
+use super::{routes::api_routes, state::AppState};
 use crate::{
     auth::{
         AuthRegistry, JwtValidator, MockAuthRegistry, MockValidator, TokenValidator, WorkflowAuth,
@@ -28,6 +27,7 @@ use crate::{
     server::{
         HealthCache, PeerJob, WorkflowRegistry, assets, audit, dar_invitations, former_parties,
         governance_poller, handlers,
+        handlers::MAX_CONCURRENT_DISCOVERIES,
         middleware::AuthMiddleware,
         node_health,
         peer_jobs::run_peer_listener,
@@ -36,10 +36,10 @@ use crate::{
         recover_in_progress_workflows, reward_automation,
         types::ErrorResponse,
     },
+    signing::{custody, migration},
     utils, workflow,
+    workflow::party_replication::{relay, relay::RelaySessions},
 };
-
-use super::state::AppState;
 
 /// The largest request body the API reads. DAR uploads set it: base64 makes
 /// each DAR a third larger in the request.
@@ -96,6 +96,14 @@ fn ensure_insecure_allowed(insecure: bool, network: Network) -> Result {
 }
 
 /// Start the HTTP server and a heartbeat system for peer status tracking
+///
+/// # Errors
+///
+/// Returns an error if insecure mode is on for a network other than devnet,
+/// if the auth registry cannot start for the stored party credentials, or
+/// if the purges a restart interrupted cannot be marked as failed. It also
+/// returns an error if the server cannot bind to `host:port` or stops with an
+/// I/O error.
 pub async fn start_server(
     host: &str,
     port: u16,
@@ -355,7 +363,7 @@ async fn build_app_state(
     }
     let pending_invitations = Arc::new(RwLock::new(persisted_invitations));
 
-    let relay_sessions = Arc::new(crate::workflow::party_replication::relay::RelaySessions::new());
+    let relay_sessions = Arc::new(RelaySessions::new());
 
     let app_state = web::Data::new(AppState {
         db: db.clone(),
@@ -375,9 +383,7 @@ async fn build_app_state(
         // `--insecure` (or tests). See the `insecure` binding in `start_server`.
         test_mode: insecure,
         refreshing_prefixes: Arc::new(RwLock::new(HashSet::new())),
-        discovery_permits: Arc::new(Semaphore::new(
-            crate::server::handlers::MAX_CONCURRENT_DISCOVERIES,
-        )),
+        discovery_permits: Arc::new(Semaphore::new(MAX_CONCURRENT_DISCOVERIES)),
         discovery_generations: Arc::new(RwLock::new(HashMap::new())),
         discovery_completed: Arc::new(RwLock::new(HashMap::new())),
         http_client,
@@ -514,7 +520,7 @@ fn spawn_background_tasks(
     let custody_config = app_state.config.clone();
     let custody_db = app_state.db.clone();
     tokio::spawn(async move {
-        crate::signing::custody::log_rule_at_boot(&custody_config, &custody_db).await;
+        custody::log_rule_at_boot(&custody_config, &custody_db).await;
     });
 
     let key_migration_config = app_state.config.clone();
@@ -523,8 +529,7 @@ fn spawn_background_tasks(
         "party key migration",
         "keys not yet in DecMan's key store stay uncopied until this node restarts",
         async move {
-            crate::signing::migration::run_key_migration(key_migration_config, key_migration_db)
-                .await;
+            migration::run_key_migration(key_migration_config, key_migration_db).await;
         },
     );
 
@@ -724,7 +729,7 @@ fn spawn_relay_reaper(app_state: &web::Data<AppState>) {
         "ACS relay session reaper",
         "a wallet that abandons a transfer leaves its joiner off the synchronizer",
         async move {
-            crate::workflow::party_replication::relay::reap_forever(sessions).await;
+            relay::reap_forever(sessions).await;
         },
     );
 }
@@ -752,6 +757,10 @@ fn cors_policy(allowed_origin: Option<&str>) -> Cors {
 /// It ignores SIGTERM and SIGINT, so it ends only with the process. The API server
 /// handles shutdown. A stop on the signal would end the supervised task, which then
 /// logs a normal shutdown at `error`.
+///
+/// # Errors
+///
+/// Returns an error if the server cannot bind to `host:port`.
 pub fn metrics_server(host: &str, port: u16) -> std::io::Result<actix_web::dev::Server> {
     Ok(
         HttpServer::new(|| App::new().route("/metrics", web::get().to(handlers::metrics)))

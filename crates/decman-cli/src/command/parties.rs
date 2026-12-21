@@ -1,17 +1,21 @@
 //! Party resolution and the party workflows.
 
 use anyhow::{Context, Result, bail};
-use common::api::{
-    AddPartyRequest, ChangeThresholdRequest, KickRequest, OnboardingRequest, RotateKeyRequest,
+use common::{
+    api::{
+        AddPartyRequest, ChangeThresholdRequest, KickRequest, OnboardingRequest, RotateKeyRequest,
+    },
+    canton_id::CantonId,
 };
-use common::canton_id::CantonId;
 use reqwest::{Method, StatusCode};
 use serde_json::{Value, json};
 
-use super::Outcome;
-use super::args::{PartiesCommand, PartyArg, WaitArgs};
-use super::http::{get, optional, to_body};
-use super::wait::{RunSelector, wait_for_run};
+use super::{
+    Outcome,
+    args::{PartiesCommand, PartyArg, WaitArgs},
+    http::{get, optional, to_body},
+    wait::{RunSelector, wait_for_run},
+};
 use crate::api::{ApiError, DecmanClient, mesh_error_hint};
 
 /// A party resolved from a [`PartyArg`], with its current threshold when the

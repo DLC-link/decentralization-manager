@@ -1,5 +1,7 @@
-use ratatui::style::{Color, Modifier, Style};
-use ratatui::text::{Line, Span};
+use ratatui::{
+    style::{Color, Modifier, Style},
+    text::{Line, Span},
+};
 
 /// The BitSafe brand orange (`#ff6633`).
 pub const ORANGE: Color = Color::Rgb(255, 102, 51);

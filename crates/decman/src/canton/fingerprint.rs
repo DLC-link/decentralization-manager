@@ -1,9 +1,13 @@
-use canton_proto_rs::com::digitalasset::canton::crypto::v30::SigningPublicKey;
+use std::borrow::Cow;
+
+use canton_proto_rs::com::digitalasset::canton::crypto::v30::{
+    CryptoKeyFormat, SigningKeySpec, SigningPublicKey,
+};
+pub use common::fingerprint::MULTIHASH_SHA256_PREFIX;
 use common::fingerprint::fingerprint_from_public_key;
+use x509_parser::prelude::{FromDer, SubjectPublicKeyInfo};
 
 use crate::canton_id::Fingerprint;
-
-pub use common::fingerprint::MULTIHASH_SHA256_PREFIX;
 
 /// Compute the fingerprint (hash) of a Canton `SigningPublicKey`.
 ///
@@ -28,13 +32,6 @@ pub use common::fingerprint::MULTIHASH_SHA256_PREFIX;
 /// The fingerprint serves as the namespace identifier and unique key
 /// identifier in Canton.
 pub fn compute_fingerprint(key: &SigningPublicKey) -> Fingerprint {
-    use std::borrow::Cow;
-
-    use canton_proto_rs::com::digitalasset::canton::crypto::v30::{
-        CryptoKeyFormat, SigningKeySpec,
-    };
-    use x509_parser::prelude::*;
-
     let is_ed25519_spki = key.format == CryptoKeyFormat::DerX509SubjectPublicKeyInfo as i32
         && key.key_spec == SigningKeySpec::EcCurve25519 as i32;
 
@@ -60,21 +57,19 @@ pub fn compute_fingerprint(key: &SigningPublicKey) -> Fingerprint {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
-
-    use base64::Engine;
+    use base64::{Engine, engine::general_purpose::STANDARD};
     use canton_proto_rs::com::digitalasset::canton::crypto::v30::{
         CryptoKeyFormat, SigningKeySpec,
     };
+
+    use super::*;
 
     /// Build a `SigningPublicKey` from a base64 DER-SPKI public key, as Canton's
     /// VaultService returns it.
     fn spki_key(der_b64: &str, key_spec: SigningKeySpec) -> SigningPublicKey {
         SigningPublicKey {
             format: CryptoKeyFormat::DerX509SubjectPublicKeyInfo as i32,
-            public_key: base64::engine::general_purpose::STANDARD
-                .decode(der_b64)
-                .unwrap(),
+            public_key: STANDARD.decode(der_b64).unwrap(),
             key_spec: key_spec as i32,
             usage: vec![],
             // deprecated scheme field

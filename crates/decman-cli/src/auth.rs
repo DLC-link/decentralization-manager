@@ -8,9 +8,11 @@
 use std::io::Write;
 #[cfg(unix)]
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
-use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::{
+    path::{Path, PathBuf},
+    process::{Command, Stdio},
+    time::{SystemTime, UNIX_EPOCH},
+};
 
 use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize};
@@ -375,6 +377,9 @@ fn write_private_file(path: &Path, bytes: &[u8]) -> Result<()> {
 
 #[cfg(test)]
 mod tests {
+    #[cfg(unix)]
+    use std::os::unix::fs::symlink;
+
     use super::*;
 
     fn response(json: &str) -> TokenResponse {
@@ -533,7 +538,7 @@ mod tests {
         cache.save(&target(), &tokens).unwrap();
         let real = dir.path().join("elsewhere.json");
         std::fs::rename(&cache.path, &real).unwrap();
-        std::os::unix::fs::symlink(&real, &cache.path).unwrap();
+        symlink(&real, &cache.path).unwrap();
 
         // Act / Assert
         assert!(cache.load().is_none());

@@ -6,6 +6,11 @@ use actix_web::{HttpResponse, http::StatusCode};
 use sqlx::SqlitePool;
 use tracing::Instrument;
 
+use super::metrics::{ActionOutcome, ActionStep, count_action};
+// The mediator-timeout tests use test helpers from the other endpoint
+// groups.
+#[cfg(test)]
+use super::{credentials::get_party_credentials_tests, metrics::action_metrics_tests};
 use crate::{
     canton_id::CantonId,
     error::Result,
@@ -15,12 +20,6 @@ use crate::{
         types::{ErrorResponse, GovernanceType, MessageResponse},
     },
 };
-
-use super::metrics::{ActionOutcome, ActionStep, count_action};
-// The mediator-timeout tests use test helpers from the other endpoint
-// groups.
-#[cfg(test)]
-use super::{credentials::get_party_credentials_tests, metrics::action_metrics_tests};
 
 /// How long a governance write waits for the ledger, across the reads before
 /// it and all its submissions. Without a deadline, a write whose caller hung up waits until
@@ -203,6 +202,11 @@ pub(super) mod mediator_timeout_tests {
 
     use actix_web::{App, http::header::AUTHORIZATION, test as actix_test, web};
     use anyhow::Context;
+    use canton_proto_rs::com::daml::ledger::api::v2::{
+        Commands, CreatedEvent, Event, SubmitAndWaitForTransactionRequest,
+        SubmitAndWaitForTransactionResponse, SubmitAndWaitRequest, SubmitAndWaitResponse,
+        Transaction, command_service_client::CommandServiceClient, event,
+    };
     use sqlx::SqlitePool;
     use tokio::sync::Notify;
     use tonic::{
@@ -212,25 +216,21 @@ pub(super) mod mediator_timeout_tests {
         transport::{Server, server::TcpIncoming},
     };
 
-    use canton_proto_rs::com::daml::ledger::api::v2::{
-        Commands, CreatedEvent, Event, SubmitAndWaitForTransactionRequest,
-        SubmitAndWaitForTransactionResponse, SubmitAndWaitRequest, SubmitAndWaitResponse,
-        Transaction, command_service_client::CommandServiceClient, event,
-    };
-
-    use super::super::{
-        actions::{
-            cancel_confirmation, cancel_proposal, confirm_action, execute_action,
-            expire_confirmation, remember_expire_outcome,
+    use super::{
+        super::{
+            actions::{
+                cancel_confirmation, cancel_proposal, confirm_action, execute_action,
+                expire_confirmation, remember_expire_outcome,
+            },
+            credentials::packages,
+            propose::{propose_action, submit_proposal},
+            submit::{
+                execute_cancel_confirmation, execute_cancel_proposal, execute_confirm_action,
+                execute_confirmed_action, execute_expire_confirmation,
+            },
         },
-        credentials::packages,
-        propose::{propose_action, submit_proposal},
-        submit::{
-            execute_cancel_confirmation, execute_cancel_proposal, execute_confirm_action,
-            execute_confirmed_action, execute_expire_confirmation,
-        },
+        *,
     };
-    use super::*;
     use crate::{
         auth::{MockAuthRegistry, WorkflowAuth},
         canton_id::CantonId,

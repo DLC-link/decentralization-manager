@@ -3,8 +3,10 @@
 
 use std::collections::HashMap;
 
-use common::types::{AuditLogEntry, ConnectionStatus, DecentralizedParty, ParticipantStatus};
-use common::types::{PendingInvitation, VettedPackageInfo, WorkflowInfo, WorkflowRun};
+use common::types::{
+    AuditLogEntry, ConnectionStatus, DecentralizedParty, ParticipantStatus, PendingInvitation,
+    VettedPackageInfo, WorkflowInfo, WorkflowRun,
+};
 use serde_json::Value;
 
 use super::types::{MeshErrorResponse, NodeConfigResponse, PeerConfig};
@@ -296,8 +298,10 @@ mod tests {
     use serde_json::json;
 
     use super::*;
-    use crate::api::fixtures::NS;
-    use crate::api::types::{MeshEdge, NodeIdentity};
+    use crate::api::{
+        fixtures::NS,
+        types::{MeshEdge, NodeIdentity},
+    };
 
     fn party(prefix: &str) -> DecentralizedParty {
         DecentralizedParty {

@@ -539,7 +539,7 @@ mod tests {
             server::{WorkflowKind, WorkflowRole},
             signing::{
                 custody::SoftwareKeys,
-                fake_admin_api::{FakeAdminApi, VaultKey},
+                fake_admin_api::{FakeAdminApi, TestNode, VaultKey},
                 key_store::KeyStore,
             },
             workflow::signing_keys::party_daml_key_name,
@@ -597,10 +597,7 @@ mod tests {
             }
         }
 
-        async fn store(
-            node: &crate::signing::fake_admin_api::TestNode,
-            db: &SqlitePool,
-        ) -> Result<KeyStore> {
+        async fn store(node: &TestNode, db: &SqlitePool) -> Result<KeyStore> {
             KeyStore::open(&node.config, db.clone())
                 .await?
                 .ok_or_else(|| anyhow::anyhow!("the key store is off"))
@@ -614,7 +611,10 @@ mod tests {
             let fake = FakeAdminApi::start(vec![old.clone()]).await?;
             let node = fake.node(SoftwareKeys::Stored, true).await?;
             let rotate = rotation(&db, &old).await?;
-            let name = format!("party-daml-transactions-rotated-from-{}", old.fingerprint());
+            let name = format!(
+                "party-daml-transactions-rotated-from-{fingerprint}",
+                fingerprint = old.fingerprint()
+            );
 
             generate_key(&node.config, &db, RUN, &rotate).await?;
             let first = new_key_artifact(&db).await?;

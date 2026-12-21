@@ -3,9 +3,8 @@ use std::{
     time::{Duration, Instant},
 };
 
-use crate::{canton_id::CantonId, consts::PEER_SILENCE_LIMIT, workflow::state::WorkflowStep};
-
 use super::NoiseServer;
+use crate::{canton_id::CantonId, consts::PEER_SILENCE_LIMIT, workflow::state::WorkflowStep};
 
 /// How often a coordinator checks whether its peers can still finish the run.
 const PEER_CHECK_INTERVAL: Duration = Duration::from_secs(5);
@@ -60,7 +59,7 @@ impl<S: WorkflowStep + 'static> NoiseServer<S> {
             if silent >= PEER_SILENCE_LIMIT {
                 unavailable.insert(
                     peer.clone(),
-                    format!("has been unreachable for {}s", silent.as_secs()),
+                    format!("has been unreachable for {secs}s", secs = silent.as_secs()),
                 );
             }
         }

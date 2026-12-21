@@ -493,8 +493,8 @@ pub async fn log_rule_at_boot(config: &NodeConfig, db: &SqlitePool) {
             Err(e) => {
                 tracing::debug!(
                     "The participant is not ready for the party key rule check: {e:#}. \
-                     Retrying in {}s",
-                    wait.as_secs()
+                     Retrying in {secs}s",
+                    secs = wait.as_secs()
                 );
                 tokio::time::sleep(wait).await;
                 wait = (wait * 2).min(std::time::Duration::from_secs(300));
@@ -655,6 +655,15 @@ mod tests {
 /// the export and the key store all run.
 #[cfg(test)]
 mod against_a_vault {
+    use canton_proto_rs::com::digitalasset::canton::{
+        crypto::v30::SigningKeysWithThreshold,
+        protocol::v30::{
+            PartyToKeyMapping, PartyToParticipant, TopologyMapping, TopologyTransaction,
+        },
+        version::v1::{UntypedVersionedMessage, untyped_versioned_message},
+    };
+    use prost::Message;
+
     use super::*;
     use crate::{
         db::MIGRATOR,
@@ -804,13 +813,6 @@ mod against_a_vault {
 
     /// A versioned P2P transaction for the party that carries `keys`.
     fn adding(keys: &[&SigningPublicKey]) -> SignedTopologyTransaction {
-        use canton_proto_rs::com::digitalasset::canton::{
-            crypto::v30::SigningKeysWithThreshold,
-            protocol::v30::{PartyToParticipant, TopologyMapping, TopologyTransaction},
-            version::v1::{UntypedVersionedMessage, untyped_versioned_message},
-        };
-        use prost::Message;
-
         let transaction = TopologyTransaction {
             operation: 1,
             serial: 1,
@@ -980,7 +982,10 @@ mod against_a_vault {
         )?;
 
         assert!(
-            error.contains(&format!("software key {}", old.fingerprint())),
+            error.contains(&format!(
+                "software key {fingerprint}",
+                fingerprint = old.fingerprint()
+            )),
             "{error}"
         );
         assert!(error.contains("moved to KMS"), "{error}");
@@ -1092,7 +1097,10 @@ mod against_a_vault {
         assert!(sign_with_generated_key(&node.config, &db, &mut transaction, &key).await?);
 
         let [signature] = transaction.signatures.as_slice() else {
-            anyhow::bail!("expected one signature, got {:?}", transaction.signatures);
+            anyhow::bail!(
+                "expected one signature, got {signatures:?}",
+                signatures = transaction.signatures
+            );
         };
         assert_eq!(signature.signed_by, compute_fingerprint(&key).to_string());
         let verifying = ed25519_dalek::VerifyingKey::from_bytes(&ed25519_public_key(&key)?)?;
@@ -1136,12 +1144,6 @@ mod against_a_vault {
     #[allow(deprecated)]
     #[sqlx::test(migrator = "MIGRATOR")]
     async fn refuses_to_sign_another_mapping_that_carries_the_key(db: SqlitePool) -> Result {
-        use canton_proto_rs::com::digitalasset::canton::{
-            protocol::v30::{PartyToKeyMapping, TopologyMapping, TopologyTransaction},
-            version::v1::{UntypedVersionedMessage, untyped_versioned_message},
-        };
-        use prost::Message;
-
         let fake = FakeAdminApi::start(vec![]).await?;
         let node = fake.node(SoftwareKeys::Stored, true).await?;
         let key = new_daml_key(
@@ -1289,7 +1291,10 @@ mod against_a_vault {
         );
 
         let [signature] = transaction.signatures.as_slice() else {
-            anyhow::bail!("expected one signature, got {:?}", transaction.signatures);
+            anyhow::bail!(
+                "expected one signature, got {signatures:?}",
+                signatures = transaction.signatures
+            );
         };
         assert_eq!(signature.signed_by, compute_fingerprint(&key).to_string());
         Ok(())

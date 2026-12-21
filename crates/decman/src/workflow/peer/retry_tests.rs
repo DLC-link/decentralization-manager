@@ -10,18 +10,21 @@ use std::{
 };
 
 use anyhow::Context;
-use canton_proto_rs::com::digitalasset::canton::admin::participant::v30::{
-    UploadDarRequest, UploadDarResponse,
+use canton_proto_rs::com::digitalasset::canton::{
+    admin::participant::v30::{UploadDarRequest, UploadDarResponse},
+    protocol::v30::{enums::TopologyChangeOp, topology_mapping::Mapping},
+    topology::admin::v30::authorize_request::Type,
 };
-use hyper::{Body, Response, header::HeaderValue};
+use hyper::{Body, Response, header::HeaderValue, server::conn::Http};
 use prost::Message as _;
 use sqlx::SqlitePool;
 use tokio::{net::TcpListener, task::JoinHandle};
 use tokio_noise::handshakes::nn_psk2::Responder;
 
+use self::owner_keys::*;
 use super::start_peer;
 use crate::{
-    canton_id::CantonId,
+    canton_id::{CantonId, NAMESPACE_LENGTH, Namespace},
     config::{NetworkConfig, NodeConfig, Peer},
     consts::MAX_CONSECUTIVE_STEP_FAILURES,
     error::Result,
@@ -29,6 +32,10 @@ use crate::{
         CHUNK_SIZE, MAX_PAYLOAD_SIZE, Message, MessageType, NoiseKeypair, server::NoiseServer,
     },
     server::{DeclineInvitationPayload, RequestDarPayload, WorkflowKind},
+    signing::{
+        custody::SoftwareKeys,
+        fake_admin_api::{FakeAdminApi, TestNode},
+    },
     utils,
     workflow::{
         add_party::{self, AddPartyStep},
@@ -166,11 +173,14 @@ impl Coordinator {
         let request: RequestDarPayload = serde_json::from_slice(payload)?;
         lock(&self.dar_requests)?.push(request.clone());
         let Some((filename, dar)) = self.dars.get(request.index) else {
-            let refusal = format!("run has no DAR at index {}", request.index);
+            let refusal = format!("run has no DAR at index {index}", index = request.index);
             return Ok(Message::new(MessageType::Error, refusal.into_bytes()));
         };
         if request.workflow_instance != COORDINATOR_RUN || *filename != request.filename {
-            let refusal = format!("DAR {} of this run is {filename}", request.index);
+            let refusal = format!(
+                "DAR {index} of this run is {filename}",
+                index = request.index
+            );
             return Ok(Message::new(MessageType::Error, refusal.into_bytes()));
         }
         if dar.len() <= MAX_PAYLOAD_SIZE || self.dar_reply == DarReply::Inline {
@@ -233,7 +243,7 @@ impl Participant {
                     upload_dar(request, recorded.clone())
                 });
                 tokio::spawn(
-                    hyper::server::conn::Http::new()
+                    Http::new()
                         .http2_only(true)
                         .serve_connection(socket, service),
                 );
@@ -311,7 +321,7 @@ async fn serve(node: &NodeConfig, state: Arc<Coordinator>) -> Result<(Peer, Join
                         if message.msg_type == MessageType::AddPartyReceipt {
                             let reply = if let Some(path) = served.receipt_path.as_ref() {
                                 let db = crate::db::connect(path).await?;
-                                let peer = format!("peer::1220{}", "a".repeat(64));
+                                let peer = format!("peer::1220{digest}", digest = "a".repeat(64));
                                 let valid = crate::server::validate_add_party_receipt(&db, Some(&peer), &message).await.is_ok();
                                 db.close().await;
                                 Message::new_empty(if valid { MessageType::Ack } else { MessageType::Error })
@@ -330,7 +340,7 @@ async fn serve(node: &NodeConfig, state: Arc<Coordinator>) -> Result<(Peer, Join
                                     && message.payload == add_party::COMPLETION_STATUS;
                                 let reply = route
                                     .handle_command(
-                                        CantonId::parse(&format!("peer::1220{}", "a".repeat(64)))?,
+                                        CantonId::parse(&format!("peer::1220{digest}", digest = "a".repeat(64)))?,
                                         message,
                                     )
                                     .await?;
@@ -372,7 +382,7 @@ async fn serve(node: &NodeConfig, state: Arc<Coordinator>) -> Result<(Peer, Join
                         };
                         if let Some(pad) = refused {
                             let reason =
-                                format!("refused\nERROR forged\u{202e}{}", "x".repeat(pad));
+                                format!("refused\nERROR forged\u{202e}{filler}", filler = "x".repeat(pad));
                             let refusal = Message::new(MessageType::Error, reason.into_bytes());
                             return Ok(Response::builder()
                                 .status(hyper::StatusCode::SERVICE_UNAVAILABLE)
@@ -441,7 +451,10 @@ impl DarServer {
     async fn with(state: Coordinator) -> Result<Self> {
         let root = tempfile::tempdir()?;
         let mut node = NodeConfig::default().with_root_dir(root.path());
-        node.node.participant_id = Some(CantonId::parse(&format!("peer::1220{}", "a".repeat(64)))?);
+        node.node.participant_id = Some(CantonId::parse(&format!(
+            "peer::1220{digest}",
+            digest = "a".repeat(64)
+        ))?);
         let state = Arc::new(state);
         let (coordinator, server) = serve(&node, state.clone()).await?;
         Ok(Self {
@@ -491,7 +504,10 @@ pub(in crate::workflow) async fn run_script(kind: WorkflowKind, script: Script) 
     let root = tempfile::tempdir()?;
     let participant = Participant::start().await?;
     let mut node = NodeConfig::default().with_root_dir(root.path());
-    node.node.participant_id = Some(CantonId::parse(&format!("peer::1220{}", "a".repeat(64)))?);
+    node.node.participant_id = Some(CantonId::parse(&format!(
+        "peer::1220{digest}",
+        digest = "a".repeat(64)
+    ))?);
     node.canton.admin_api_host = "127.0.0.1".into();
     node.canton.admin_api_port = participant.port;
     let row = PeerRow {
@@ -630,7 +646,10 @@ async fn run_script_on(node: NodeConfig, row: PeerRow, script: Script) -> Result
 /// Check that a peer which gave up told the coordinator, once, and why.
 pub(in crate::workflow) fn assert_reported(run: &PeerRun, kind: WorkflowKind) {
     let [report] = run.reports.as_slice() else {
-        panic!("expected one failure report, got {}", run.reports.len());
+        panic!(
+            "expected one failure report, got {len}",
+            len = run.reports.len()
+        );
     };
     let error = run.result.as_ref().err().map(|e| format!("{e:#}"));
     assert!(report.abandoned, "the report was sent as a plain decline");
@@ -804,7 +823,10 @@ async fn an_oversized_upload_reports_its_size_and_the_limit() -> Result {
     .await?;
 
     let [report] = run.reports.as_slice() else {
-        anyhow::bail!("expected one failure report, got {}", run.reports.len());
+        anyhow::bail!(
+            "expected one failure report, got {len}",
+            len = run.reports.len()
+        );
     };
     let reason = report.reason.as_deref().unwrap_or_default();
     assert!(reason.contains("20000000 bytes"), "{reason}");
@@ -818,18 +840,7 @@ async fn an_oversized_upload_reports_its_size_and_the_limit() -> Result {
 
 /// A fake Canton node whose party still holds the legacy key mapping, and a
 /// peer row that names that party.
-async fn awaiting_retirement(
-    status: &'static str,
-) -> Result<(
-    crate::signing::fake_admin_api::FakeAdminApi,
-    crate::signing::fake_admin_api::TestNode,
-    PeerRow,
-)> {
-    use crate::{
-        canton_id::{NAMESPACE_LENGTH, Namespace},
-        signing::{custody::SoftwareKeys, fake_admin_api::FakeAdminApi},
-    };
-
+async fn awaiting_retirement(status: &'static str) -> Result<(FakeAdminApi, TestNode, PeerRow)> {
     let fake = FakeAdminApi::start(vec![]).await?;
     let party = CantonId::new("party".to_string(), Namespace::new([7; NAMESPACE_LENGTH]));
     fake.publish_party_awaiting_key_retirement(&party);
@@ -847,10 +858,6 @@ async fn awaiting_retirement(
 /// legacy mapping's removal and reports the step done.
 #[tokio::test]
 async fn a_peer_in_progress_signs_the_legacy_mapping_removal() -> Result {
-    use canton_proto_rs::com::digitalasset::canton::{
-        protocol::v30::enums::TopologyChangeOp, topology::admin::v30::authorize_request::Type,
-    };
-
     let (fake, node, row) = awaiting_retirement("inprogress").await?;
 
     let run = run_commands_on(
@@ -864,7 +871,10 @@ async fn a_peer_in_progress_signs_the_legacy_mapping_removal() -> Result {
     assert_eq!(run.completions, 1, "the peer did not report the step done");
     let sent = fake.authorized();
     let [request] = sent.as_slice() else {
-        anyhow::bail!("expected one Authorize request, got {}", sent.len());
+        anyhow::bail!(
+            "expected one Authorize request, got {len}",
+            len = sent.len()
+        );
     };
     let change = match request.r#type.as_ref() {
         Some(Type::Proposal(proposal)) => Some(proposal.change),
@@ -1005,7 +1015,7 @@ async fn add_party_peer_retries_failed_completion_ack_before_exiting() -> Result
 async fn delayed_add_party_peer_and_coordinator_both_complete(db: sqlx::SqlitePool) -> Result {
     let root = tempfile::tempdir()?;
     let mut node = NodeConfig::default().with_root_dir(root.path());
-    let peer = CantonId::parse(&format!("peer::1220{}", "a".repeat(64)))?;
+    let peer = CantonId::parse(&format!("peer::1220{digest}", digest = "a".repeat(64)))?;
     node.node.participant_id = Some(peer.clone());
     let coordinator_root = tempfile::tempdir()?;
     let coordinator_node = NodeConfig::default().with_root_dir(coordinator_root.path());
@@ -1071,7 +1081,7 @@ async fn lost_add_party_ack_recovers_from_reopened_receipt_database() -> Result 
     crate::db::MIGRATOR.run(&db).await?;
     let root = tempfile::tempdir()?;
     let mut node = NodeConfig::default().with_root_dir(root.path());
-    let peer = CantonId::parse(&format!("peer::1220{}", "a".repeat(64)))?;
+    let peer = CantonId::parse(&format!("peer::1220{digest}", digest = "a".repeat(64)))?;
     node.node.participant_id = Some(peer.clone());
     let coordinator_root = tempfile::tempdir()?;
     let coordinator_node = NodeConfig::default().with_root_dir(coordinator_root.path());
@@ -1197,7 +1207,10 @@ mod owner_keys {
     };
 
     pub(super) fn member(name: &str, digit: char) -> Result<CantonId> {
-        CantonId::parse(&format!("{name}::1220{}", digit.to_string().repeat(64)))
+        CantonId::parse(&format!(
+            "{name}::1220{digest}",
+            digest = digit.to_string().repeat(64)
+        ))
     }
 
     /// A namespace key, as the vault reports one.
@@ -1218,7 +1231,7 @@ mod owner_keys {
     }
 
     pub(super) fn party() -> Result<CantonId> {
-        CantonId::parse(&format!("party::1220{}", "7".repeat(64)))
+        CantonId::parse(&format!("party::1220{digest}", digest = "7".repeat(64)))
     }
 
     pub(super) fn dns(
@@ -1410,20 +1423,17 @@ mod owner_keys {
 /// owner key on record for node3, so its check refuses until a refresh
 /// fills one in. node3 answers owner-key requests with `node3_answers`.
 struct KickFixture {
-    _fake: crate::signing::fake_admin_api::FakeAdminApi,
-    node: crate::signing::fake_admin_api::TestNode,
+    _fake: FakeAdminApi,
+    node: TestNode,
     node3: CantonId,
-    asked: Arc<std::sync::atomic::AtomicUsize>,
+    asked: Arc<AtomicUsize>,
     _peer: tokio::task::JoinHandle<()>,
     row: PeerRow,
     sign_kick: Message,
 }
 
 async fn kick_fixture(node3_answers: serde_json::Value) -> Result<KickFixture> {
-    use canton_proto_rs::com::digitalasset::canton::protocol::v30::topology_mapping::Mapping;
-    use owner_keys::*;
-
-    let fake = crate::signing::fake_admin_api::FakeAdminApi::start(vec![]).await?;
+    let fake = FakeAdminApi::start(vec![]).await?;
     let (node, db, keys) = node(&fake).await?;
     let me = node.config.participant_id().clone();
     let coordinator = CantonId::parse(COORDINATOR)?;
@@ -1572,8 +1582,6 @@ async fn a_refresh_that_fills_the_record_lets_the_kick_check_pass() -> Result {
 /// `sign_kick` with a DNS proposal that lists one owner twice. The peer
 /// refuses it on its shape, before any owner record counts.
 fn with_a_repeated_owner(sign_kick: &Message) -> Result<Message> {
-    use canton_proto_rs::com::digitalasset::canton::protocol::v30::topology_mapping::Mapping;
-
     let (serial, mut repeated) = owner_keys::dns(3, 2, &[1, 2, 4])?;
     repeated.owners[2] = repeated.owners[0].clone();
     let items = utils::decode_length_prefixed(&sign_kick.payload, 3)?;

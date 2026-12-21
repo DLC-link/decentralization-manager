@@ -3,23 +3,31 @@
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, bail};
-use common::types::{AuditLogEntry, DecentralizedParty, ParticipantsStatusResponse};
-use common::types::{PeerPackageComparison, VettedPackageInfo, WorkflowKind};
+use common::types::{
+    AuditLogEntry, DecentralizedParty, ParticipantsStatusResponse, PeerPackageComparison,
+    VettedPackageInfo, WorkflowKind,
+};
 use reqwest::{Method, StatusCode};
 use serde_json::{Value, json};
 
-use super::client::{DecmanClient, success_or_api_error};
-use super::display::source_endpoint;
-use super::display::{PeerView, merge_peers, mesh_error_hint, picker_option, sort_vetted};
-use super::types::WorkflowRunsResponse;
-use super::types::{AuditLogResponse, AuthStatusResponse, ChainAuditEntry, ChainAuditResponse};
-use super::types::{DiscoverResult, ExecuteParams, FeedItem, GovState, GovStateResponse};
-use super::types::{GovernanceConfirmations, Holding, HoldingsResponse, InvitationsResponse};
-use super::types::{KeyStatus, KnownMember, KnownMembersResponse, NetworkConfigResponse};
-use super::types::{NetworkInfo, NetworkPeersResponse, NodeConfigResponse, OperatorInfoResponse};
-use super::types::{PackageConfig, PartiesResponse, PartyAuthStatus, PartyConfigView, PeerEntry};
-use crate::composer::{PickerOption, PickerSource};
-use crate::governance_body;
+use super::{
+    client::{DecmanClient, success_or_api_error},
+    display::{
+        PeerView, merge_peers, mesh_error_hint, picker_option, sort_vetted, source_endpoint,
+    },
+    types::{
+        AuditLogResponse, AuthStatusResponse, ChainAuditEntry, ChainAuditResponse, DiscoverResult,
+        ExecuteParams, FeedItem, GovState, GovStateResponse, GovernanceConfirmations, Holding,
+        HoldingsResponse, InvitationsResponse, KeyStatus, KnownMember, KnownMembersResponse,
+        NetworkConfigResponse, NetworkInfo, NetworkPeersResponse, NodeConfigResponse,
+        OperatorInfoResponse, PackageConfig, PartiesResponse, PartyAuthStatus, PartyConfigView,
+        PeerEntry, WorkflowRunsResponse,
+    },
+};
+use crate::{
+    composer::{PickerOption, PickerSource},
+    governance_body,
+};
 
 impl DecmanClient {
     /// Fetch the decentralized parties this node is a member of.

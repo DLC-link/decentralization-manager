@@ -11,25 +11,33 @@ mod governance_body;
 mod logo;
 mod ui;
 
-use std::io::stdout;
-use std::path::{Path, PathBuf};
-use std::process::ExitCode;
-use std::time::Duration;
+use std::{
+    io::stdout,
+    path::{Path, PathBuf},
+    process::ExitCode,
+    time::Duration,
+};
 
 use anyhow::{Context, Result, bail};
 use clap::Parser;
-use ratatui::DefaultTerminal;
-use ratatui::crossterm::event::{DisableMouseCapture, EnableMouseCapture};
-use ratatui::crossterm::execute;
+use ratatui::{
+    DefaultTerminal,
+    crossterm::{
+        event::{DisableMouseCapture, EnableMouseCapture},
+        execute,
+    },
+};
 use serde_json::{Value, json};
 use tracing_subscriber::{EnvFilter, fmt};
 
-use crate::api::{AuthSettings, DecmanClient};
-use crate::app::{App, Outcome, run_login, spawn_workers};
-use crate::auth::{PasswordSource, TokenCache};
-use crate::cli::{Cli, CommandOptions, Connection};
-use crate::command::{Command, NodeSettings};
-use crate::config::Profile;
+use crate::{
+    api::{AuthSettings, DecmanClient},
+    app::{App, Outcome, run_login, spawn_workers},
+    auth::{PasswordSource, TokenCache},
+    cli::{Cli, CommandOptions, Connection},
+    command::{Command, NodeSettings},
+    config::Profile,
+};
 
 /// Entry point for decman-cli.
 ///

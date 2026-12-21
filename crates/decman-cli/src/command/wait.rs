@@ -7,8 +7,10 @@
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, bail};
-use common::api::WorkflowRunsResponse;
-use common::types::{WorkflowProgress, WorkflowRole, WorkflowRun};
+use common::{
+    api::WorkflowRunsResponse,
+    types::{WorkflowProgress, WorkflowRole, WorkflowRun},
+};
 use reqwest::Method;
 
 use super::Outcome;

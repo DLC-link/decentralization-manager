@@ -1,20 +1,24 @@
 //! The four tab panels and their tables.
 
-use ratatui::Frame;
-use ratatui::layout::{Alignment, Constraint, Rect};
-use ratatui::style::{Color, Modifier, Style};
-use ratatui::text::{Line, Span};
-use ratatui::widgets::{Block, BorderType, Cell, Padding, Row, Table, TableState};
+use common::types::{
+    ConnectionStatus, DecentralizedParty, PeerErrorKind, VettedPackageInfo, WorkflowProgress,
+};
+use ratatui::{
+    Frame,
+    layout::{Alignment, Constraint, Rect},
+    style::{Color, Modifier, Style},
+    text::{Line, Span},
+    widgets::{Block, BorderType, Cell, Padding, Row, Table, TableState},
+};
 
-use common::types::WorkflowProgress;
-use common::types::{ConnectionStatus, DecentralizedParty, PeerErrorKind, VettedPackageInfo};
-
-use crate::api::{FeedItem, PeerView, invitation_name, party_name, run_name};
-use crate::app::{Status, Tab};
-use crate::logo;
-
-use crate::ui::widgets::{dash_if_empty, error_widget, header_style, highlight_style, loading};
-use crate::ui::widgets::{placeholder, truncate};
+use crate::{
+    api::{FeedItem, PeerView, invitation_name, party_name, run_name},
+    app::{Status, Tab},
+    logo,
+    ui::widgets::{
+        dash_if_empty, error_widget, header_style, highlight_style, loading, placeholder, truncate,
+    },
+};
 
 /// The bordered panel for the active tab, with the tabs rendered as titles on
 /// the top frame line — the active tab in brand orange, the others gray. An
@@ -362,18 +366,18 @@ pub fn summary_line(status: &Status, count: usize, noun: &str) -> String {
 #[cfg(test)]
 mod tests {
 
-    use common::types::{InvitationType, WorkflowKind};
-
+    use common::types::{
+        ConnectionStatus, DecentralizedParty, InvitationType, PendingInvitation, VettedPackageInfo,
+        WorkflowKind, WorkflowProgress, WorkflowRole, WorkflowRun,
+    };
     use ratatui::widgets::TableState;
 
-    use common::types::{ConnectionStatus, DecentralizedParty, PendingInvitation};
-    use common::types::{VettedPackageInfo, WorkflowProgress, WorkflowRole, WorkflowRun};
-
-    use crate::api::{FeedItem, PeerView};
-    use crate::app::{Status, Tab};
-
     use super::*;
-    use crate::ui::fixtures::{canton_id, render};
+    use crate::{
+        api::{FeedItem, PeerView},
+        app::{Status, Tab},
+        ui::fixtures::{canton_id, render},
+    };
 
     fn render_parties(parties: &[DecentralizedParty]) -> String {
         let refs: Vec<&DecentralizedParty> = parties.iter().collect();

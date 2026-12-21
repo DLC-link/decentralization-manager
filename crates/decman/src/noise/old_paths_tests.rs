@@ -14,7 +14,7 @@ use crate::{
 };
 
 fn party(tag: &str) -> anyhow::Result<CantonId> {
-    CantonId::parse(&format!("gov::1220{}", tag.repeat(32)))
+    CantonId::parse(&format!("gov::1220{digest}", digest = tag.repeat(32)))
 }
 
 async fn cache_party(db: &SqlitePool, party: &CantonId, threshold: i64) -> anyhow::Result<()> {

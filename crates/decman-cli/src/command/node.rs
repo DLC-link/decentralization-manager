@@ -8,16 +8,22 @@ use common::api::{GrantRightsRequest, KmsSignCheckResponse, KmsSignOutcome};
 use reqwest::Method;
 use serde_json::{Value, json};
 
-use super::args::{ApiArgs, AuthCommand, ContractsCommand, DarsCommand, InvitationsCommand};
-use super::args::{LedgerCommand, NodeCommand, PackagesCommand, PartyArg, PartyConfigCommand};
-use super::args::{PeersCommand, WorkflowsCommand};
-use super::credentials::with_profile_secret;
-use super::credentials::{ADMIN_SECRET_ENV, admin_credentials, credential_fields};
-use super::credentials::{ensure_writes_allowed, party_config_body, party_credentials};
-use super::http::{get, optional, peer_list, post, segment, to_body};
-use super::parties::{canton_id, resolve_party, start_workflow};
-use super::wait::{RunSelector, WaitOptions, wait_for_run};
-use super::{NodeSettings, Outcome, contracts, input};
+use super::{
+    NodeSettings, Outcome,
+    args::{
+        ApiArgs, AuthCommand, ContractsCommand, DarsCommand, InvitationsCommand, LedgerCommand,
+        NodeCommand, PackagesCommand, PartyArg, PartyConfigCommand, PeersCommand, WorkflowsCommand,
+    },
+    contracts,
+    credentials::{
+        ADMIN_SECRET_ENV, admin_credentials, credential_fields, ensure_writes_allowed,
+        party_config_body, party_credentials, with_profile_secret,
+    },
+    http::{get, optional, peer_list, post, segment, to_body},
+    input,
+    parties::{canton_id, resolve_party, start_workflow},
+    wait::{RunSelector, WaitOptions, wait_for_run},
+};
 use crate::api::DecmanClient;
 
 pub fn run_api(client: &mut DecmanClient, args: &ApiArgs) -> Result<Outcome> {

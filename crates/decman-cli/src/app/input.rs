@@ -3,13 +3,19 @@
 use std::time::Duration;
 
 use anyhow::Result;
-use ratatui::crossterm::event::{self, Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
-use ratatui::crossterm::event::{MouseButton, MouseEvent, MouseEventKind};
-use ratatui::widgets::TableState;
+use ratatui::{
+    crossterm::event::{
+        self, Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers, MouseButton, MouseEvent,
+        MouseEventKind,
+    },
+    widgets::TableState,
+};
 
-use crate::app::overlay::Overlay;
-use crate::app::state::App;
-use crate::app::tabs::{Tab, tab_at};
+use crate::app::{
+    overlay::Overlay,
+    state::App,
+    tabs::{Tab, tab_at},
+};
 
 /// Longest the input loop blocks before redrawing, so background updates
 /// (loaded data, live peer latency, spinner) appear without a keypress.

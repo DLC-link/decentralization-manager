@@ -376,8 +376,7 @@ impl DecmanClient {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::api::AuthSettings;
-    use crate::auth::PasswordSource;
+    use crate::{api::AuthSettings, auth::PasswordSource};
 
     fn auth_settings() -> AuthSettings {
         AuthSettings {

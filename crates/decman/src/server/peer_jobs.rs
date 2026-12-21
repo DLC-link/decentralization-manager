@@ -156,6 +156,7 @@ pub(super) async fn run_peer_listener(
 
 #[cfg(test)]
 mod tests {
+    use crate::db::schema::SchemaRead;
     /// A peer run that its coordinator cancelled stays Cancelled when its task
     /// ends well. A task that fails still records Failed, so a coordinator
     /// retry can restart the peer. A run in progress takes the task's outcome.
@@ -187,7 +188,7 @@ mod tests {
             super::finalize_peer_run(&pool, "peer-run", success, (!success).then(|| "x".into()))
                 .await;
 
-            let row = crate::db::schema::SchemaRead::get_workflow_run(&pool, "peer-run")
+            let row = SchemaRead::get_workflow_run(&pool, "peer-run")
                 .await?
                 .ok_or_else(|| anyhow::anyhow!("row vanished"))?;
             assert_eq!(row.status, expected, "{start} + success={success}");

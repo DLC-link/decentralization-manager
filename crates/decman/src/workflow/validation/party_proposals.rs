@@ -6,6 +6,14 @@ use canton_proto_rs::com::digitalasset::canton::{
 };
 use sqlx::SqlitePool;
 
+use super::{
+    decode::{decode_namespace_definition, decode_party_to_participant, decode_proposal_serial},
+    expectations::PeerExpectations,
+    head::{
+        Departing, OwnerRecords, SynchronizerHead, check_keys_against_head, check_legacy_claims,
+    },
+    own_keys::WhenUnrecorded,
+};
 use crate::{
     canton_id::{CantonId, Fingerprint},
     config::NodeConfig,
@@ -21,15 +29,6 @@ use crate::{
         },
         storage::{WorkflowStorage, artifact_kinds},
     },
-};
-
-use super::{
-    decode::{decode_namespace_definition, decode_party_to_participant, decode_proposal_serial},
-    expectations::PeerExpectations,
-    head::{
-        Departing, OwnerRecords, SynchronizerHead, check_keys_against_head, check_legacy_claims,
-    },
-    own_keys::WhenUnrecorded,
 };
 
 impl PeerExpectations {
@@ -362,8 +361,16 @@ mod tests {
     };
 
     use super::*;
-    use crate::workflow::validation::head::{check_against_head, is_owner_record_refusal};
-    use crate::workflow::validation::test_support::*;
+    use crate::{
+        db::{
+            rows::{DecPartyParticipantRow, DecPartyRow},
+            schema::{Commitable, SchemaWrite},
+        },
+        workflow::validation::{
+            head::{check_against_head, is_owner_record_refusal},
+            test_support::*,
+        },
+    };
 
     #[tokio::test]
     async fn rejects_proposals_for_another_party() -> Result {
@@ -656,11 +663,6 @@ mod tests {
     /// refresh writes it, the same kick passes.
     #[sqlx::test(migrator = "crate::db::MIGRATOR")]
     async fn a_kick_passes_once_the_staying_members_key_is_on_record(pool: SqlitePool) -> Result {
-        use crate::db::{
-            rows::{DecPartyParticipantRow, DecPartyRow},
-            schema::{Commitable, SchemaWrite},
-        };
-
         let (p1, p2, p3) = (
             canton_id("p1", 1)?,
             canton_id("p2", 2)?,

@@ -5,10 +5,12 @@ use canton_proto_rs::com::digitalasset::canton::admin::participant::v30::{
     party_management_service_client::PartyManagementServiceClient,
 };
 use common::types::{AcsTransferDirection, AcsTransferProgress};
-use futures::SinkExt;
+use futures::{SinkExt, channel::mpsc};
 use sha2::{Digest, Sha256};
 use sqlx::SqlitePool;
+use tonic::Code;
 
+use super::import::TransferSource;
 use crate::{
     config::NodeConfig,
     consts::{ACS_BLOCK_FETCH_MAX_DELAY_SECS, acs_block_fetch_attempts},
@@ -22,8 +24,6 @@ use crate::{
         storage::{WorkflowStorage, artifact_kinds},
     },
 };
-
-use super::import::TransferSource;
 
 /// How often a moving transfer records progress for the UI, in bytes. Finer
 /// than the log cadence because a readout that only moves every 256 MiB looks
@@ -109,7 +109,6 @@ impl From<anyhow::Error> for ImportError {
 /// Sort Canton's answer to the whole stream: a status that says "not now" is
 /// retried inside the window, anything that judges the content is final.
 fn import_rpc_error(status: tonic::Status, fed: u64) -> ImportError {
-    use tonic::Code;
     let cause = anyhow::Error::from(status).context("ImportPartyAcs did not complete");
     match cause
         .downcast_ref::<tonic::Status>()
@@ -248,7 +247,7 @@ where
     tracing::info!("Importing the ACS as it arrives...");
 
     let mut client = PartyManagementServiceClient::new(config.admin_channel().await?);
-    let (mut tx, rx) = futures::channel::mpsc::channel::<ImportPartyAcsRequest>(IMPORT_READAHEAD);
+    let (mut tx, rx) = mpsc::channel::<ImportPartyAcsRequest>(IMPORT_READAHEAD);
 
     // Canton consumes the stream while we are still pulling blocks, so the
     // import and the transfer overlap and neither side accumulates. The RPC
@@ -461,8 +460,8 @@ mod tests {
         assert_eq!(sample.started_at_ms, 1_000);
         assert!(
             (before..=after).contains(&sample.updated_at_ms),
-            "the sample time {} is not the time of the call",
-            sample.updated_at_ms
+            "the sample time {updated_at_ms} is not the time of the call",
+            updated_at_ms = sample.updated_at_ms
         );
 
         record_acs_progress(

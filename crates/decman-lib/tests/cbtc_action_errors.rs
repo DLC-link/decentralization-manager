@@ -6,12 +6,14 @@
 //! The inputs are hand-written CBTC wire values, built only through the
 //! public encode helpers.
 
-use decman_lib::Error;
 use decman_lib::canton_proto_rs::com::daml::ledger::api::v2::{RecordField, Value};
-use decman_lib::catalog::action::ActionType;
-use decman_lib::framework::encode::{
-    field, make_contract_id, make_int64, make_list, make_party, make_record, make_text,
-    make_variant,
+use decman_lib::{
+    Error,
+    catalog::action::ActionType,
+    framework::encode::{
+        field, make_contract_id, make_int64, make_list, make_party, make_record, make_text,
+        make_variant,
+    },
 };
 
 /// A valid party id, for the fields a case does not break.

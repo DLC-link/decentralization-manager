@@ -35,6 +35,11 @@ impl PeerRow {
         }
     }
 
+    /// Decode a row read from the database back into a domain object.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if `participant_id` is not a valid Canton ID.
     pub fn into_domain(self) -> Result<Peer> {
         Ok(Peer {
             participant_id: CantonId::parse(&self.participant_id)?,
@@ -65,6 +70,12 @@ pub struct PartyCredentialsRow {
 }
 
 impl PartyCredentialsRow {
+    /// Build a row from the in-memory domain object.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if encrypting a client ID, client secret, username or
+    /// password fails.
     pub fn from_domain(creds: &PartyCredentials) -> Result<Self> {
         let (auth0_domain, auth0_audience, auth0_client_id, auth0_client_secret) =
             match &creds.auth0 {
@@ -93,6 +104,13 @@ impl PartyCredentialsRow {
         })
     }
 
+    /// Decode a row read from the database back into a domain object.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if `dec_party_id` or `member_party_id` is not a valid
+    /// Canton ID. Returns an error if a stored secret decrypts to text that is
+    /// not valid UTF-8.
     pub fn into_domain(self) -> Result<PartyCredentials> {
         let auth0 = match (
             self.auth0_domain,

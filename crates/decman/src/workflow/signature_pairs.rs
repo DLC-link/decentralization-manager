@@ -9,8 +9,9 @@ use crate::{
     error::Result,
     noise::{MessageType, client::NoiseClient},
     workflow::{
+        add_party::owner_proof,
         state::{WorkflowState, WorkflowStep},
-        storage::WorkflowStorage,
+        storage::{WorkflowStorage, artifact_kinds::ADD_PARTY_SIGNATURE_UPLOAD},
         topology::DnsP2pArtifactKinds,
     },
 };
@@ -84,10 +85,8 @@ pub(crate) async fn save_signature_pairs(
     p2p_kind: &str,
 ) -> Result {
     for (peer_id, combined) in storage.list_artifacts(instance_name, upload_kind).await? {
-        let combined = if upload_kind
-            == crate::workflow::storage::artifact_kinds::ADD_PARTY_SIGNATURE_UPLOAD
-        {
-            crate::workflow::add_party::owner_proof::signature_pair(&combined)?
+        let combined = if upload_kind == ADD_PARTY_SIGNATURE_UPLOAD {
+            owner_proof::signature_pair(&combined)?
         } else {
             combined
         };
@@ -235,6 +234,7 @@ mod tests {
     mod storage {
         use sqlx::SqlitePool;
 
+        use super::{super::*, frame};
         use crate::{
             canton_id::{CantonId, NAMESPACE_LENGTH, Namespace},
             db::MIGRATOR,
@@ -243,9 +243,6 @@ mod tests {
                 storage::{WorkflowStorage, artifact_kinds},
             },
         };
-
-        use super::super::*;
-        use super::frame;
 
         const RUN: &str = "run-1";
 

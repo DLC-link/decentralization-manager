@@ -3,8 +3,7 @@ use std::path::Path;
 use anyhow::{Context, Result, bail};
 use serde::Deserialize;
 
-use crate::api::AuthSettings;
-use crate::auth::PasswordSource;
+use crate::{api::AuthSettings, auth::PasswordSource};
 
 /// Optional multi-profile config file, read from the current directory unless
 /// `--config` names another path.

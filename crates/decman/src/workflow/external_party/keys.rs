@@ -11,10 +11,9 @@ use canton_proto_rs::com::digitalasset::canton::{
     crypto::v30::{Signature, SignatureFormat, SigningAlgorithmSpec, SigningKeySpec},
     protocol::v30::PartyToParticipant,
 };
+pub use common::fingerprint::fingerprint_from_public_key;
 
 use crate::utils::compute_fingerprint;
-
-pub use common::fingerprint::fingerprint_from_public_key;
 
 /// Length of an Ed25519 signature, the only form Canton takes for that key.
 const ED25519_SIGNATURE_LEN: usize = 64;

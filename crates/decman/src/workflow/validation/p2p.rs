@@ -2,9 +2,8 @@ use std::collections::BTreeSet;
 
 use canton_proto_rs::com::digitalasset::canton::protocol::v30::{PartyToParticipant, enums};
 
-use crate::{canton_id::CantonId, error::Result, server::WorkflowKind};
-
 use super::expectations::PeerExpectations;
+use crate::{canton_id::CantonId, error::Result, server::WorkflowKind};
 
 impl PeerExpectations {
     /// The hosting-participant set must be exactly the accepted members, and
@@ -24,7 +23,10 @@ impl PeerExpectations {
                     "P2P proposal hosts {id} with permission {permission}, not Confirmation",
                     permission = enums::ParticipantPermission::try_from(participant.permission)
                         .map(|p| p.as_str_name().to_string())
-                        .unwrap_or_else(|_| format!("unknown ({})", participant.permission))
+                        .unwrap_or_else(|_| format!(
+                            "unknown ({permission})",
+                            permission = participant.permission
+                        ))
                 );
             }
         }

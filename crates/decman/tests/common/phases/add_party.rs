@@ -10,7 +10,7 @@ use serde_json::json;
 use tracing::info;
 
 use crate::common::{
-    Fixture, chaos,
+    Fixture, chaos, db,
     http::{probe_workflow_run_visible, probe_workflow_status},
     invitations::{InvitationIds, post_accept_invitation, probe_run_invitation},
     scenario::Scenario,
@@ -46,7 +46,7 @@ pub async fn run(f: &mut Fixture) -> anyhow::Result<()> {
                 for port in [f.p1.http, f.p2.http] {
                     let _: DecentralizedPartiesResponse = f.get_json(port, &path).await?;
                 }
-                crate::common::db::assert_no_added_owner(f).await
+                db::assert_no_added_owner(f).await
             })
         })
         .when("P1 posts /add-party", |f, ctx| {
@@ -183,9 +183,7 @@ pub async fn run(f: &mut Fixture) -> anyhow::Result<()> {
             |f, ctx| {
                 Box::pin(async move {
                     let run = ctx.run.as_deref()?;
-                    crate::common::db::assert_add_party_owner_upload(f, run)
-                        .await
-                        .ok()?;
+                    db::assert_add_party_owner_upload(f, run).await.ok()?;
                     Some(Ok(()))
                 })
             },
@@ -204,9 +202,7 @@ pub async fn run(f: &mut Fixture) -> anyhow::Result<()> {
         )
         .when(
             "uploaded owner proof reaches coordinator and peer caches",
-            |f, _| {
-                Box::pin(async move { crate::common::db::assert_add_party_owner_wiring(f).await })
-            },
+            |f, _| Box::pin(async move { db::assert_add_party_owner_wiring(f).await }),
         )
         .then(
             "AddParty completed run visible in /workflows on P1 (Coordinator)",

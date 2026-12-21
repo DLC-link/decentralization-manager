@@ -2,6 +2,7 @@
 
 use std::sync::Arc;
 
+use common::api::ContractDeploymentIntent;
 use sqlx::SqlitePool;
 use tokio::sync::{RwLock, mpsc};
 
@@ -17,7 +18,6 @@ use crate::{
     },
     utils::now_secs,
 };
-use common::api::ContractDeploymentIntent;
 
 /// Workflow triggers shared across Noise server handlers
 #[derive(Clone)]
@@ -492,13 +492,16 @@ impl WorkflowTriggers {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use tokio::sync::mpsc;
+
+    use super::{
+        super::test_support::{dars_run, pid, save},
+        *,
+    };
     use crate::{
         db::MIGRATOR,
         server::{AppState, WorkflowKind},
     };
-
-    use super::super::test_support::{dars_run, pid, save};
 
     #[sqlx::test(migrator = "MIGRATOR")]
     async fn peer_retry_respects_party_exclusion(pool: SqlitePool) -> anyhow::Result<()> {
@@ -512,7 +515,7 @@ mod tests {
         failed.coordinator_instance = Some("remote-run".to_string());
         save(&pool, &failed).await?;
         let state = AppState::for_test_on(None, pool.clone());
-        let (sender, mut jobs) = tokio::sync::mpsc::unbounded_channel();
+        let (sender, mut jobs) = mpsc::unbounded_channel();
         let triggers = WorkflowTriggers {
             pending_invitations: state.pending_invitations.clone(),
             config: state.config.clone(),

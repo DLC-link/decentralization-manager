@@ -3,14 +3,18 @@
 use clap::Parser;
 use reqwest::Method;
 use serde_json::{Value, json};
-use wiremock::matchers::{body_json, body_string_contains, header, method, path, query_param};
-use wiremock::{Mock, MockServer, ResponseTemplate};
+use wiremock::{
+    Mock, MockServer, ResponseTemplate,
+    matchers::{body_json, body_string_contains, header, method, path, query_param},
+};
 
-use crate::api::{AuthSettings, DecmanClient};
-use crate::auth::{AuthTarget, PasswordSource, TokenCache, TokenSet};
-use crate::cli::Cli;
-use crate::command::{self, Command, NodeSettings};
-use crate::config::{AdminClient, PartyCredentials};
+use crate::{
+    api::{AuthSettings, DecmanClient},
+    auth::{AuthTarget, PasswordSource, TokenCache, TokenSet},
+    cli::Cli,
+    command::{self, Command, NodeSettings},
+    config::{AdminClient, PartyCredentials},
+};
 
 /// Canton ids with a full 34-byte namespace, because request bodies parse them.
 const ALPHA: &str = "alpha::1220aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";

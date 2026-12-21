@@ -2,22 +2,6 @@
 
 use actix_web::{HttpRequest, HttpResponse, Responder, http::StatusCode, post, web};
 
-use crate::{
-    canton_id::CantonId,
-    db::schema::SchemaWrite,
-    error::Result,
-    server::{
-        AppState,
-        ledger_rejection::{mediator_timeout, submission_failure},
-        middleware::require_admin,
-        scan::{ScanNotConfigured, ScanRefused, ScanUrlNotScanApi},
-        types::{
-            CancelConfirmationRequest, CancelProposalRequest, ConfirmActionRequest, ErrorResponse,
-            ExecuteActionRequest, ExpireConfirmationRequest, GovernanceType, MessageResponse,
-        },
-    },
-};
-
 use super::{
     credentials::{PartySession, packages},
     metrics::ActionStep,
@@ -27,6 +11,21 @@ use super::{
         execute_confirmed_action, execute_expire_confirmation,
     },
     write::{Submitted, WriteRecord, run_write, write_deadline},
+};
+use crate::{
+    canton_id::CantonId,
+    db::schema::SchemaWrite,
+    error::Result,
+    server::{
+        AppState, audit,
+        ledger_rejection::{mediator_timeout, submission_failure},
+        middleware::require_admin,
+        scan::{ScanNotConfigured, ScanRefused, ScanUrlNotScanApi},
+        types::{
+            CancelConfirmationRequest, CancelProposalRequest, ConfirmActionRequest, ErrorResponse,
+            ExecuteActionRequest, ExpireConfirmationRequest, GovernanceType, MessageResponse,
+        },
+    },
 };
 
 /// Submit a confirmation for a governance action using structured ActionType
@@ -72,7 +71,7 @@ pub async fn confirm_action(
         party_id: party_id.clone(),
         member_party_id: member_party_id.clone(),
         governance_type: body.governance_type,
-        action_summary: crate::server::audit::action_summary(&body.action),
+        action_summary: audit::action_summary(&body.action),
         details: serde_json::to_string(&*body).unwrap_or_default(),
     };
     let db = data.db.clone();
@@ -150,7 +149,7 @@ pub async fn execute_action(
         party_id: party_id.clone(),
         member_party_id: member_party_id.clone(),
         governance_type: body.governance_type,
-        action_summary: crate::server::audit::action_summary(&body.action),
+        action_summary: audit::action_summary(&body.action),
         details: serde_json::to_string(&redacted).unwrap_or_default(),
     };
     let db = data.db.clone();

@@ -1,13 +1,12 @@
 mod common;
 
+use common::{Fixture, phases};
 use tracing::field::{Field, Visit};
 use tracing_subscriber::{
     EnvFilter,
     field::RecordFields,
     fmt::{FormatFields, format::Writer},
 };
-
-use common::{Fixture, phases};
 
 /// Initializes the tracing subscriber with one of two formats:
 ///

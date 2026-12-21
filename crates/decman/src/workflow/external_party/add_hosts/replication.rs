@@ -1,5 +1,6 @@
 use sqlx::SqlitePool;
 
+use super::error::AddHostsError;
 use crate::{
     canton_id::CantonId,
     config::NodeConfig,
@@ -11,8 +12,6 @@ use crate::{
         storage::artifact_kinds,
     },
 };
-
-use super::error::AddHostsError;
 
 /// The artifact keys the tenant add-hosts replication uses. Distinct from the
 /// decparty add-party keys so the two flows cannot read each other's offsets.
@@ -57,6 +56,10 @@ pub fn instance_is_for_party(instance: &str, party_id: &str) -> bool {
 }
 
 /// The replication this add-hosts implies: `party_id` moving onto `target`.
+///
+/// # Errors
+/// Returns an error if `party_id` does not parse as a `CantonId`. A valid id
+/// splits on `::` into a prefix and a valid namespace hex string.
 pub fn replication_target(
     party_id: &str,
     target: &CantonId,
@@ -148,7 +151,7 @@ mod tests {
     /// attempt captured. A re-add at another serial must get a name of its own.
     #[test]
     fn a_replication_keeps_its_run_name_and_keys() -> Result {
-        let party = format!("alice::1220{}", "a".repeat(64));
+        let party = format!("alice::1220{digest}", digest = "a".repeat(64));
         let target = participant(3);
 
         let instance = replication_instance(&party, &target, 4);

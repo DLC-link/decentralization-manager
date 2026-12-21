@@ -60,7 +60,7 @@ use p256::pkcs8::EncodePublicKey;
 use prost::Message;
 use sqlx::SqlitePool;
 use tempfile::TempDir;
-use tokio::task::JoinHandle;
+use tokio::{sync::watch::Sender, task::JoinHandle};
 use tonic::{
     Request, Response, Status,
     body::Body,
@@ -209,11 +209,11 @@ struct Vault {
     key_not_ready: usize,
     /// The number of `Authorize` requests recorded in `authorized`, so a test
     /// can wait for a request instead of polling for it.
-    authorized_count: tokio::sync::watch::Sender<usize>,
+    authorized_count: Sender<usize>,
     /// While true, each `Authorize` request waits before the fake handles it.
-    authorize_held: tokio::sync::watch::Sender<bool>,
+    authorize_held: Sender<bool>,
     /// The number of `Authorize` requests that reached the fake, held or not.
-    authorize_arrivals: tokio::sync::watch::Sender<usize>,
+    authorize_arrivals: Sender<usize>,
 }
 
 /// The synchronizer's head state: each mapping in force, with its serial.
@@ -321,7 +321,12 @@ impl Vault {
             .keys
             .iter()
             .find(|key| key.fingerprint().as_str() == request.fingerprint)
-            .ok_or_else(|| Status::not_found(format!("no key {}", request.fingerprint)))?;
+            .ok_or_else(|| {
+                Status::not_found(format!(
+                    "no key {fingerprint}",
+                    fingerprint = request.fingerprint
+                ))
+            })?;
         let seed = key
             .seed
             .ok_or_else(|| Status::failed_precondition("a KMS key cannot be exported"))?;
@@ -525,9 +530,9 @@ impl FakeAdminApi {
             authorization_headers: Vec::new(),
             token_required: false,
             key_not_ready: 0,
-            authorized_count: tokio::sync::watch::Sender::new(0),
-            authorize_held: tokio::sync::watch::Sender::new(false),
-            authorize_arrivals: tokio::sync::watch::Sender::new(0),
+            authorized_count: Sender::new(0),
+            authorize_held: Sender::new(false),
+            authorize_arrivals: Sender::new(0),
         }));
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
         let port = listener.local_addr()?.port();

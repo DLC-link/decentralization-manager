@@ -1,7 +1,10 @@
 use anyhow::Context;
 use bytes::{BufMut, BytesMut};
 use canton_proto_rs::com::{
-    daml::ledger::api::v2::interactive::PrepareSubmissionResponse,
+    daml::ledger::api::v2::interactive::{
+        PrepareSubmissionResponse, daml_transaction::node::VersionedNode,
+        transaction::v1::node::NodeType,
+    },
     digitalasset::canton::{
         crypto::{
             admin::v30::{
@@ -50,6 +53,16 @@ use crate::{
 /// * `instance_name` - Workflow run instance name (key for `workflow_artifacts`)
 /// * `dec_party_id` - Decentralized party id used to look up `peer_public_keys`
 ///   in the `dec_party_identity` table (this run's local Daml signing key bundle)
+///
+/// # Errors
+///
+/// Returns an error if `intents` is empty, or if this node's Daml key cannot be
+/// found or is neither in the vault nor in DecMan's key store. Returns an error
+/// if the prepared submissions cannot be read, are missing, or differ in count
+/// from `intents`. Returns an error if one does not decode, or does not match
+/// its transaction or the accepted create. Returns an error if the key store
+/// cannot be opened, if no signer can be built, or if signing fails. Returns
+/// an error if the signature artefact cannot be written.
 pub async fn sign_submissions(
     config: &NodeConfig,
     db: &SqlitePool,
@@ -312,9 +325,6 @@ fn verify_deployment_intent(
     prepared: &PrepareSubmissionResponse,
     intent: &common::api::ContractDeploymentIntent,
 ) -> Result {
-    use canton_proto_rs::com::daml::ledger::api::v2::interactive::{
-        daml_transaction::node::VersionedNode, transaction::v1::node::NodeType,
-    };
     let transaction = prepared
         .prepared_transaction
         .as_ref()
@@ -527,6 +537,10 @@ async fn backfill_peer_keys_from_chain(
 /// to `workflow_runs`.
 /// Used as a one-shot backfill for parties whose onboarding ran before the
 /// `dec_party_identity` write hook was added.
+///
+/// # Errors
+///
+/// Returns an error if the database query fails.
 pub async fn backfill_peer_keys(
     db: &SqlitePool,
     dec_party_id: &CantonId,
@@ -555,15 +569,17 @@ pub async fn backfill_peer_keys(
 
 #[cfg(test)]
 mod deployment_intent_tests {
-    use super::*;
     use canton_proto_rs::com::daml::ledger::api::v2::{
-        Identifier, Record, RecordField, Value,
+        GenMap, Identifier, Optional, Record, RecordField, Value,
+        gen_map::Entry,
         interactive::{
             DamlTransaction, PreparedTransaction, daml_transaction,
             transaction::v1::{self, node::NodeType},
         },
         value,
     };
+
+    use super::*;
 
     fn argument(text: &str) -> Value {
         Value {
@@ -582,11 +598,9 @@ mod deployment_intent_tests {
     #[test]
     fn argument_commitments_match_lf_trailing_none_normalization() -> Result {
         let optional = |inner: Option<Value>| Value {
-            sum: Some(value::Sum::Optional(Box::new(
-                canton_proto_rs::com::daml::ledger::api::v2::Optional {
-                    value: inner.map(Box::new),
-                },
-            ))),
+            sum: Some(value::Sum::Optional(Box::new(Optional {
+                value: inner.map(Box::new),
+            }))),
         };
         let record = |values: Vec<Value>| Value {
             sum: Some(value::Sum::Record(Record {
@@ -714,19 +728,15 @@ mod deployment_intent_tests {
         );
         let entries: Vec<_> = ["alice", "bob"]
             .into_iter()
-            .map(
-                |party| canton_proto_rs::com::daml::ledger::api::v2::gen_map::Entry {
-                    key: Some(Value {
-                        sum: Some(value::Sum::Party(party.into())),
-                    }),
-                    value: Some(enriched.clone()),
-                },
-            )
+            .map(|party| Entry {
+                key: Some(Value {
+                    sum: Some(value::Sum::Party(party.into())),
+                }),
+                value: Some(enriched.clone()),
+            })
             .collect();
         let map = |entries| Value {
-            sum: Some(value::Sum::GenMap(
-                canton_proto_rs::com::daml::ledger::api::v2::GenMap { entries },
-            )),
+            sum: Some(value::Sum::GenMap(GenMap { entries })),
         };
         assert_eq!(
             canton_hash::hash_value(&map(entries.clone()))?,
@@ -739,12 +749,12 @@ mod deployment_intent_tests {
 /// `own_daml_key` against a fake participant.
 #[cfg(test)]
 mod own_daml_key_tests {
-    use super::*;
     use canton_proto_rs::com::digitalasset::canton::{
         crypto::v30::SigningKeysWithThreshold,
         protocol::v30::{DecentralizedNamespaceDefinition, PartyToKeyMapping, PartyToParticipant},
     };
 
+    use super::*;
     use crate::{
         db::MIGRATOR,
         signing::{
@@ -809,7 +819,7 @@ mod own_daml_key_tests {
         .await?;
 
         let error = match own_daml_key(&node.config, &db, &party()?).await {
-            Ok(context) => anyhow::bail!("found {}", context.fingerprint),
+            Ok(context) => anyhow::bail!("found {fingerprint}", fingerprint = context.fingerprint),
             Err(e) => e.to_string(),
         };
 
@@ -974,7 +984,9 @@ mod own_daml_key_tests {
         fake.publish_p2p(1, hosted(Some(vec![peer_key(), other]))?);
 
         let error = match own_daml_key(&node.config, &db, &party()?).await {
-            Ok(context) => anyhow::bail!("claimed {}", context.fingerprint),
+            Ok(context) => {
+                anyhow::bail!("claimed {fingerprint}", fingerprint = context.fingerprint)
+            }
             Err(e) => e.to_string(),
         };
 

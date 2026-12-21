@@ -1,15 +1,27 @@
-use std::{collections::HashSet, future::Future, time::Duration};
+use std::{
+    collections::HashSet,
+    future::Future,
+    sync::atomic::{AtomicBool, Ordering},
+    time::Duration,
+};
 
 use canton_proto_rs::com::digitalasset::canton::{
-    protocol::v30::{PartyToKeyMapping, PartyToParticipant, enums, topology_mapping},
+    protocol::v30::{
+        PartyToKeyMapping, PartyToParticipant, TopologyMapping, enums, topology_mapping,
+    },
     topology::admin::v30::{
-        AuthorizeRequest, ListPartyToKeyMappingRequest,
+        AuthorizeRequest, ListPartyToKeyMappingRequest, authorize_request,
         list_party_to_key_mapping_response::result::Item as PartyToKeyItem,
         topology_manager_read_service_client::TopologyManagerReadServiceClient,
     },
 };
 use sqlx::SqlitePool;
 
+use super::{
+    reads::{fetch_p2p_mapping, fetch_party_to_key_mapping},
+    requests::{head_state_query, synchronizer_store_id},
+    retry::authorize_while,
+};
 use crate::{
     canton_id::CantonId,
     config::NodeConfig,
@@ -19,12 +31,6 @@ use crate::{
     utils,
 };
 
-use super::{
-    reads::{fetch_p2p_mapping, fetch_party_to_key_mapping},
-    requests::{head_state_query, synchronizer_store_id},
-    retry::authorize_while,
-};
-
 /// The status a member sends once it has signed the legacy mapping's removal.
 pub const RETIRED_LEGACY_KEYS_STATUS: &[u8] = b"RetireLegacyKeys completed";
 
@@ -32,6 +38,18 @@ pub const RETIRED_LEGACY_KEYS_STATUS: &[u8] = b"RetireLegacyKeys completed";
 /// Called only after the replacement topology has become effective. Every
 /// member reads the same live mapping and signs the same explicit next serial;
 /// Canton merges their signatures under the current namespace threshold.
+///
+/// # Errors
+///
+/// Returns an error if the Admin API channel cannot be opened, or if the
+/// `PartyToKeyMapping` head read fails. Returns an error if the
+/// `PartyToParticipant` head read fails or finds no mapping. Returns an error
+/// if the `PartyToParticipant` names another party, or if its inline signing
+/// keys are missing, repeat a key, or have an unusable threshold. Returns an
+/// error if there are fewer inline keys than hosts. Returns an error if the
+/// legacy serial is not positive or cannot be advanced. Returns an error if
+/// `Authorize` fails and a follow-up read still finds the legacy mapping, or
+/// if that read fails.
 pub async fn retire_legacy_keys(
     config: &NodeConfig,
     synchronizer_id: &str,
@@ -77,14 +95,14 @@ where
     let p2p = fetch_p2p_mapping(config, synchronizer_id, party).await?;
     validate_legacy_retirement(&p2p, &mapping)?;
     let request = legacy_retirement_request(synchronizer_id, serial, mapping)?;
-    let refused = std::sync::atomic::AtomicBool::new(false);
+    let refused = AtomicBool::new(false);
     let permitted = || {
         let verdict = permit();
         let refused = &refused;
         async move {
             let verdict = verdict.await;
             if verdict.is_err() {
-                refused.store(true, std::sync::atomic::Ordering::SeqCst);
+                refused.store(true, Ordering::SeqCst);
             }
             verdict
         }
@@ -94,7 +112,7 @@ where
     {
         // A refused permit sent nothing, so another member's removal says
         // nothing about this run.
-        if refused.load(std::sync::atomic::Ordering::SeqCst) {
+        if refused.load(Ordering::SeqCst) {
             return Err(error);
         }
         // Another member may have completed this exact removal while we signed.
@@ -114,9 +132,6 @@ fn legacy_retirement_request(
     serial: i32,
     mapping: PartyToKeyMapping,
 ) -> Result<AuthorizeRequest> {
-    use canton_proto_rs::com::digitalasset::canton::{
-        protocol::v30::TopologyMapping, topology::admin::v30::authorize_request,
-    };
     anyhow::ensure!(serial > 0, "Legacy mapping has an invalid serial");
     Ok(AuthorizeRequest {
         r#type: Some(authorize_request::Type::Proposal(
@@ -194,6 +209,13 @@ pub async fn retire_legacy_keys_for_run(
 
 /// Coordinator side of the retirement round. Peers contribute while this
 /// waits; completing the workflow requires observing the removal on-chain.
+///
+/// # Errors
+///
+/// Returns an error if the synchronizer ID cannot be read, or in the cases of
+/// [`retire_legacy_keys`]. Returns an error if a `PartyToKeyMapping` read fails
+/// while waiting. Returns an error if the legacy mapping is still in force
+/// after `topology_retry_max_attempts` checks, as when too few members signed.
 pub async fn retire_legacy_keys_and_wait(config: &NodeConfig, party: &CantonId) -> Result {
     let synchronizer_id = utils::get_synchronizer_id(config).await?;
     retire_legacy_keys(config, &synchronizer_id, party).await?;
@@ -221,12 +243,18 @@ async fn wait_for_legacy_keys_gone(
 
 #[cfg(test)]
 mod tests {
+    use canton_proto_rs::com::digitalasset::canton::{
+        crypto::v30::{SigningKeysWithThreshold, SigningPublicKey},
+        protocol::v30::party_to_participant::HostingParticipant,
+        topology::admin::v30::authorize_request::Type,
+    };
+
     use super::*;
+    use crate::signing::{custody::SoftwareKeys, fake_admin_api::FakeAdminApi};
 
     #[test]
     #[allow(deprecated)]
     fn legacy_retirement_removes_the_exact_mapping_at_the_next_serial() -> Result {
-        use canton_proto_rs::com::digitalasset::canton::topology::admin::v30::authorize_request;
         let mapping = PartyToKeyMapping {
             party: "party".into(),
             ..Default::default()
@@ -258,9 +286,6 @@ mod tests {
 
     #[test]
     fn legacy_retirement_requires_usable_inline_keys() -> Result {
-        use canton_proto_rs::com::digitalasset::canton::crypto::v30::{
-            SigningKeysWithThreshold, SigningPublicKey,
-        };
         let legacy = PartyToKeyMapping {
             party: "party".into(),
             ..Default::default()
@@ -296,10 +321,6 @@ mod tests {
     /// legacy mapping, so retiring it would erase them.
     #[test]
     fn legacy_retirement_needs_an_inline_key_per_host() -> Result {
-        use canton_proto_rs::com::digitalasset::canton::{
-            crypto::v30::{SigningKeysWithThreshold, SigningPublicKey},
-            protocol::v30::party_to_participant::HostingParticipant,
-        };
         let legacy = PartyToKeyMapping {
             party: "party".into(),
             ..Default::default()
@@ -366,8 +387,6 @@ mod tests {
     /// removal, whatever step its task still reaches.
     #[sqlx::test(migrator = "crate::db::MIGRATOR")]
     async fn a_run_that_is_not_in_progress_retires_no_legacy_keys(db: SqlitePool) -> Result {
-        use crate::signing::{custody::SoftwareKeys, fake_admin_api::FakeAdminApi};
-
         let fake = FakeAdminApi::start(vec![]).await?;
         let party = legacy_party();
         fake.publish_party_awaiting_key_retirement(&party);
@@ -401,8 +420,6 @@ mod tests {
     /// waits for the other members, so the test stops it after the first write.
     #[sqlx::test(migrator = "crate::db::MIGRATOR")]
     async fn a_run_in_progress_signs_the_legacy_mapping_removal(db: SqlitePool) -> Result {
-        use crate::signing::{custody::SoftwareKeys, fake_admin_api::FakeAdminApi};
-
         let fake = FakeAdminApi::start(vec![]).await?;
         let party = legacy_party();
         fake.publish_party_awaiting_key_retirement(&party);
@@ -423,7 +440,7 @@ mod tests {
         assert_eq!(sent.len(), 1);
         assert_eq!(
             sent[0].r#type.as_ref().and_then(|t| match t {
-                canton_proto_rs::com::digitalasset::canton::topology::admin::v30::authorize_request::Type::Proposal(p) => Some(p.change),
+                Type::Proposal(p) => Some(p.change),
                 _ => None,
             }),
             Some(enums::TopologyChangeOp::Remove as i32)
@@ -436,8 +453,6 @@ mod tests {
     async fn a_cancel_during_a_retry_backoff_stops_the_next_signing_attempt(
         db: SqlitePool,
     ) -> Result {
-        use crate::signing::{custody::SoftwareKeys, fake_admin_api::FakeAdminApi};
-
         let fake = FakeAdminApi::start(vec![]).await?;
         let party = legacy_party();
         fake.publish_party_awaiting_key_retirement(&party);
@@ -474,8 +489,6 @@ mod tests {
     async fn a_refused_permit_is_not_success_when_another_member_removed_the_mapping(
         db: SqlitePool,
     ) -> Result {
-        use crate::signing::{custody::SoftwareKeys, fake_admin_api::FakeAdminApi};
-
         let fake = FakeAdminApi::start(vec![]).await?;
         let party = legacy_party();
         fake.publish_party_awaiting_key_retirement(&party);
@@ -512,8 +525,6 @@ mod tests {
     /// happens.
     #[sqlx::test(migrator = "crate::db::MIGRATOR")]
     async fn a_run_in_progress_signs_again_after_a_retry_backoff(db: SqlitePool) -> Result {
-        use crate::signing::{custody::SoftwareKeys, fake_admin_api::FakeAdminApi};
-
         let fake = FakeAdminApi::start(vec![]).await?;
         let party = legacy_party();
         fake.publish_party_awaiting_key_retirement(&party);

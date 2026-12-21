@@ -2,15 +2,17 @@
 //! grant rights and DARs.
 
 use base64::prelude::*;
-
 use common::types::{WorkflowProgress, WorkflowRole};
 
-use crate::api::FeedItem;
-
-use crate::app::forms::{discover_body, party_config_body, peers_to_json};
-use crate::app::overlay::{Dar, GrantForm, Overlay, PeerChoice};
-use crate::app::state::App;
-use crate::app::worker::Request;
+use crate::{
+    api::FeedItem,
+    app::{
+        forms::{discover_body, party_config_body, peers_to_json},
+        overlay::{Dar, GrantForm, Overlay, PeerChoice},
+        state::App,
+        worker::Request,
+    },
+};
 
 impl App {
     /// Accept (`accept = true`) or decline the selected invitation.

@@ -1,12 +1,11 @@
-use serde::{Deserialize, Serialize};
-
-use crate::{canton_id::CantonId, error::Result};
-
 /// Wire DTOs for contract / DAR deployment. Defined in `common::api` (the
 /// frontend's TypeScript is generated from them); re-exported so
 /// `crate::workflow::contracts::{ContractDefinition, DarFile, FieldDefinition}`
 /// resolve unchanged.
 pub use common::api::{ContractDefinition, DarFile, FieldDefinition};
+use serde::{Deserialize, Serialize};
+
+use crate::{canton_id::CantonId, error::Result};
 
 /// Configuration for contracts workflow
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -70,8 +69,8 @@ impl ContractsConfig {
     pub fn committed(&self) -> Result<&CommittedDeployment> {
         self.committed_deployment.as_ref().ok_or_else(|| {
             anyhow::anyhow!(
-                "Contracts run {} has no recorded deployment commitments; start a new run",
-                self.instance_name
+                "Contracts run {instance_name} has no recorded deployment commitments; start a new run",
+                instance_name = self.instance_name
             )
         })
     }

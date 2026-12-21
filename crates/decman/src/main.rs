@@ -2,10 +2,9 @@ mod cli;
 
 use std::{path::PathBuf, process::ExitCode};
 
+use cli::{Cli, Commands, Parser};
 use dec_party_manager::{config::NodeConfig, db, error::Result, utils};
 use tracing_subscriber::{filter::EnvFilter, prelude::*};
-
-use cli::{Cli, Commands, Parser};
 
 /// Extract the --dir / -d value from raw args before clap parses,
 /// so we can load the .env file from that directory first.
@@ -80,13 +79,19 @@ async fn run() -> Result {
     // Resolve participant_id from Canton if not configured
     utils::resolve_participant_id(&mut config).await?;
 
-    tracing::info!("Running as participant: {}", config.participant_id());
+    tracing::info!(
+        "Running as participant: {participant_id}",
+        participant_id = config.participant_id()
+    );
 
     // Initialize database
     let db_path = match &args.command {
         Commands::Serve { db, .. } => db.clone().unwrap_or_else(|| config.db_path()),
     };
-    tracing::info!("Connecting to database at {}", db_path.display());
+    tracing::info!(
+        "Connecting to database at {db_path}",
+        db_path = db_path.display()
+    );
     let pool = db::connect(&db_path).await?;
 
     tracing::info!("Running database migrations");

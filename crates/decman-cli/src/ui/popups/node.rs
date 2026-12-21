@@ -1,18 +1,22 @@
 //! Node popups: party config, network edit, auth, grant and node info.
 
-use ratatui::Frame;
-use ratatui::layout::Rect;
-use ratatui::style::{Color, Modifier, Style};
-use ratatui::text::{Line, Span};
-use ratatui::widgets::{Clear, Paragraph, Wrap};
+use ratatui::{
+    Frame,
+    layout::Rect,
+    style::{Color, Modifier, Style},
+    text::{Line, Span},
+    widgets::{Clear, Paragraph, Wrap},
+};
 
-use crate::api::{AuthStatusKind, PartyAuthStatus};
-use crate::app::PeerForm;
-use crate::app::{GrantForm, IdpMode, NetworkEditState, NodeInfoData, PartyConfigForm, PcRow};
-use crate::logo;
-
-use crate::ui::popups::{detail_kv, detail_label};
-use crate::ui::widgets::{centered_rect, dim_line, draw_shadow, popup_block, truncate};
+use crate::{
+    api::{AuthStatusKind, PartyAuthStatus},
+    app::{GrantForm, IdpMode, NetworkEditState, NodeInfoData, PartyConfigForm, PcRow, PeerForm},
+    logo,
+    ui::{
+        popups::{detail_kv, detail_label},
+        widgets::{centered_rect, dim_line, draw_shadow, popup_block, truncate},
+    },
+};
 
 /// A `label  value` form row; the focused row is highlighted with a cursor.
 fn pc_line(label: &str, value: String, focused: bool) -> Line<'static> {
@@ -435,12 +439,13 @@ pub fn node_info_popup(frame: &mut Frame, area: Rect, data: &NodeInfoData) {
 #[cfg(test)]
 mod tests {
 
-    use crate::api::{AuthStatusKind, PartyAuthStatus};
-    use crate::app::{GrantForm, IdpMode, NetworkEditState, NodeInfoData, Overlay};
-    use crate::app::{PartyConfigForm, PeerForm};
-
-    use crate::ui::fixtures::render;
-    use crate::ui::frame::draw_overlay;
+    use crate::{
+        api::{AuthStatusKind, PartyAuthStatus},
+        app::{
+            GrantForm, IdpMode, NetworkEditState, NodeInfoData, Overlay, PartyConfigForm, PeerForm,
+        },
+        ui::{fixtures::render, frame::draw_overlay},
+    };
 
     #[test]
     fn node_info_popup_renders_keys_and_network() {

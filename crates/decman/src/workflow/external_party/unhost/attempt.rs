@@ -3,6 +3,11 @@ use std::{sync::Arc, time::Duration};
 use common::types::WorkflowProgress;
 use sqlx::SqlitePool;
 
+use super::{
+    error::UnhostError,
+    splice_cleanup::splice_cleanup,
+    topology::{hosts, leave_mapping, leave_topology, refuse_a_decentralized_party},
+};
 use crate::{
     auth::WorkflowAuth,
     canton_id::CantonId,
@@ -17,12 +22,6 @@ use crate::{
         },
         party_replication::relay::{HoldRefused, PartyHold, RelaySessions},
     },
-};
-
-use super::{
-    error::UnhostError,
-    splice_cleanup::splice_cleanup,
-    topology::{hosts, leave_mapping, leave_topology, refuse_a_decentralized_party},
 };
 
 /// What the caller asked for.
@@ -547,10 +546,13 @@ mod tests {
     ) -> anyhow::Result<()> {
         let mut config = NodeConfig::default();
         config.node.participant_id = Some(CantonId::parse(&format!(
-            "participant-3::1220{}",
-            "cc".repeat(32)
+            "participant-3::1220{digest}",
+            digest = "cc".repeat(32)
         ))?);
-        let other = CantonId::parse(&format!("participant-1::1220{}", "aa".repeat(32)))?;
+        let other = CantonId::parse(&format!(
+            "participant-1::1220{digest}",
+            digest = "aa".repeat(32)
+        ))?;
         let relay_sessions = Arc::new(RelaySessions::new());
         let env = UnhostEnv {
             config: &config,

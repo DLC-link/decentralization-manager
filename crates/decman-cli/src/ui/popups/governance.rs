@@ -1,18 +1,23 @@
 //! Governance popups: approvals, the composer and the deploy form.
 
-use ratatui::Frame;
-use ratatui::layout::Rect;
-use ratatui::style::{Color, Modifier, Style};
-use ratatui::text::{Line, Span};
-use ratatui::widgets::{Clear, Paragraph};
+use ratatui::{
+    Frame,
+    layout::Rect,
+    style::{Color, Modifier, Style},
+    text::{Line, Span},
+    widgets::{Clear, Paragraph},
+};
 
-use crate::app::{ComposerKind, ComposerPick, DeployForm, GovItem, GovView};
-use crate::composer::{Composer, FieldKind};
-use crate::logo;
-
-use crate::ui::detail::format_micros_human;
-use crate::ui::popups::{detail_item, detail_kv, detail_label, id_prefix};
-use crate::ui::widgets::{centered_rect, dim_line, draw_shadow, popup_block, truncate};
+use crate::{
+    app::{ComposerKind, ComposerPick, DeployForm, GovItem, GovView},
+    composer::{Composer, FieldKind},
+    logo,
+    ui::{
+        detail::format_micros_human,
+        popups::{detail_item, detail_kv, detail_label, id_prefix},
+        widgets::{centered_rect, dim_line, draw_shadow, popup_block, truncate},
+    },
+};
 
 /// The governance-core contract deployment popup: resolved context plus the two
 /// editable fields (threshold, timeout) and a submit row.
@@ -344,12 +349,12 @@ pub fn governance_popup(frame: &mut Frame, area: Rect, view: &GovView) {
 #[cfg(test)]
 mod tests {
 
-    use crate::app::{DeployForm, GovItem, GovView, Overlay};
-    use crate::composer::{Composer, FieldKind};
-
     use super::*;
-    use crate::ui::fixtures::render;
-    use crate::ui::frame::draw_overlay;
+    use crate::{
+        app::{DeployForm, GovItem, GovView, Overlay},
+        composer::{Composer, FieldKind},
+        ui::{fixtures::render, frame::draw_overlay},
+    };
 
     #[test]
     fn composer_field_display_picker_states() {

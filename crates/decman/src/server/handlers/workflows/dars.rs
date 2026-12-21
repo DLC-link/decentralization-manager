@@ -4,6 +4,15 @@ use actix_web::{HttpRequest, HttpResponse, Responder, get, post, web};
 use base64::{Engine, engine::general_purpose::STANDARD};
 use sqlx::SqlitePool;
 
+use super::{
+    launch::{CoordinatorRequest, RunEnd, StatusOrder, launch_coordinator, run_log},
+    preflight::{
+        format_incompatible_peers, incompatible_versions, lacking_feature, probe_invitee_health,
+    },
+    runs::{
+        fresh_instance_name, instance_name_error, kind_status, register_and_persist_with_artifacts,
+    },
+};
 use crate::{
     canton_id::CantonId,
     config::NodeConfig,
@@ -28,16 +37,6 @@ use crate::{
         contracts::DarFile,
         dars::{DarListing, recipients},
         storage::artifact_kinds,
-    },
-};
-
-use super::{
-    launch::{CoordinatorRequest, RunEnd, StatusOrder, launch_coordinator, run_log},
-    preflight::{
-        format_incompatible_peers, incompatible_versions, lacking_feature, probe_invitee_health,
-    },
-    runs::{
-        fresh_instance_name, instance_name_error, kind_status, register_and_persist_with_artifacts,
     },
 };
 
@@ -644,12 +643,24 @@ async fn send_dars_invites(
 
 #[cfg(test)]
 mod tests {
-    use super::*;
     use std::{sync::Arc, time::Duration};
 
     use actix_web::{App, HttpMessage, http::StatusCode, test as actix_test};
     use anyhow::Context;
+    use hyper::server::conn::Http;
 
+    use super::{
+        super::{
+            listing::retry_workflow,
+            preflight::InviteeHealth,
+            runs::{finish_run, insert_coordinator_run},
+            test_support::{
+                admin, health_reply, in_progress_run, insert_run, pid, register_live_run, state_on,
+                status_and_body, status_of,
+            },
+        },
+        *,
+    };
     use crate::{
         auth::Principal,
         consts::ROTATE_KEY,
@@ -658,18 +669,8 @@ mod tests {
             schema::{Commitable, SchemaWrite},
         },
         noise::{Message, MessageType, NoiseKeypair},
-        server::types::WorkflowRun,
+        server::{health::HealthResponse, types::WorkflowRun},
         workflow::storage::WorkflowStorage,
-    };
-
-    use super::super::{
-        listing::retry_workflow,
-        preflight::InviteeHealth,
-        runs::{finish_run, insert_coordinator_run},
-        test_support::{
-            admin, health_reply, in_progress_run, insert_run, pid, register_live_run, state_on,
-            status_and_body, status_of,
-        },
     };
 
     fn dar(filename: &str, len: usize) -> DarFile {
@@ -1157,7 +1158,7 @@ mod tests {
             let port = listener.local_addr()?.port();
             match *peer {
                 TestPeer::Lists(features) => {
-                    let health = crate::server::health::HealthResponse {
+                    let health = HealthResponse {
                         participant_id: id.to_string(),
                         in_workflow: false,
                         workflow: None,
@@ -1276,7 +1277,7 @@ mod tests {
                         }
                     });
                 tokio::spawn(
-                    hyper::server::conn::Http::new()
+                    Http::new()
                         .http2_only(true)
                         .serve_connection(socket, service),
                 );
@@ -1950,14 +1951,16 @@ mod dar_handler_tests {
     use actix_web::http::StatusCode;
     use serde_json::json;
 
-    use super::super::{
-        preflight::{format_incompatible_peers, preflight_incompatible_peers},
-        test_support::{
-            Answer, TestNode, break_table, closed_port, insert_peers, peer, pid, post_as,
-            post_as_admin, test_node,
+    use super::{
+        super::{
+            preflight::{format_incompatible_peers, preflight_incompatible_peers},
+            test_support::{
+                Answer, TestNode, break_table, closed_port, insert_peers, peer, pid, post_as,
+                post_as_admin, test_node,
+            },
         },
+        *,
     };
-    use super::*;
     use crate::db::MIGRATOR;
 
     type Result<T = ()> = anyhow::Result<T>;

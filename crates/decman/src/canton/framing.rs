@@ -1,16 +1,20 @@
-use bytes::{Buf, BufMut, BytesMut};
-use prost::Message;
-
 use anyhow::Context;
+use bytes::{Buf, BufMut, BytesMut};
 use canton_proto_rs::com::digitalasset::canton::version::v1::{
     UntypedVersionedMessage, untyped_versioned_message,
 };
+use prost::Message;
 
 use crate::error::Result;
 
 /// Read the first protobuf message from a byte slice
 ///
 /// This is useful when receiving message data over the network instead of from a file.
+///
+/// # Errors
+///
+/// Errors if `data` is empty or the length prefix is not a valid varint.
+/// Errors if the message is cut short or does not decode as `M`.
 pub fn read_first_message_from_bytes<M: Message + Default>(data: &[u8]) -> Result<M> {
     let mut cursor = data;
 
@@ -136,6 +140,11 @@ pub fn encoded_files_len(files: impl IntoIterator<Item = (usize, usize)>) -> Opt
 /// Decode files from a payload
 ///
 /// Returns a vector of (filename, data) pairs
+///
+/// # Errors
+///
+/// Errors if `data` is shorter than the 4-byte count, or if a length prefix
+/// or item runs past its end. Errors if a filename is not valid UTF-8.
 pub fn decode_files(data: &[u8]) -> Result<Vec<(String, Vec<u8>)>> {
     Ok(file_slices(data)?
         .into_iter()
@@ -145,6 +154,11 @@ pub fn decode_files(data: &[u8]) -> Result<Vec<(String, Vec<u8>)>> {
 
 /// The (filename, data) pairs of an [`encode_files`] payload, borrowed from
 /// it. A caller that needs one file copies only that file.
+///
+/// # Errors
+///
+/// Errors if `data` is shorter than the 4-byte count, or if a length prefix
+/// or item runs past its end. Errors if a filename is not valid UTF-8.
 pub fn file_slices(data: &[u8]) -> Result<Vec<(&str, &[u8])>> {
     if data.len() < 4 {
         anyhow::bail!("Invalid file payload: too short for count");
@@ -179,7 +193,11 @@ pub fn mib(bytes: usize, round: Round) -> String {
         Round::Up => (bytes * 10).div_ceil(MIB),
         Round::Down => bytes * 10 / MIB,
     };
-    format!("{}.{}", tenths / 10, tenths % 10)
+    format!(
+        "{whole}.{decimal}",
+        whole = tenths / 10,
+        decimal = tenths % 10
+    )
 }
 
 /// Encode multiple byte slices into a length-prefixed payload
@@ -203,6 +221,11 @@ pub fn encode_length_prefixed(items: &[&[u8]]) -> Vec<u8> {
 ///
 /// Each item is prefixed with a 4-byte big-endian length.
 /// Returns the requested number of items or an error if the data is malformed.
+///
+/// # Errors
+///
+/// Errors if `data` ends before one of the `expected_count` length prefixes,
+/// or before the bytes a prefix announces.
 pub fn decode_length_prefixed(data: &[u8], expected_count: usize) -> Result<Vec<Vec<u8>>> {
     Ok(length_prefixed_slices(data, expected_count)?
         .into_iter()
@@ -249,9 +272,9 @@ fn length_prefixed_slices(data: &[u8], expected_count: usize) -> Result<Vec<&[u8
 
 #[cfg(test)]
 mod tests {
-    use super::*;
-
     use prost_types::Timestamp;
+
+    use super::*;
 
     #[test]
     fn test_encode_decode_length_prefixed() -> Result {

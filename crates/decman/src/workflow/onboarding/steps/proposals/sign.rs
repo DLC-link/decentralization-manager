@@ -97,6 +97,14 @@ async fn sign_proposal(
 ///
 /// This step must be run by each peer participant (except the coordinator who created the proposal).
 /// Each peer signs the DNS proposal with their namespace key.
+///
+/// # Errors
+///
+/// Returns an error if the synchronizer ID cannot be read, or if
+/// `proposal_data` does not decode as a signed topology transaction. Returns
+/// an error if the `SignTransactions` call fails, still finds no signing key
+/// after every retry, or returns no transaction. Returns an error if writing
+/// the `SIGNED_DNS_PROPOSAL` artefact fails.
 pub async fn sign_dns_proposals(
     config: &NodeConfig,
     storage: &SqlitePool,
@@ -165,6 +173,16 @@ async fn file_own_daml_key(
 ///
 /// **Canton 3.4+**: Signing keys are now embedded in the P2P mapping.
 /// This function signs the P2P proposal which contains both participant and key information.
+///
+/// # Errors
+///
+/// Returns an error if the synchronizer ID cannot be read, or if
+/// `proposal_data` does not decode as a signed topology transaction. Returns
+/// an error if the `SignTransactions` call fails, still finds no signing key
+/// after every retry, or returns no transaction. Returns an error if this
+/// node's key record for the run cannot be read, or if a key DecMan generated
+/// cannot sign the proposal. Returns an error if writing the
+/// `SIGNED_P2P_PROPOSAL` artefact fails.
 pub async fn sign_p2p_proposals(
     config: &NodeConfig,
     storage: &SqlitePool,
@@ -205,7 +223,7 @@ mod with_a_generated_key {
         signing::{
             custody::{SoftwareKeys, new_daml_key},
             fake_admin_api::{FakeAdminApi, TestNode, VaultKey},
-            key_store::topology_transaction_hash,
+            key_store::{KeyStore, topology_transaction_hash},
             vault_export::ed25519_public_key,
         },
         workflow::onboarding::steps::generate_keys::encode_keys_payload,
@@ -304,8 +322,8 @@ mod with_a_generated_key {
         let transaction = signed(&node, &db, artifact_kinds::SIGNED_P2P_PROPOSAL).await?;
         let [signature] = transaction.signatures.as_slice() else {
             anyhow::bail!(
-                "expected DecMan's one signature, got {:?}",
-                transaction.signatures
+                "expected DecMan's one signature, got {signatures:?}",
+                signatures = transaction.signatures
             );
         };
         assert_eq!(
@@ -345,7 +363,7 @@ mod with_a_generated_key {
         file_key_and_sign_p2p(&node.config, &db, RUN, &party_mapping(&key)).await?;
 
         signed(&node, &db, artifact_kinds::SIGNED_P2P_PROPOSAL).await?;
-        let store = crate::signing::key_store::KeyStore::open(&node.config, db.clone())
+        let store = KeyStore::open(&node.config, db.clone())
             .await?
             .ok_or_else(|| anyhow::anyhow!("the key store is off"))?;
         let party = crate::canton_id::CantonId::parse(&format!("party::{NAMESPACE}"))?;

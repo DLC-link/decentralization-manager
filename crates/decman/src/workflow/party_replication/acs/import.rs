@@ -7,6 +7,11 @@ use canton_proto_rs::com::digitalasset::canton::admin::participant::v30::{
 };
 use sqlx::SqlitePool;
 
+use super::{
+    packages::local_package_ids,
+    stream::{ImportError, ImportParams, give_up_transfer, pull_first_block, run_import},
+    window::{close_import_window, synchronizer_healthy, verify_healthy},
+};
 use crate::{
     auth::admin_api::AdminChannel,
     config::NodeConfig,
@@ -18,12 +23,6 @@ use crate::{
         party_replication::{ArtifactStore, ReplicationTarget, pipe::PipeBlock},
         storage::artifact_kinds,
     },
-};
-
-use super::{
-    packages::local_package_ids,
-    stream::{ImportError, ImportParams, give_up_transfer, pull_first_block, run_import},
-    window::{close_import_window, synchronizer_healthy, verify_healthy},
 };
 
 /// Pause before restarting a broken transfer, so a cancelled `ImportPartyAcs`
@@ -88,6 +87,16 @@ pub enum TransferSource {
 /// - a participant that can't be brought back to a healthy connected state
 ///   yields an actionable error naming the likely orphan-row corruption instead
 ///   of a cryptic retry-abort.
+///
+/// # Errors
+///
+/// Returns an error if the participant is quarantined for this party, or if it
+/// lacks a package the party's contracts need. Returns an error if a database
+/// read or write fails, or if `next_block` cannot deliver the first block.
+/// Returns an error if a Canton Admin API call fails or the participant is
+/// unhealthy before the import. Returns an error if the import still fails on
+/// its last attempt. Returns an error if the participant is not connected and
+/// healthy after the reconnect, or stays on manual connection.
 pub async fn import_party_acs<F, Fut>(
     config: &NodeConfig,
     storage: &SqlitePool,
@@ -295,9 +304,9 @@ async fn preflight(
             verify_healthy(config).await.map_err(|e| {
                 anyhow::anyhow!(
                     "refusing to start ACS import: participant is not connected and healthy \
-                     on synchronizer '{}' and did not settle on its own — it is not \
+                     on synchronizer '{synchronizer}' and did not settle on its own — it is not \
                      reconnected from here; check it before retrying add-party: {e}",
-                    config.synchronizer()
+                    synchronizer = config.synchronizer()
                 )
             })?;
             connected = connectivity
@@ -351,8 +360,8 @@ where
         .await?;
 
     tracing::info!(
-        "Disconnecting from {} synchronizer(s) for the ACS import...",
-        connected.len()
+        "Disconnecting from {len} synchronizer(s) for the ACS import...",
+        len = connected.len()
     );
     // A staged tenant failure stays offline: reconnecting before its ACS lands
     // could replay archives whose activation history it does not yet hold.

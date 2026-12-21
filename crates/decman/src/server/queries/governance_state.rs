@@ -1,22 +1,22 @@
 //! GovernanceRules state reads and contract package lookups.
 
 use canton_proto_rs::com::daml::ledger::api::v2::{GetEventsByContractIdRequest, Identifier};
-use decman_lib::catalog::interpret;
+use decman_lib::catalog::{interpret, templates};
 
 use crate::{
     canton_id::CantonId,
     config::{NodeConfig, PackageConfig},
     error::Result,
-    utils,
-};
-
-use crate::server::{
-    event_filters::{party_event_format, template_filter, wildcard_filter},
-    ledger_paging::fetch_first_active_contract,
-    package_inventory::{
-        fetch_package_id_to_name, fetch_package_names, newest_matching_names, package_name_prefix,
+    server::{
+        event_filters::{party_event_format, template_filter, wildcard_filter},
+        ledger_paging::fetch_first_active_contract,
+        package_inventory::{
+            fetch_package_id_to_name, fetch_package_names, newest_matching_names,
+            package_name_prefix,
+        },
+        types::GovernanceState,
     },
-    types::GovernanceState,
+    utils,
 };
 
 // ============================================================================
@@ -64,7 +64,7 @@ async fn find_governance_state(
     failure: &mut Option<anyhow::Error>,
 ) -> Option<GovernanceState> {
     // Try each governance template until we find a match
-    for template in decman_lib::catalog::templates::governance_state_templates(packages) {
+    for template in templates::governance_state_templates(packages) {
         match fetch_governance_state_for_template(config, party_id, token.clone(), &template).await
         {
             Ok(Some(mut state)) => {

@@ -1,13 +1,13 @@
 //! The login screen loop.
 
 use anyhow::Result;
-use ratatui::DefaultTerminal;
-use ratatui::crossterm::event::MouseEventKind;
-use ratatui::crossterm::event::{self, Event, KeyCode, KeyEventKind, KeyModifiers};
-use ratatui::widgets::TableState;
+use ratatui::{
+    DefaultTerminal,
+    crossterm::event::{self, Event, KeyCode, KeyEventKind, KeyModifiers, MouseEventKind},
+    widgets::TableState,
+};
 
-use crate::config::Profile;
-use crate::ui;
+use crate::{config::Profile, ui};
 
 /// How the main app exited: quit the program, or log out back to the menu.
 pub enum Outcome {

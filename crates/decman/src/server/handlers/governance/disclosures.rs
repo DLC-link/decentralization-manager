@@ -3,18 +3,17 @@
 use std::collections::HashSet;
 
 use anyhow::Context;
-use base64::Engine;
-
+use base64::{Engine, engine::general_purpose::STANDARD};
 use canton_proto_rs::com::daml::ledger::api::v2::{CreatedEvent, DisclosedContract, value};
 use decman_lib::framework::record::{
     extract_contract_id, field_contract_id, field_record, record_field,
 };
 
-use crate::server::handlers::token_standard::{AmuletRulesContract, fetch_amulet_rules};
 use crate::{
     config::NodeConfig,
     error::Result,
     server::{
+        handlers::token_standard::{AmuletRulesContract, fetch_amulet_rules},
         scan::{self, OpenMiningRound, ScanNotConfigured},
         transfer_context::{
             amulet_transfer_admin, cc_transfer_disclosures, to_proto_disclosed_contracts,
@@ -82,7 +81,7 @@ fn disclosure(contract_id: &str, blob: &str, what: &str) -> Result<DisclosedCont
     Ok(DisclosedContract {
         template_id: None,
         contract_id: contract_id.to_owned(),
-        created_event_blob: base64::engine::general_purpose::STANDARD
+        created_event_blob: STANDARD
             .decode(blob)
             .with_context(|| format!("Invalid base64 in the created_event_blob of {what}"))?,
         synchronizer_id: String::new(),
@@ -203,19 +202,18 @@ fn open_round_disclosure(pinned: &str, rounds: &[OpenMiningRound]) -> Result<Dis
 
 #[cfg(test)]
 mod paid_accept_disclosure_tests {
-    use decman_lib::catalog::types::AppTransferContextInput;
-    use decman_lib::framework::DamlProtoEncode;
+    use actix_web::http::StatusCode;
+    use base64::engine::general_purpose::STANDARD;
+    use decman_lib::{
+        catalog::{proposals::credential::AcceptPaidCredential, types::AppTransferContextInput},
+        framework::DamlProtoEncode,
+    };
     use wiremock::{
         Mock, MockServer, ResponseTemplate,
         matchers::{method, path},
     };
 
-    use super::*;
-    use decman_lib::catalog::proposals::credential::AcceptPaidCredential;
-
-    use actix_web::http::StatusCode;
-
-    use super::super::actions::execute_failure;
+    use super::{super::actions::execute_failure, *};
     use crate::server::scan::ScanRefused;
 
     const ROUNDS: &str = include_str!("../../testdata/scan/open_and_issuing_mining_rounds.json");
@@ -333,7 +331,7 @@ mod paid_accept_disclosure_tests {
         // The blobs are the decoded `created_event_blob`s scan served.
         assert_eq!(
             disclosed[0].created_event_blob,
-            base64::engine::general_purpose::STANDARD.decode(&round.created_event_blob)?
+            STANDARD.decode(&round.created_event_blob)?
         );
         assert_eq!(disclosed[1].created_event_blob, b"far");
         Ok(())

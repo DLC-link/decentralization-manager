@@ -1,13 +1,16 @@
 //! The overlay enum and the state of every form and popup.
 
 use anyhow::Result;
+use common::types::{AuditLogEntry, PeerPackageComparison};
 use serde_json::Value;
 
-use common::types::{AuditLogEntry, PeerPackageComparison};
-
-use crate::api::{ChainAuditEntry, DomainGovAction, FeedItem, GovAction, GovState, Holding};
-use crate::api::{KeyStatus, NetworkInfo, PartyAuthStatus, PeerEntry};
-use crate::composer::{Composer, TypeOption};
+use crate::{
+    api::{
+        ChainAuditEntry, DomainGovAction, FeedItem, GovAction, GovState, Holding, KeyStatus,
+        NetworkInfo, PartyAuthStatus, PeerEntry,
+    },
+    composer::{Composer, TypeOption},
+};
 
 /// Per-party detail extras (holdings + audit), each fetched independently so
 /// one failing does not hide the other.

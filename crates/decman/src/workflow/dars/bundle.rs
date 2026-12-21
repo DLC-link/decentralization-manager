@@ -6,6 +6,7 @@ use base64::{Engine, engine::general_purpose::STANDARD};
 use serde::Deserialize;
 use sqlx::SqlitePool;
 
+use super::{DarListing, DarsConfig};
 use crate::{
     canton_id::CantonId,
     db::schema::{Commitable, SchemaRead, SchemaWrite},
@@ -17,8 +18,6 @@ use crate::{
         storage::{WorkflowStorage, artifact_kinds},
     },
 };
-
-use super::{DarListing, DarsConfig};
 
 /// Encode DAR files as the `UploadDars` payload, sorted by name so that every
 /// peer receives the same bytes. No files make an empty payload.
@@ -90,9 +89,9 @@ async fn move_inline_dars_of(db: &SqlitePool, instance_name: &str) -> Result<boo
         .dar_files
         .into_iter()
         .map(|file| {
-            let data = STANDARD
-                .decode(&file.data)
-                .with_context(|| format!("DAR {} does not decode", file.filename))?;
+            let data = STANDARD.decode(&file.data).with_context(|| {
+                format!("DAR {filename} does not decode", filename = file.filename)
+            })?;
             Ok((file.filename, data))
         })
         .collect::<Result<Vec<_>>>()?;
@@ -185,7 +184,11 @@ mod tests {
             .get_workflow_run("dars-distribute-1")
             .await?
             .context("the run has no row")?;
-        assert!(!run.config_json.contains("\"data\""), "{}", run.config_json);
+        assert!(
+            !run.config_json.contains("\"data\""),
+            "{config_json}",
+            config_json = run.config_json
+        );
         let config: DarsConfig = serde_json::from_str(&run.config_json)?;
         assert_eq!(
             config.dar_files,
@@ -219,7 +222,11 @@ mod tests {
             .get_workflow_run("dars-distribute-1")
             .await?
             .context("the run has no row")?;
-        assert!(!run.config_json.contains("\"data\""), "{}", run.config_json);
+        assert!(
+            !run.config_json.contains("\"data\""),
+            "{config_json}",
+            config_json = run.config_json
+        );
         assert!(
             db.read_artifact("dars-distribute-1", artifact_kinds::DARS_BUNDLE, None)
                 .await?

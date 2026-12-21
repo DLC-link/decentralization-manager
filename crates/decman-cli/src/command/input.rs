@@ -1,7 +1,6 @@
 //! Parsing of command inputs: JSON bodies, DAR files, and query pairs.
 
-use std::io::Read;
-use std::path::Path;
+use std::{io::Read, path::Path};
 
 use anyhow::{Context, Result, bail};
 use base64::prelude::*;

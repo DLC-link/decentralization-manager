@@ -24,16 +24,14 @@ pub mod onboarding_flag;
 pub mod pipe;
 pub mod relay;
 
-use sqlx::SqlitePool;
-
-use crate::{canton_id::CantonId, error::Result, utils, workflow::storage::WorkflowStorage};
-
+pub(crate) use acs::resume_tenant_import_window;
 pub use acs::{
     TransferSource, check_vetted_packages_held, collect_party_package_ids, import_party_acs,
     open_export_session, open_import_window,
 };
+use sqlx::SqlitePool;
 
-pub(crate) use acs::resume_tenant_import_window;
+use crate::{canton_id::CantonId, error::Result, utils, workflow::storage::WorkflowStorage};
 
 /// Unix milliseconds, saturating at 0 if the clock is before the epoch.
 ///
@@ -250,9 +248,8 @@ impl ReplicationTarget {
 mod tests {
     use sqlx::SqlitePool;
 
-    use crate::db::MIGRATOR;
-
     use super::*;
+    use crate::db::MIGRATOR;
 
     const ARTIFACTS: ReplicationArtifacts = ReplicationArtifacts {
         export_offset: "test_export_offset",
@@ -261,7 +258,7 @@ mod tests {
     };
 
     fn canton_id(prefix: &str, tag: u8) -> CantonId {
-        let namespace = format!("1220{}", format!("{tag:02x}").repeat(32));
+        let namespace = format!("1220{digest}", digest = format!("{tag:02x}").repeat(32));
         match CantonId::parse(&format!("{prefix}::{namespace}")) {
             Ok(id) => id,
             Err(e) => panic!("test id must parse: {e}"),

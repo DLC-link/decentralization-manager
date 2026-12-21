@@ -1,22 +1,30 @@
 //! The worker protocol and the background workers that call the API.
 
-use std::sync::mpsc::{self, Receiver, Sender};
-use std::thread;
-use std::time::Duration;
+use std::{
+    sync::mpsc::{self, Receiver, Sender},
+    thread,
+    time::Duration,
+};
 
 use anyhow::Result;
+use common::types::{DecentralizedParty, PeerPackageComparison, VettedPackageInfo, WorkflowKind};
 use serde_json::Value;
 
-use common::types::{DecentralizedParty, PeerPackageComparison, VettedPackageInfo, WorkflowKind};
-
-use crate::api::{AuthSettings, ChainAuditEntry, DecmanClient, DiscoverResult, ExecuteParams};
-use crate::api::{FeedItem, GovConfirmation, GovernanceConfirmations, KnownMember};
-use crate::api::{PartyAuthStatus, PeerEntry, PeerView};
-use crate::composer::{PickerOption, PickerSource};
-
-use crate::app::forms::build_party_config_form;
-use crate::app::overlay::{DeployForm, DetailData, GovActionRequest, GovItem, GovOp, GovView};
-use crate::app::overlay::{NodeInfoData, PartyConfigForm};
+use crate::{
+    api::{
+        AuthSettings, ChainAuditEntry, DecmanClient, DiscoverResult, ExecuteParams, FeedItem,
+        GovConfirmation, GovernanceConfirmations, KnownMember, PartyAuthStatus, PeerEntry,
+        PeerView,
+    },
+    app::{
+        forms::build_party_config_form,
+        overlay::{
+            DeployForm, DetailData, GovActionRequest, GovItem, GovOp, GovView, NodeInfoData,
+            PartyConfigForm,
+        },
+    },
+    composer::{PickerOption, PickerSource},
+};
 
 /// How often the background thread re-probes peers (matches the web frontend).
 pub const PEER_POLL_INTERVAL: Duration = Duration::from_secs(2);
@@ -507,9 +515,8 @@ fn build_deploy_context(
 #[cfg(test)]
 mod tests {
 
-    use crate::api::GovConfirmation;
-
     use super::*;
+    use crate::api::GovConfirmation;
 
     fn gov_confirmation(contract_id: &str) -> GovConfirmation {
         GovConfirmation {

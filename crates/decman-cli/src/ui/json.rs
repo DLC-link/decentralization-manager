@@ -1,7 +1,9 @@
 //! JSON lines and syntax highlighting.
 
-use ratatui::style::{Color, Style};
-use ratatui::text::{Line, Span};
+use ratatui::{
+    style::{Color, Style},
+    text::{Line, Span},
+};
 
 /// Syntax-highlighted, pretty-printed JSON lines for the audit-details modal.
 pub fn json_lines(value: &serde_json::Value) -> Vec<Line<'static>> {
