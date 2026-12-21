@@ -150,3 +150,73 @@ test('stays off when another tab of the same owner runs WalletConnect', async ()
   expect(other.getState().status).toBe('other tab')
   expect(started).not.toHaveBeenCalled()
 })
+
+describe('start and stop', () => {
+  afterEach(() => {
+    vi.useRealTimers()
+  })
+
+  test('fails to start when the tab lock fails, and never starts WalletKit', async () => {
+    const started = vi.fn(async () => kit)
+    const other = newController({
+      lockTab: () => Promise.reject(new Error('The browser refused the lock.')),
+      startWalletKit: started,
+    })
+
+    await other.start()
+
+    expect(other.getState()).toMatchObject({ status: 'failed', error: 'The browser refused the lock.' })
+    expect(started).not.toHaveBeenCalled()
+  })
+
+  test('lets go of WalletKit and the tab when the restoration after a reload fails', async () => {
+    await controller.stop()
+    kit = new FakeWalletKit()
+    vi.spyOn(kit, 'pendingProposals').mockImplementation(() => {
+      throw new Error('WalletKit could not read its storage.')
+    })
+    const release = vi.fn()
+    controller = newController({ lockTab: async () => release })
+
+    await controller.start()
+
+    expect(controller.getState()).toMatchObject({ status: 'failed', error: 'WalletKit could not read its storage.' })
+    expect(kit.closed).toBe(true)
+    expect(release).toHaveBeenCalledOnce()
+    // WalletKit's events no longer reach the controller.
+    await kit.propose(SDK_NAMESPACES)
+    expect(controller.getState().proposals).toEqual([])
+  })
+
+  test('starts no checks when stop() comes during the restoration after a reload', async () => {
+    const topic = await connect()
+    await controller.stop()
+    // The dApp asks while no tab runs WalletConnect. WalletKit keeps the request.
+    await kit.request(topic, 'canton_status', {})
+    let reached!: () => void
+    const answering = new Promise<void>((resolve) => {
+      reached = resolve
+    })
+    let answered!: () => void
+    vi.spyOn(kit, 'respond').mockImplementationOnce(() => {
+      reached()
+      return new Promise<void>((resolve) => {
+        answered = resolve
+      })
+    })
+    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] })
+    const release = vi.fn()
+    controller = newController({ lockTab: async () => release })
+
+    const starting = controller.start()
+    await answering
+    await controller.stop()
+    answered()
+    await starting
+
+    expect(controller.getState().status).toBe('stopped')
+    expect(vi.getTimerCount()).toBe(0)
+    expect(kit.closed).toBe(true)
+    expect(release).toHaveBeenCalledOnce()
+  })
+})

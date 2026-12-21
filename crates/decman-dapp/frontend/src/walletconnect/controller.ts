@@ -120,47 +120,63 @@ export class WalletConnectController {
     return this.kit
   }
 
+  /**
+   * Takes the tab lock, starts WalletKit and handles what WalletKit kept from
+   * before a reload. A stop() during any step ends the start after that step.
+   */
   async start(): Promise<void> {
-    const release = await this.deps.lockTab()
-    if (!release) {
-      this.set({ status: 'other tab' })
-      return
-    }
-    if (this.stopped) return release()
-    this.release = release
     try {
-      const kit = await this.deps.startWalletKit()
-      if (this.stopped) {
-        await kit.close()
-        return release()
+      const release = await this.deps.lockTab()
+      if (!release) {
+        if (!this.stopped) this.set({ status: 'other tab' })
+        return
       }
+      this.release = release
+      if (this.stopped) return await this.shutdown()
+      const kit = await this.deps.startWalletKit()
       this.kit = kit
+      if (this.stopped) return await this.shutdown()
       kit.on('session_proposal', this.onProposal)
       kit.on('session_request', this.onRequest)
       kit.on('proposal_expire', this.onProposalExpire)
       kit.on('session_delete', this.onSessionDelete)
       this.set({ status: 'ready' })
-      // After a reload, WalletKit still holds what arrived before.
-      for (const params of kit.pendingProposals()) await this.onProposal({ id: params.id, params })
-      for (const request of kit.pendingRequests()) await this.onRequest(request)
+      // After a reload, WalletKit still holds what arrived before. stop()
+      // has already cleaned up when it comes during one of these steps.
+      for (const params of kit.pendingProposals()) {
+        await this.onProposal({ id: params.id, params })
+        if (this.stopped) return
+      }
+      for (const request of kit.pendingRequests()) {
+        await this.onRequest(request)
+        if (this.stopped) return
+      }
       this.refreshConnections()
       this.timer = setInterval(() => {
         if (typeof document === 'undefined' || document.visibilityState === 'visible') void this.tick()
       }, CHECK_MS)
       void this.tick()
     } catch (error) {
-      this.release = null
-      release()
-      this.set({ status: 'failed', error: message(error) })
+      await this.shutdown()
+      if (!this.stopped) this.set({ status: 'failed', error: message(error) })
     }
   }
 
   async stop(): Promise<void> {
     this.stopped = true
+    this.set({ status: 'stopped' })
+    await this.shutdown()
+  }
+
+  /**
+   * Stops the checks, detaches from WalletKit, closes it and then releases
+   * the tab lock, so another tab can take over. start() and stop() share it.
+   */
+  private async shutdown(): Promise<void> {
     if (this.timer) clearInterval(this.timer)
+    this.timer = null
     const kit = this.kit
     this.kit = null
-    this.set({ status: 'stopped' })
     if (kit) {
       kit.off('session_proposal', this.onProposal)
       kit.off('session_request', this.onRequest)
