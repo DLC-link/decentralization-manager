@@ -127,7 +127,8 @@ function wakeAtNextDeadline(): void {
   clearTimeout(deadlineTimer)
   deadlineTimer = undefined
   const now = Date.now()
-  const next = Math.min(...snapshot.proposals.map((p) => Date.parse(p.deadline)).filter((at) => at > now))
+  const deadlines = [...snapshot.proposals, ...snapshot.transactions].map((p) => Date.parse(p.deadline))
+  const next = Math.min(...deadlines.filter((at) => at > now))
   if (!Number.isFinite(next)) return
   deadlineTimer = setTimeout(() => change({ ...snapshot }), Math.min(next - now + 1, MAX_TIMER_MS))
 }
@@ -246,8 +247,9 @@ export async function refreshProposals(route: ledger.Route, party: string, from:
   change({ ...snapshot, party, offset, proposals, transactions, invalid, possiblyTruncated })
 }
 
-/** Keeps what this tab saw when it executed a transaction request. */
-export function setExecution(requestId: string, execution: Omit<Execution, 'at'>): void {
+/** Keeps what this tab saw when it executed a transaction request, unless `from` has ended. */
+export function setExecution(requestId: string, execution: Omit<Execution, 'at'>, from: Login = login): void {
+  if (from !== login) return
   const next = { ...execution, at: new Date().toISOString() }
   change({ ...snapshot, executions: { ...snapshot.executions, [requestId]: next } })
 }

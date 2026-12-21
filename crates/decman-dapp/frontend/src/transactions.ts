@@ -20,7 +20,14 @@ import {
 } from './checks'
 import * as ledger from './ledger'
 import { isComplete, ownerWallet, proposalsOf, refusedIn, selectAccountText, send } from './onboarding'
-import { getSnapshot, setExecution, type Proposal, type TransactionRequest } from './proposalStore'
+import {
+  currentLogin,
+  getSnapshot,
+  setExecution,
+  type Login,
+  type Proposal,
+  type TransactionRequest,
+} from './proposalStore'
 import { walletFailure, type Owner } from './session'
 import {
   PREPARED_TRANSACTION_MESSAGE_TYPE,
@@ -261,10 +268,18 @@ export async function closeTransaction(request: TransactionRequest, owner: Owner
   await exercise(owner, request.contractId, { choice: 'close', signer: owner.partyId })
 }
 
-/** Records on the request that its transaction ran, which archives the request. */
-export async function markExecuted(request: TransactionRequest, owner: Owner, updateId: string): Promise<void> {
+/**
+ * Records on the request that its transaction ran, which archives the
+ * request. The tab keeps the run only while the login `from` lasts.
+ */
+export async function markExecuted(
+  request: TransactionRequest,
+  owner: Owner,
+  updateId: string,
+  from: Login = currentLogin(),
+): Promise<void> {
   await exercise(owner, request.contractId, { choice: 'markExecuted', actor: owner.partyId, updateId })
-  setExecution(request.requestId, { updateId, marked: true })
+  setExecution(request.requestId, { updateId, marked: true }, from)
 }
 
 // Requests that this tab runs now, so that two clicks do not run one twice.
@@ -300,6 +315,7 @@ export async function executeTransaction(request: TransactionRequest, owner: Own
   if (!isReady(request)) throw new Error('Not enough owners have signed yet.')
   if (executing.has(request.requestId)) throw new Error('This tab is running the transaction already.')
   executing.add(request.requestId)
+  const from = currentLogin()
   let updateId: string
   try {
     const body = executeTransactionRequest(request.createArgument, request.party.proposal, crypto.randomUUID())
@@ -309,12 +325,12 @@ export async function executeTransaction(request: TransactionRequest, owner: Own
     } catch (error) {
       throw executeFailure(error)
     }
-    setExecution(request.requestId, { updateId, marked: false })
+    setExecution(request.requestId, { updateId, marked: false }, from)
   } finally {
     executing.delete(request.requestId)
   }
   try {
-    await markExecuted(request, owner, updateId)
+    await markExecuted(request, owner, updateId, from)
   } catch (error) {
     throw new Error(
       `The transaction ran, with update id ${updateId}. Recording it on the request failed: ${message(error)}`,

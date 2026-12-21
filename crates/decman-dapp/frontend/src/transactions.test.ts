@@ -8,7 +8,7 @@ import { afterEach, beforeAll, beforeEach, describe, expect, test, vi } from 'vi
 import { planParty, publicKeyNamespace, type PartyProposal } from './checks'
 import { toHex } from './format'
 import { createProposal, pollLedger, signProposal } from './onboarding'
-import { getSnapshot, type TransactionRequest } from './proposalStore'
+import { clearProposals, getSnapshot, subscribeSnapshot, type TransactionRequest } from './proposalStore'
 import { logIn, type Owner } from './session'
 import { parseSigningInfo, signingInfoText } from './signingInfo'
 import {
@@ -247,6 +247,52 @@ describe('a shared party transaction', { timeout: 20_000 }, () => {
     network.signing.set(partyId, { keys: [accounts.alice.publicKey, accounts.bob.publicKey], threshold: 2 })
     const updateId = await executeTransaction(current(), bob)
     expect(transactionOutcome(requestId)).toEqual({ state: 'executed', updateId, marked: true })
+  })
+
+  test("the requests render again when a request's deadline passes, with no ledger update", async () => {
+    // The clock moves with real time, so the wallet answers, and the test can jump it.
+    vi.useFakeTimers({ shouldAdvanceTime: true })
+    const { alice, bob } = await sharedParty()
+    const requestId = await proposed(alice)
+    select('bob')
+    await signTransaction(current(), bob)
+    const { deadline } = current()
+    const rendered = vi.fn()
+    const unsubscribe = subscribeSnapshot(rendered)
+
+    vi.advanceTimersByTime(Date.parse(deadline) - Date.now() - 1_000)
+    rendered.mockClear()
+    expect(transactionOutcome(requestId)).toEqual({ state: 'ready' })
+    vi.advanceTimersByTime(2_000)
+
+    expect(rendered).toHaveBeenCalledTimes(1)
+    expect(transactionOutcome(requestId)).toEqual({ state: 'expired' })
+    unsubscribe()
+  })
+
+  test('a run that ends after the owner logs out leaves no record for the next login', async () => {
+    const { alice, bob } = await sharedParty()
+    await proposed(alice)
+    select('bob')
+    await signTransaction(current(), bob)
+    // The node runs the transaction, and its answer comes late.
+    let release = () => {}
+    wallet.beforeAnswer = (method, params) =>
+      method === 'ledgerApi' &&
+      (params as { resource?: unknown }).resource === '/v2/interactive-submission/executeAndWait'
+        ? new Promise<void>((resolve) => (release = resolve))
+        : undefined
+    const late = executeTransaction(current(), bob)
+    await vi.waitFor(() => expect(network.executions).toHaveLength(1))
+    wallet.beforeAnswer = null
+
+    // Bob logs out, and the app clears the tab's snapshot.
+    clearProposals()
+    release()
+    const updateId = await late
+
+    expect(network.executions[0].updateId).toBe(updateId)
+    expect(getSnapshot().executions).toEqual({})
   })
 
   test('an owner cannot run the transaction before the threshold is met', async () => {
