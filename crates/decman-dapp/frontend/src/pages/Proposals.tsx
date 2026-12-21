@@ -12,6 +12,8 @@ import {
   isComplete,
   isExpired,
   isInvalid,
+  isYou,
+  namesOtherNode,
   ownNodeReached,
   proposalsOf,
   rejectProposal,
@@ -116,7 +118,8 @@ function ProposalCard({
   const open = proposal.completedBy === null
   const signed = hasSigned(proposal, owner)
   const isProposer = owner.partyId === proposal.initiator
-  const ownNode = plan.owners.find((o) => o.publicKey === owner.publicKey)?.participant ?? ''
+  const ownNode = plan.owners.find((o) => isYou(o, owner))?.participant ?? ''
+  const otherNode = namesOtherNode(plan, owner)
   const ownFailed = hostStep(proposal, ownNode, owner) === 'failed'
   const hosted = hostedByOwnNode(proposal, owner)
   const current = hosted ? 4 : !complete ? 1 : !ownNodeReached(proposal, owner) ? 2 : 3
@@ -208,7 +211,7 @@ function ProposalCard({
             return (
               <tr key={o.publicKey}>
                 <td>
-                  <Person name={o.publicKey === owner.publicKey ? `${name} (you)` : name} title={o.partyId} />
+                  <Person name={isYou(o, owner) ? `${name} (you)` : name} title={o.partyId} />
                 </td>
                 <td>
                   <Uid value={o.participant} />
@@ -233,11 +236,17 @@ function ProposalCard({
           party.
         </p>
       )}
+      {open && otherNode && !signed && (
+        <p className="error">
+          This proposal names <Uid value={ownNode} /> as your node, but your node is <Uid value={owner.participantId} />.
+          Do not sign it. Reject it, or ask the proposer to withdraw it.
+        </p>
+      )}
       {complete && <HostResults proposal={proposal} owner={owner} ownNode={ownNode} />}
       {(open || complete) && (
         <div className="actions">
           {hosted && <button onClick={() => onOpenParty(plan.partyId)}>Open party</button>}
-          {open && !signed && (
+          {open && !signed && !otherNode && (
             <button
               disabled={signing}
               onClick={() =>

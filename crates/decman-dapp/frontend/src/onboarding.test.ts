@@ -27,6 +27,7 @@ import {
   isExpired,
   isInvalid,
   pollLedger,
+  proposalsOf,
   rejectProposal,
   selectAccountText,
   signProposal,
@@ -260,6 +261,7 @@ describe('owner signatures', { timeout: 20_000 }, () => {
       'GET /v2/parties/participant-id',
       'GET /v2/state/connected-synchronizers',
       'POST /v2/parties/external/generate-topology',
+      'GET /v2/parties/participant-id',
       'GET /v2/state/ledger-end',
       'POST /v2/state/active-contracts',
     ])
@@ -286,6 +288,62 @@ describe('owner signatures', { timeout: 20_000 }, () => {
 
     await expect(signProposal(current(), bob)).rejects.toThrow('Test Wallet has another account selected.')
     expect(current().signatures.map((s) => s.publicKey)).toEqual([alice.publicKey])
+  })
+
+  test('a proposal that names another node for the owner is refused before the wallet signs, and the owner can reject it', async () => {
+    const { alice, bob } = await owners()
+    // Alice pastes Bob's party and key with a node that is not his.
+    const proposal = partyOf(alice, [bob])
+    proposal.owners[1].participant = nodes.sv.participantId
+    select('alice')
+    await createProposal(alice, proposal)
+    select('bob')
+    await pollLedger(bob)
+    const before = wallet.requests.length
+
+    await expect(signProposal(current(), bob)).rejects.toThrow(
+      `The proposal names ${nodes.sv.participantId} as your node, but your node is ${nodes.bob.participantId}. Do not sign it. Reject it, or ask the proposer to withdraw it.`,
+    )
+    expect(wallet.requests.slice(before)).toEqual([])
+    expect(verified()).toEqual(new Set([alice.publicKey]))
+    await rejectProposal(current(), bob)
+    expect(getSnapshot().proposals).toEqual([])
+    expect(network.ledger.contracts).toEqual([])
+  })
+
+  test("a proposal that pairs the owner's key and node with another party is not the owner's to sign or reject", async () => {
+    const { alice, bob } = await owners()
+    // Alice pastes Bob's key and node with another party's id. Bob's wallet and login stay as they are.
+    const proposal = partyOf(alice, [bob])
+    proposal.owners[1].partyId = `carol::1220${'dd'.repeat(32)}`
+    select('alice')
+    await createProposal(alice, proposal)
+    const seen = current()
+    select('bob')
+    const before = wallet.requests.length
+
+    expect(proposalsOf([seen], bob)).toEqual([])
+    await expect(signProposal(seen, bob)).rejects.toThrow('You are not an owner of this party.')
+    await expect(rejectProposal(seen, bob)).rejects.toThrow('You are not an owner of this party.')
+    expect(wallet.requests.slice(before)).toEqual([])
+    const [stored] = network.ledger.contracts
+    expect(stored.argument.signatures.map((e) => e.addedBy)).toEqual([alice.partyId])
+    expect(stored.argument.rejectedKeys).toEqual([])
+  })
+
+  test('signing waits until the wallet reaches the node that the proposal names for the owner', async () => {
+    const { alice, bob } = await owners()
+    await propose(alice, [bob])
+    select('bob')
+    await pollLedger(bob)
+    wallet.node = nodes.sv
+    const before = wallet.requests.length
+
+    await expect(signProposal(current(), bob)).rejects.toThrow(
+      `Your wallet's node is ${nodes.sv.participantId}, but the proposal names ${nodes.bob.participantId} as your node.`,
+    )
+    expect(wallet.requests.slice(before).map((r) => r.method)).not.toContain('signMessage')
+    expect(verified()).toEqual(new Set([alice.publicKey]))
   })
 
   test('a signature by another key is refused and not sent', async () => {
@@ -349,6 +407,7 @@ describe('owner signatures', { timeout: 20_000 }, () => {
       'status',
       'connect',
       'getPrimaryAccount',
+      'ledgerApi',
       'signMessage',
       'status',
       'getPrimaryAccount',
@@ -659,6 +718,23 @@ describe('hosting', { timeout: 20_000 }, () => {
       `Your wallet's node is ${nodes.sv.participantId}, but the proposal names ${nodes.bob.participantId} as your node. Use the wallet account you signed with.`,
     )
     expect(allocations(nodes.sv)).toEqual([])
+    expect(hostStep(current(), nodes.bob.participantId, bob)).toBe('waiting')
+  })
+
+  test('an account switch during the lookup stops the allocation', async () => {
+    const { bob, plan } = await signedByBoth()
+    // Another tab selects Alice's account while Bob's node looks the party up.
+    const handle = nodes.bob.handle.bind(nodes.bob)
+    vi.spyOn(nodes.bob, 'handle').mockImplementation((method, path, body) => {
+      if (path === `/v2/parties/${encodeURIComponent(plan.partyId)}`) select('alice')
+      return handle(method, path, body)
+    })
+
+    await expect(submitToOwnNode(current(), bob)).rejects.toThrow(
+      `Your wallet's node is ${nodes.alice.participantId}, but the proposal names ${nodes.bob.participantId} as your node. Use the wallet account you signed with.`,
+    )
+    expect(allocations(nodes.alice)).toEqual([])
+    expect(allocations(nodes.bob)).toEqual([])
     expect(hostStep(current(), nodes.bob.participantId, bob)).toBe('waiting')
   })
 

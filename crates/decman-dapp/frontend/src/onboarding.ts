@@ -60,6 +60,10 @@ export const TOPOLOGY_NOTE =
 
 const message = (error: unknown) => (error instanceof Error ? error.message : String(error))
 
+const OTHER_NODE = 'Do not sign it. Reject it, or ask the proposer to withdraw it.'
+
+const SIGNED_WITH = 'Use the wallet account you signed with.'
+
 /** The text of a failed call. A covalidator's refused token most likely expired. */
 const failureText = (error: unknown) =>
   error instanceof ledger.LedgerError && error.status === 401
@@ -103,13 +107,38 @@ async function ownerWallet(
   }
 }
 
-/** The owner's signature on the combined hash, as hex, from the owner's wallet. */
-async function ownerSignature(owner: Owner, onboarding: Onboarding): Promise<string> {
+/** Refuses unless the wallet still has the owner's account selected. */
+async function checkWalletAccount(owner: Owner, extension: WalletExtension): Promise<void> {
+  const account = await primaryAccount(extension)
+  if (account.publicKey !== owner.publicKey || account.partyId !== owner.partyId) {
+    throw new Error(`${owner.providerName} has another account selected. ${selectAccountText(owner)}`)
+  }
+}
+
+/**
+ * Refuses unless the wallet's node is `participant`, the node that the
+ * proposal names for the owner. `then` says what the owner can do instead.
+ */
+async function checkWalletNode(extension: WalletExtension, participant: string, then: string): Promise<void> {
+  const reached = await ledger.participantId(ledger.throughWallet(extension))
+  if (reached !== participant) {
+    throw new Error(`Your wallet's node is ${reached}, but the proposal names ${participant} as your node. ${then}`)
+  }
+}
+
+/**
+ * The owner's signature on the combined hash, as hex, from the owner's
+ * wallet. The proposal must name the wallet's node as the owner's node: a
+ * signature on another node's hosting completes a party that the owner's
+ * node never hosts.
+ */
+async function ownerSignature(owner: Owner, onboarding: Onboarding, participant: string): Promise<string> {
   const { providerName } = owner
   const unsupported = `${providerName} cannot sign topology transactions. It must support the ${TOPOLOGY_MESSAGE_TYPE} message type.`
   // Checked before each signature, right before the wallet signs.
   const { extension, supportedMessageTypes } = await ownerWallet(owner, { connect: true })
   if (!supportedMessageTypes.includes(TOPOLOGY_MESSAGE_TYPE)) throw new Error(unsupported)
+  await checkWalletNode(extension, participant, 'Select the account that you logged in with, and try again.')
   let signature: string
   try {
     // The wallet computes the combined hash from the transactions itself.
@@ -129,15 +158,32 @@ async function ownerSignature(owner: Owner, onboarding: Onboarding): Promise<str
 
 // ---- Proposals -------------------------------------------------------------
 
+/**
+ * Whether the proposal's owner `o` is the logged-in owner: the same party
+ * and the same key. A proposal that pairs the owner's key with another
+ * party, or the owner's party with another key, does not name this owner.
+ */
+export function isYou(o: { partyId: string; publicKey: string }, owner: Owner): boolean {
+  return o.publicKey === owner.publicKey && o.partyId === owner.partyId
+}
+
 function isOwner(plan: PartyPlan, owner: Owner): boolean {
-  return plan.owners.some((o) => o.publicKey === owner.publicKey)
+  return plan.owners.some((o) => isYou(o, owner))
 }
 
 /** The participant that the proposal names as `owner`'s node. */
 function ownParticipant(plan: PartyPlan, owner: Owner): string {
-  const own = plan.owners.find((o) => o.publicKey === owner.publicKey)
+  const own = plan.owners.find((o) => isYou(o, owner))
   if (!own) throw new Error('You are not an owner of this party.')
   return own.participant
+}
+
+/**
+ * Whether the proposal names another node than the owner's as the owner's
+ * node. The owner must not sign it, and can reject it.
+ */
+export function namesOtherNode(plan: PartyPlan, owner: Owner): boolean {
+  return ownParticipant(plan, owner) !== owner.participantId
 }
 
 /** A host is an owner's participant or a covalidator. */
@@ -230,7 +276,7 @@ export async function createProposal(owner: Owner, proposal: PartyProposal): Pro
   // the synchronizer accepts. It allocates nothing.
   const generated = await ledger.generateTopology(node, generateTopologyRequest(synchronizerId, owner.publicKey))
   const topologyVersion = topologyVersionOfGenerated(generated)
-  const signature = await ownerSignature(owner, onboardingTransactions(proposal, topologyVersion))
+  const signature = await ownerSignature(owner, onboardingTransactions(proposal, topologyVersion), owner.participantId)
   const initiator = owner.partyId
   const command = createProposalCommand({ proposal, topologyVersion, synchronizerId, initiator, signature })
   try {
@@ -257,7 +303,11 @@ function checkOpen(proposal: Proposal, owner: Owner): void {
  */
 export async function signProposal(proposal: Proposal, owner: Owner): Promise<void> {
   checkOpen(proposal, owner)
-  const signature = await ownerSignature(owner, proposal.onboarding)
+  const participant = ownParticipant(proposal.plan, owner)
+  if (participant !== owner.participantId) {
+    throw new Error(`The proposal names ${participant} as your node, but your node is ${owner.participantId}. ${OTHER_NODE}`)
+  }
+  const signature = await ownerSignature(owner, proposal.onboarding, participant)
   const sign = (contractId: string) =>
     send(
       owner,
@@ -389,13 +439,14 @@ async function submit(proposal: Proposal, owner: Owner, extension: WalletExtensi
     const participant = ownParticipant(plan, owner)
     const requests = requestsOf(proposal)
     const node = ledger.throughWallet(extension)
-    const reached = await ledger.participantId(node)
-    if (reached !== participant) {
-      throw new Error(
-        `Your wallet's node is ${reached}, but the proposal names ${participant} as your node. Use the wallet account you signed with.`,
-      )
-    }
-    if (await hostsParty(node, plan.partyId)) {
+    await checkWalletNode(extension, participant, SIGNED_WITH)
+    const hosted = await hostsParty(node, plan.partyId)
+    // Another tab may have selected another account during the lookup. The
+    // lookup's answer and the allocation must both come from the owner's
+    // account on the owner's node, so both are checked again right here.
+    await checkWalletNode(extension, participant, SIGNED_WITH)
+    await checkWalletAccount(owner, extension)
+    if (hosted) {
       report(proposal, participant, { step: 'hosted', detail: 'Already hosts the party.' })
       return
     }
