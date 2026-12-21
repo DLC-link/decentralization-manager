@@ -180,9 +180,11 @@ describe('login and signing info', { timeout: 20_000 }, () => {
     expect(() => checkOtherOwner(alice, [info], { ...info, publicKey: alice.publicKey })).toThrow('This is your own')
     expect(() => checkOtherOwner(bob, [], info)).toThrow('This is your own signing info.')
     expect(() => parseSigningInfo('Bob')).toThrow('This is not signing info.')
-    expect(() => parseSigningInfo(JSON.stringify({ ...info, partyId: 'bob' }))).toThrow(
-      'The party id in this signing info is not a party id.',
-    )
+    for (const partyId of ['bob', 'bob::', 'bob::foo::bar', 'bob:::1220b2', 'b ob::1220b2']) {
+      expect(() => parseSigningInfo(JSON.stringify({ ...info, partyId }))).toThrow(
+        'The party id in this signing info is not a party id.',
+      )
+    }
     expect(() => parseSigningInfo(JSON.stringify({ ...info, publicKey: 'ab' }))).toThrow(
       'The public key in this signing info is not a valid Ed25519 key.',
     )

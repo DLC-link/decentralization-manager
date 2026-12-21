@@ -1,7 +1,7 @@
 // What a proposer needs from each other owner: the party, the public key and
 // the participant of the owner's wallet node. Owners share it by copy and
 // paste until the dApp can read it from the topology.
-import { publicKeyNamespace } from './checks'
+import { isPartyId, publicKeyNamespace } from './checks'
 import type { Owner } from './session'
 
 export type SigningInfo = { partyId: string; publicKey: string; participantId: string }
@@ -27,7 +27,7 @@ export function parseSigningInfo(text: string): SigningInfo {
   const field = (v: unknown) => (typeof v === 'string' ? v.trim() : '')
   const info = { partyId: field(partyId), publicKey: field(publicKey).toLowerCase(), participantId: field(participantId) }
   if (!info.partyId || !info.publicKey || !info.participantId) throw new Error(NOT_SIGNING_INFO)
-  if (!/^\S+::\S+$/u.test(info.partyId)) throw new Error('The party id in this signing info is not a party id.')
+  if (!isPartyId(info.partyId)) throw new Error('The party id in this signing info is not a party id.')
   try {
     publicKeyNamespace(info.publicKey)
   } catch {

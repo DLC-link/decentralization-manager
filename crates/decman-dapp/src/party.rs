@@ -150,10 +150,7 @@ fn plan_owner(number: usize, owner: &ProposedOwner) -> Result<PlannedOwner, Erro
         return Err(Error::MissingParticipant { number });
     }
     let party_id = owner.party_id.trim();
-    let is_party_id = party_id
-        .split_once(PARTY_ID_DELIMITER)
-        .is_some_and(|(hint, namespace)| !hint.is_empty() && !namespace.is_empty());
-    if !is_party_id || party_id.contains(char::is_whitespace) {
+    if !is_party_id(party_id) {
         return Err(Error::InvalidOwnerParty { number });
     }
     Ok(PlannedOwner {
@@ -163,6 +160,21 @@ fn plan_owner(number: usize, owner: &ProposedOwner) -> Result<PlannedOwner, Erro
         participant: participant.to_owned(),
         key,
     })
+}
+
+/// Whether `party_id` has the shape of a Canton party id: a name, `::` and a
+/// namespace. Canton splits a party id at its `::`, so the id has exactly one,
+/// and the namespace has no `:`. Neither part is empty, and the id has no
+/// whitespace.
+pub fn is_party_id(party_id: &str) -> bool {
+    let mut parts = party_id.split(PARTY_ID_DELIMITER);
+    let (Some(hint), Some(namespace), None) = (parts.next(), parts.next(), parts.next()) else {
+        return false;
+    };
+    !hint.is_empty()
+        && !namespace.is_empty()
+        && !namespace.contains(':')
+        && !party_id.contains(char::is_whitespace)
 }
 
 /// Applies Canton's rules for the name part of a party id.
@@ -325,7 +337,16 @@ mod tests {
 
     #[test]
     fn rejects_a_bad_or_shared_owner_party() {
-        for party in ["", "alice", "::1220a1", "alice::", "al ice::1220a1"] {
+        for party in [
+            "",
+            "alice",
+            "::1220a1",
+            "alice::",
+            "al ice::1220a1",
+            "alice::foo::bar",
+            "alice:::1220a1",
+            "alice::1220:a1",
+        ] {
             let mut proposal = proposal();
             proposal.owners[1].party_id = party.to_owned();
             assert!(

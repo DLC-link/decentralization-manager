@@ -24,7 +24,9 @@ pub use onboarding::{
     allocate_refusal, allocation_requests, check_owner_signatures, generate_topology_request,
     onboarding_transactions, party_hosted_locally, topology_format, topology_format_of_generated,
 };
-pub use party::{MAX_OWNERS, PartyPlan, PartyProposal, PlannedOwner, ProposedOwner, plan_party};
+pub use party::{
+    MAX_OWNERS, PartyPlan, PartyProposal, PlannedOwner, ProposedOwner, is_party_id, plan_party,
+};
 pub use signature::{parse_public_key, verify_signature};
 
 fn parse<T: DeserializeOwned>(json: &str) -> Result<T, Error> {
@@ -128,6 +130,13 @@ pub fn allocate_refusal_js(answer_json: &str, party_id: &str) -> Result<String, 
 #[wasm_bindgen(js_name = partyHostedLocally)]
 pub fn party_hosted_locally_js(response_json: &str, party_id: &str) -> Result<bool, JsError> {
     Ok(party_hosted_locally(&parse(response_json)?, party_id))
+}
+
+/// Whether `party_id` has the shape of a Canton party id, as the party plan
+/// checks each owner's party.
+#[wasm_bindgen(js_name = isPartyId)]
+pub fn is_party_id_js(party_id: &str) -> bool {
+    is_party_id(party_id)
 }
 
 /// The Canton namespace of a hex-encoded raw Ed25519 public key.

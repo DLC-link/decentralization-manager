@@ -6,6 +6,7 @@ import init, {
   allocateRefusal as allocateRefusalJson,
   allocationRequests as allocationRequestsJson,
   generateTopologyRequest as generateTopologyRequestJson,
+  isPartyId,
   onboardingTransactions as onboardingTransactionsJson,
   partyHostedLocally as partyHostedLocallyJson,
   planParty as planPartyJson,
@@ -14,7 +15,7 @@ import init, {
   verifySignature,
 } from './wasm/decman_dapp'
 
-export { publicKeyNamespace }
+export { isPartyId, publicKeyNamespace }
 
 export async function loadChecks(): Promise<void> {
   await init()
