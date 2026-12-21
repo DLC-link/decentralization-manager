@@ -10,6 +10,7 @@ const REQUEST_FRAME = 'SPLICE_WALLET_REQUEST'
 const RESPONSE_FRAME = 'SPLICE_WALLET_RESPONSE'
 const TOPOLOGY_MESSAGE_TYPE = 'canton-topology-transactions'
 const LEDGER_API_METHODS = ['get', 'post']
+const ACTIVE_CONTRACTS = '/v2/state/active-contracts'
 
 // Canton's hash purposes for one topology transaction and for a set of them.
 const TOPOLOGY_TRANSACTION_PURPOSE = 11
@@ -216,6 +217,20 @@ export class FakeWalletExtension {
     return { tx: { status: 'executed', commandId, payload } }
   }
 
+  /**
+   * Whether the account's key signs for `party`, as the gateway checks it: a
+   * party other than the account's own, outside the key's namespace, whose
+   * topology on the node lists the key.
+   */
+  private coOwns(party: string): boolean {
+    const namespace = (id: string) => id.split('::')[1]
+    return (
+      party !== this.account.partyId &&
+      namespace(party) !== namespace(this.account.partyId) &&
+      !!this.node?.network.listsKey(party, hex(this.account.publicKey))
+    )
+  }
+
   /** Checks the params as the wallet does, and passes the call to the node. */
   private ledgerApi(params: unknown): unknown {
     const p = (params ?? {}) as Record<string, unknown>
@@ -228,11 +243,13 @@ export class FakeWalletExtension {
       throw new RpcError(-32602, 'The body is not an object.')
     }
     if (!LEDGER_API_METHODS.includes(requestMethod)) throw new RpcError(4100, 'The wallet does not allow this ledger read.')
-    // The gateway reads contracts only for the wallet's own party.
+    // The gateway reads for the wallet's own party. A contracts read may
+    // instead name one shared party that the wallet's key signs for.
     const filters = (body as { eventFormat?: { filtersByParty?: object } } | undefined)?.eventFormat?.filtersByParty
-    if (filters && Object.keys(filters).some((party) => party !== this.account.partyId)) {
-      throw new RpcError(4100, 'The wallet does not allow this ledger read.')
-    }
+    const parties = Object.keys(filters ?? {})
+    const own = parties.every((party) => party === this.account.partyId)
+    const shared = resource === ACTIVE_CONTRACTS && parties.length === 1 && this.coOwns(parties[0])
+    if (!own && !shared) throw new RpcError(4100, 'The wallet does not allow this ledger read.')
     if (!this.node) throw new RpcError(-32603, 'Something went wrong in the wallet.')
     try {
       return this.node.handle(requestMethod.toUpperCase(), resource, body)

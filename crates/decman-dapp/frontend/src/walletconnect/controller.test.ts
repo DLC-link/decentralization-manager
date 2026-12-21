@@ -6,7 +6,7 @@ import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest'
 import { throughWallet } from '../ledger'
 import { DAPP, SDK_NAMESPACES } from '../test/dappSdk'
 import type { PeerMetadata } from './walletKit'
-import { FakeNetwork, FakeParticipant } from '../test/fakeParticipants'
+import { FakeNetwork, FakeParticipant, type RequestArguments } from '../test/fakeParticipants'
 import { FakeWalletExtension, FakeWindow, memoryStorage, newAccount } from '../test/fakeWalletExtension'
 import { FakeWalletKit } from '../test/fakeWalletKit'
 import { findWalletExtension } from '../walletExtension'
@@ -20,6 +20,7 @@ const OWNER = `alice::1220${'a1'.repeat(32)}`
 
 let kit: FakeWalletKit
 let node: FakeParticipant
+let wallet: FakeWalletExtension
 let history: History
 let controller: WalletConnectController
 /** The network that the owner's wallet is on now. */
@@ -46,7 +47,7 @@ beforeEach(async () => {
   vi.stubGlobal('window', win)
   vi.stubGlobal('localStorage', memoryStorage())
   node = new FakeParticipant(new FakeNetwork(), `alice-node::1220${'a1'.repeat(32)}`)
-  const wallet = new FakeWalletExtension(win, 'test-wallet', 'Test Wallet', await newAccount('alice'))
+  wallet = new FakeWalletExtension(win, 'test-wallet', 'Test Wallet', await newAccount('alice'))
   wallet.node = node
   wallet.connected = true
   kit = new FakeWalletKit()
@@ -60,6 +61,26 @@ afterEach(async () => {
   await controller.stop()
   vi.unstubAllGlobals()
 })
+
+/** A contract that `party` sees, as the participant stores it. */
+function contractOf(party: string, contractId: string) {
+  const argument: RequestArguments = {
+    requester: party,
+    requestId: 'request-1',
+    signers: [],
+    supervisor: null,
+    partyId: party,
+    synchronizerId: node.network.synchronizerId,
+    description: null,
+    payload: { tag: 'SubmitTransaction', value: { preparedTransaction: '', preparedTransactionHash: '' } },
+    completionRule: { threshold: '1', requiredKeys: [] },
+    deadline: '2030-01-01T00:00:00Z',
+    signatures: [],
+    rejectedKeys: [],
+    completedBy: null,
+  }
+  return { contractId, createdAt: '2026-01-01T00:00:00Z', argument }
+}
 
 /** A dApp connects with Digital Asset's dApp SDK, and the owner offers PARTY. Returns the session topic. */
 async function connect(): Promise<string> {
@@ -311,7 +332,8 @@ describe('reads', () => {
   })
 
   test("passes on the owner's wallet's refusal of a read as the party", async () => {
-    // The wallet's gateway reads contracts only for the wallet's own party.
+    // A wallet without shared party reads refuses this read. So does a
+    // wallet whose key does not sign for the party, as here.
     const topic = await connect()
     const id = await kit.request(topic, 'canton_ledgerApi', {
       requestMethod: 'post',
@@ -323,6 +345,25 @@ describe('reads', () => {
       error: { code: -32603, message: expect.stringContaining('does not allow this ledger read') },
     })
     expect(node.requests).toEqual([])
+  })
+
+  test("reads the party's contracts through the owner's wallet when its key signs for the party", async () => {
+    // The wallet's gateway reads contracts for one shared party whose
+    // signing keys list the wallet's key (bitsafe-canton-wallet#49).
+    node.network.signing.set(PARTY, { keys: [wallet.account.publicKey], threshold: 1 })
+    const contract = contractOf(PARTY, '00feed')
+    node.network.ledger.contracts.push(contract)
+    const topic = await connect()
+    const body = { eventFormat: { filtersByParty: { [PARTY]: {} } }, activeAtOffset: 0 }
+    const id = await kit.request(topic, 'canton_ledgerApi', {
+      requestMethod: 'post',
+      resource: '/v2/state/active-contracts',
+      body,
+    })
+
+    const createdEvent = { contractId: '00feed', createdAt: contract.createdAt, createArgument: contract.argument }
+    expect(kit.answerTo(id)).toMatchObject({ id, result: [{ contractEntry: { JsActiveContract: { createdEvent } } }] })
+    expect(node.requests).toEqual([{ method: 'POST', path: '/v2/state/active-contracts', body }])
   })
 
   test("refuses a read as another party, and the owner's node never sees it", async () => {

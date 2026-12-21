@@ -3,6 +3,7 @@
 // on its hosts once every host has consented and an owner's participant has
 // received the owners' signatures. The participants share one ledger of
 // SigningRequest contracts, which keeps the template's rules.
+import { toHex } from '../format'
 
 /** A participant's error answer: the HTTP status and the JSON body. */
 export class LedgerRefusal extends Error {
@@ -343,6 +344,8 @@ export class FakeLedger {
 export class FakeNetwork {
   readonly synchronizerId = `global-domain::1220${'ab'.repeat(32)}`
   readonly ledger = new FakeLedger()
+  /** Each shared party's signing keys, raw, and how many must sign, as its topology lists them. */
+  readonly signing = new Map<string, { keys: Uint8Array<ArrayBuffer>[]; threshold: number }>()
   topologyFormat = 31
   private party: { partyId: string; hosts: string[] } | null = null
   private readonly consents = new Set<string>()
@@ -357,6 +360,11 @@ export class FakeNetwork {
 
   get partyId(): string {
     return this.party?.partyId ?? ''
+  }
+
+  /** Whether `partyId`'s topology lists the key as one of its signing keys. */
+  listsKey(partyId: string, publicKeyHex: string): boolean {
+    return this.signing.get(partyId)?.keys.some((key) => toHex(key) === publicKeyHex) ?? false
   }
 
   consent(participantId: string, signed: boolean): void {
