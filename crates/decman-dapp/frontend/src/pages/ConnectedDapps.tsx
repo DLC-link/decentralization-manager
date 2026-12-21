@@ -88,9 +88,16 @@ export function ConnectionReview({
 }) {
   // The choice is kept by party id. The first party to load is the first
   // choice. A refresh that reorders the parties never changes the choice.
+  // When the chosen party leaves the parties, no party is chosen until the
+  // owner chooses one, even if that party comes back.
   const [chosen, setChosen] = useState<string | null>(null)
-  if (chosen === null && parties.length > 0) setChosen(parties[0])
-  const party = chosen !== null && parties.includes(chosen) ? chosen : null
+  const [lost, setLost] = useState(false)
+  if (chosen === null && !lost && parties.length > 0) setChosen(parties[0])
+  if (chosen !== null && !parties.includes(chosen)) {
+    setChosen(null)
+    setLost(true)
+  }
+  const party = chosen
   const [chain, setChain] = useState(proposal.defaultChain)
   const [error, run] = useAction()
   const { dapp, verified, ask } = proposal
@@ -140,11 +147,11 @@ export function ConnectionReview({
           </select>
         </label>
       </div>
-      {chosen === null && (
+      {chosen === null && !lost && (
         <p className="warning">You have no party yet. A party exists once every owner has signed its proposal.</p>
       )}
-      {chosen !== null && party === null && (
-        <p className="warning">The party that you chose is gone from your parties. Choose a party again to approve.</p>
+      {chosen === null && lost && (
+        <p className="warning">The party that you chose left your parties. Choose a party again to approve.</p>
       )}
       {party && (
         <p className="hint">

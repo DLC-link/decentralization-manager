@@ -98,7 +98,7 @@ describe('the party to offer', () => {
 
     view.rerender(<ConnectionReview proposal={proposal} parties={[TREASURY]} wc={wc} />)
 
-    expect(screen.getByText(/The party that you chose is gone/)).toBeTruthy()
+    expect(screen.getByText(/The party that you chose left your parties/)).toBeTruthy()
     expect(partySelect().value).toBe('')
     expect(approveButton().disabled).toBe(true)
     fireEvent.click(approveButton())
@@ -106,7 +106,24 @@ describe('the party to offer', () => {
 
     fireEvent.change(partySelect(), { target: { value: TREASURY } })
     expect(approveButton().disabled).toBe(false)
-    expect(screen.queryByText(/The party that you chose is gone/)).toBeNull()
+    expect(screen.queryByText(/The party that you chose left your parties/)).toBeNull()
+  })
+
+  test('stays unchosen when the party that disappeared comes back, until the owner chooses', async () => {
+    const proposal = await request()
+    const view = render(<ConnectionReview proposal={proposal} parties={[TREASURY, PAYROLL]} wc={wc} />)
+    fireEvent.change(partySelect(), { target: { value: PAYROLL } })
+    view.rerender(<ConnectionReview proposal={proposal} parties={[TREASURY]} wc={wc} />)
+
+    view.rerender(<ConnectionReview proposal={proposal} parties={[TREASURY, PAYROLL]} wc={wc} />)
+
+    expect(partySelect().value).toBe('')
+    expect(approveButton().disabled).toBe(true)
+    expect(screen.getByText(/The party that you chose left your parties/)).toBeTruthy()
+    fireEvent.click(approveButton())
+    expect(kit.approved).toEqual([])
+    fireEvent.change(partySelect(), { target: { value: PAYROLL } })
+    expect(approveButton().disabled).toBe(false)
   })
 })
 

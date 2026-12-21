@@ -280,6 +280,7 @@ configured. Everything else works, and the build leaves WalletConnect out.
    Choose the party to offer and the network, then press **Approve**, or
    press **Reject**. A dApp that requires a network gets only that network.
    If the party that you chose leaves your parties, choose a party again.
+   Until then, **Approve** stays off, even if that party comes back.
 5. The dApp now lists the party as its account. **Disconnect** ends the
    connection. A dApp that asks for another namespace as well, such as
    `eip155`, is refused at once, and the page says why.
