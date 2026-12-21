@@ -133,6 +133,8 @@ export class FakeWalletExtension {
   executeAnswer: unknown
   /** Holds the answer to a request, after the wallet handled it, until the promise settles. */
   beforeAnswer: ((method: string, params: unknown) => Promise<void> | undefined) | null = null
+  /** The most contracts that the gateway returns for one active-contracts read. Null returns them all. */
+  activeContractsLimit: number | null = null
   private readonly win: MessageWindow
   private readonly listening = new AbortController()
 
@@ -311,7 +313,12 @@ export class FakeWalletExtension {
     this.checkShared(resource, body)
     if (!this.node) throw new RpcError(-32603, 'Something went wrong in the wallet.')
     try {
-      return await this.node.handle(requestMethod.toUpperCase(), resource, body)
+      const answer = await this.node.handle(requestMethod.toUpperCase(), resource, body)
+      const limit = this.activeContractsLimit
+      if (resource === '/v2/state/active-contracts' && Array.isArray(answer) && limit !== null) {
+        return answer.slice(0, limit)
+      }
+      return answer
     } catch (e) {
       if (!(e instanceof LedgerRefusal)) throw e
       // The wallet keeps the participant's answer as the error's data.

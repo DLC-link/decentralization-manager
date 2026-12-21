@@ -8,6 +8,7 @@ import { afterEach, beforeAll, beforeEach, describe, expect, test, vi } from 'vi
 
 import { planParty, publicKeyNamespace, type PartyProposal } from './checks'
 import { toHex } from './format'
+import { ACTIVE_CONTRACTS_LIMIT } from './ledger'
 import { createProposal, pollLedger, signProposal } from './onboarding'
 import { clearProposals, getSnapshot, subscribeSnapshot, type TransactionRequest } from './proposalStore'
 import { logIn, type Owner } from './session'
@@ -605,8 +606,61 @@ describe("a shared party's tokens", { timeout: 20_000 }, () => {
     await expect(send({ receiver: 'bob' })).rejects.toThrow("Enter the receiver's full party id")
     await expect(send({ receiver: partyId })).rejects.toThrow('The party cannot send to itself.')
     await expect(send({})).rejects.toThrow('The party holds no unlocked Amulet.')
+    network.ledger.tokens.push(holding(1, partyId, AMULET, '0.3'))
+    await expect(send({ amount: '10' })).rejects.toThrow(
+      'The unlocked Amulet that one transfer can spend adds up to 0.3, less than 10.0.',
+    )
     expect(prepares()).toEqual([])
     expect(registry.calls.filter((c) => c.path.endsWith('/transfer-factory'))).toEqual([])
+  })
+
+  test('a capped read is not proof that the party lacks the amount', async () => {
+    const { alice, bob } = await sharedParty()
+    await addRegistry(REGISTRY.url, '')
+    wallet.activeContractsLimit = ACTIVE_CONTRACTS_LIMIT
+    for (let n = 1; n <= ACTIVE_CONTRACTS_LIMIT; n += 1) {
+      network.ledger.tokens.push(holding(n, partyId, AMULET, '1.0', true))
+    }
+    // The only unlocked holding comes after the gateway's limit.
+    network.ledger.tokens.push(holding(ACTIVE_CONTRACTS_LIMIT + 1, partyId, AMULET, '50.0'))
+    const send = () => sendFromParty(alice, partyId, { instrumentId: AMULET, receiver: bob.partyId, amount: '10' })
+
+    expect((await assetsOf(alice, partyId)).possiblyTruncated).toBe(true)
+    await expect(send()).rejects.toThrow(
+      "Your wallet returned the most contracts that one read allows, so some of the party's contracts may be missing. The dApp cannot tell whether the party holds 10.0 unlocked Amulet.",
+    )
+    expect(prepares()).toEqual([])
+
+    // Holdings within the limit that cover the amount are enough.
+    network.ledger.tokens.unshift(holding(200, partyId, AMULET, '20.0'))
+    await send()
+    const [factoryCall] = registry.calls.filter((c) => c.path.endsWith('/transfer-factory'))
+    const { transfer } = (factoryCall.body as { choiceArguments: { transfer: { inputHoldingCids: string[] } } })
+      .choiceArguments
+    expect(transfer.inputHoldingCids).toEqual([cid(200)])
+  })
+
+  test('a view that the node cannot compute leaves the read incomplete', async () => {
+    const { alice, bob } = await sharedParty()
+    await addRegistry(REGISTRY.url, '')
+    network.ledger.tokens.push(
+      holding(1, partyId, AMULET, '5.0'),
+      { ...holding(2, partyId, AMULET, '50.0'), viewError: 'The view failed.' },
+      { ...offer(3, alice.partyId, partyId, '100.0'), viewError: 'The view failed.' },
+    )
+
+    const assets = await assetsOf(alice, partyId)
+
+    expect(assets.possiblyTruncated).toBe(false)
+    expect(assets.failedViews).toBe(2)
+    expect(assets.balances).toEqual([{ instrumentId: AMULET, unlocked: '5.0', locked: '0.0', holdings: 1 }])
+    expect(assets.incoming).toEqual([])
+    await expect(
+      sendFromParty(alice, partyId, { instrumentId: AMULET, receiver: bob.partyId, amount: '10' }),
+    ).rejects.toThrow(
+      "Your node could not read 2 of the party's contracts, so they are missing. The dApp cannot tell whether the party holds 10.0 unlocked Amulet.",
+    )
+    expect(prepares()).toEqual([])
   })
 
   test("accepting an offer proposes the accept with the registry's context for that offer", async () => {

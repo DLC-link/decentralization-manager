@@ -165,13 +165,17 @@ counts the requests that the owner has not signed yet.
 The owner's wallet reads a shared party's Token Standard holdings and
 transfer offers, with the `Holding` and `TransferInstruction` interface
 views. The dApp totals each instrument's available and locked holdings as
-exact decimals.
+exact decimals. A read can be incomplete in two ways: it returns the
+gateway's limit of 100 contracts, or the node cannot compute some views.
+The dApp then says so.
 
 A send and an accept are transaction requests, as above:
 
 - A send asks the instrument's registry for its transfer factory and the
   choice context. The transfer spends the party's largest available holdings
-  of the instrument, up to 100. The owner's node prepares
+  of the instrument, up to 100. If they do not cover the amount, the dApp
+  proposes nothing. After an incomplete read it says that it cannot tell
+  whether the party holds the amount. The owner's node prepares
   `TransferFactory_Transfer` as the party, with the registry's contracts as
   disclosed contracts.
 - An accept asks the registry for the offer's accept context. The owner's

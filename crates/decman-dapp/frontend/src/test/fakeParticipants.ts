@@ -444,7 +444,14 @@ type Prepared = { party: string; hash: Uint8Array<ArrayBuffer>; commands: unknow
  * A contract that implements a Token Standard interface, as a registry
  * creates it. The node names the interface after its package id.
  */
-export type TokenContract = { contractId: string; interfaceId: string; view: unknown; stakeholders: string[] }
+export type TokenContract = {
+  contractId: string
+  interfaceId: string
+  view: unknown
+  stakeholders: string[]
+  /** Why the node cannot compute the view, if it cannot. */
+  viewError?: string
+}
 
 export class FakeNetwork {
   readonly synchronizerId = `global-domain::1220${'ab'.repeat(32)}`
@@ -564,13 +571,17 @@ export class FakeParticipant {
     const named = (id: string) => id.split(':').slice(-2).join(':')
     return this.network.ledger.tokens
       .filter((t) => t.stakeholders.includes(party) && interfaceIds.some((id) => named(id) === named(t.interfaceId)))
-      .map(({ contractId, interfaceId, view }) => ({
+      .map(({ contractId, interfaceId, view, viewError }) => ({
         workflowId: '',
         contractEntry: {
           JsActiveContract: {
             createdEvent: {
               contractId,
-              interfaceViews: [{ interfaceId, viewStatus: { code: 0, message: '', details: [] }, viewValue: view }],
+              interfaceViews: [
+                viewError === undefined
+                  ? { interfaceId, viewStatus: { code: 0, message: '', details: [] }, viewValue: view }
+                  : { interfaceId, viewStatus: { code: 13, message: viewError, details: [] } },
+              ],
             },
             synchronizerId: this.network.synchronizerId,
             reassignmentCounter: 0,

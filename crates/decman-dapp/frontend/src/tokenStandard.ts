@@ -57,6 +57,8 @@ export type PartyAssets = {
   outgoing: TransferOffer[]
   /** The read returned the gateway's limit, so some contracts may be missing. */
   possiblyTruncated: boolean
+  /** The contracts whose view the node could not compute. The holdings, balances and offers leave them out. */
+  failedViews: number
 }
 
 export type SendRequest = { instrumentId: InstrumentId; receiver: string; amount: string; description?: string }
@@ -108,31 +110,41 @@ const interfaceFilter = (interfaceId: string) => ({
 /** `Module:Entity` of an interface id. The node names the interface after its package id, not its name. */
 const qualifiedName = (interfaceId: string) => interfaceId.split(':').slice(-2).join(':')
 
-/** The views of `interfaceId` in an active-contracts answer, with their contract ids. */
-function viewsOf(contracts: unknown[], interfaceId: string): { contractId: string; view: Record<string, unknown> }[] {
+type ContractView = { contractId: string; view: Record<string, unknown> }
+
+/**
+ * The views of `interfaceId` in an active-contracts answer, with their
+ * contract ids. `failed` counts the views of the interface that the node
+ * could not compute.
+ */
+function viewsOf(contracts: unknown[], interfaceId: string): { views: ContractView[]; failed: number } {
   type View = { interfaceId?: unknown; viewStatus?: { code?: unknown }; viewValue?: unknown }
   type Event = { contractId?: unknown; interfaceViews?: View[] }
   const name = qualifiedName(interfaceId)
-  return contracts.flatMap((entry) => {
+  const views: ContractView[] = []
+  let failed = 0
+  for (const entry of contracts) {
     const event = (entry as { contractEntry?: { JsActiveContract?: { createdEvent?: Event } } } | null)?.contractEntry
       ?.JsActiveContract?.createdEvent
     const contractId = text(event?.contractId)
-    if (!contractId || !Array.isArray(event?.interfaceViews)) return []
-    return event.interfaceViews
-      .filter((v) => typeof v.interfaceId === 'string' && qualifiedName(v.interfaceId) === name)
-      .filter((v) => (v.viewStatus?.code ?? 0) === 0 && isRecord(v.viewValue))
-      .map((v) => ({ contractId, view: v.viewValue as Record<string, unknown> }))
-  })
+    if (!contractId || !Array.isArray(event?.interfaceViews)) continue
+    for (const v of event.interfaceViews) {
+      if (typeof v.interfaceId !== 'string' || qualifiedName(v.interfaceId) !== name) continue
+      if ((v.viewStatus?.code ?? 0) === 0 && isRecord(v.viewValue)) views.push({ contractId, view: v.viewValue })
+      else failed += 1
+    }
+  }
+  return { views, failed }
 }
 
-function holdingOf(partyId: string, { contractId, view }: { contractId: string; view: Record<string, unknown> }) {
+function holdingOf(partyId: string, { contractId, view }: ContractView) {
   const instrumentId = instrumentOf(view.instrumentId)
   const amount = text(view.amount)
   if (view.owner !== partyId || !instrumentId || !amount || parseAmount(amount) === null) return []
   return [{ contractId, instrumentId, amount, locked: view.lock !== null && view.lock !== undefined }]
 }
 
-function offerOf({ contractId, view }: { contractId: string; view: Record<string, unknown> }): TransferOffer[] {
+function offerOf({ contractId, view }: ContractView): TransferOffer[] {
   const transfer = isRecord(view.transfer) ? view.transfer : {}
   const status = isRecord(view.status) ? view.status.tag : null
   const [sender, receiver, amount, executeBefore] = ['sender', 'receiver', 'amount', 'executeBefore'].map((key) =>
@@ -170,15 +182,31 @@ export async function assetsOf(owner: Owner, partyId: string): Promise<PartyAsse
     activeAtOffset: offset,
     eventFormat: { filtersByParty: { [partyId]: { cumulative: filters } }, verbose: false },
   })
-  const holdings = viewsOf(contracts, HOLDING_INTERFACE_ID).flatMap((v) => holdingOf(partyId, v))
-  const offers = viewsOf(contracts, TRANSFER_INSTRUCTION_INTERFACE_ID).flatMap(offerOf)
+  const holdingViews = viewsOf(contracts, HOLDING_INTERFACE_ID)
+  const offerViews = viewsOf(contracts, TRANSFER_INSTRUCTION_INTERFACE_ID)
+  const holdings = holdingViews.views.flatMap((v) => holdingOf(partyId, v))
+  const offers = offerViews.views.flatMap(offerOf)
   return {
     holdings,
     balances: balancesOf(holdings),
     incoming: offers.filter((o) => o.receiver === partyId),
     outgoing: offers.filter((o) => o.sender === partyId),
     possiblyTruncated,
+    failedViews: holdingViews.failed + offerViews.failed,
   }
+}
+
+/** Why a read may leave out some of the party's contracts, or null if it has them all. */
+export function incompleteRead({ possiblyTruncated, failedViews }: PartyAssets): string | null {
+  if (possiblyTruncated) {
+    return "Your wallet returned the most contracts that one read allows, so some of the party's contracts may be missing."
+  }
+  if (failedViews > 0) {
+    return failedViews === 1
+      ? "Your node could not read one of the party's contracts, so it is missing."
+      : `Your node could not read ${failedViews} of the party's contracts, so they are missing.`
+  }
+  return null
 }
 
 /** The registry's context as a choice's `extraArgs`. Both maps are Daml TextMaps, so never null. */
@@ -208,8 +236,8 @@ function registryFor(instrumentId: InstrumentId) {
 /**
  * Proposes a transfer from `partyId` to the party's owners. The registry
  * picks the factory. The transfer spends the party's largest unlocked
- * holdings of the instrument, up to `MAX_INPUT_HOLDINGS`. Returns the
- * request id.
+ * holdings of the instrument, up to `MAX_INPUT_HOLDINGS`. If they do not
+ * cover the amount, nothing is proposed. Returns the request id.
  */
 export async function sendFromParty(
   owner: Owner,
@@ -224,14 +252,28 @@ export async function sendFromParty(
   if (!PARTY_ID.test(receiver)) throw new Error("Enter the receiver's full party id: a name, :: and the namespace.")
   if (receiver === partyId) throw new Error('The party cannot send to itself.')
   const registry = registryFor(send.instrumentId)
-  const { holdings } = await assetsOf(owner, partyId)
+  const assets = await assetsOf(owner, partyId)
   const size = (h: Holding) => parseAmount(h.amount) ?? 0n
-  const inputHoldingCids = holdings
+  const inputs = assets.holdings
     .filter((h) => !h.locked && sameInstrument(h.instrumentId, send.instrumentId))
     .sort((a, b) => (size(b) > size(a) ? 1 : size(b) < size(a) ? -1 : 0))
     .slice(0, MAX_INPUT_HOLDINGS)
-    .map((h) => h.contractId)
-  if (inputHoldingCids.length === 0) throw new Error(`The party holds no unlocked ${send.instrumentId.id}.`)
+  const total = inputs.reduce((sum, h) => sum + size(h), 0n)
+  if (total < units) {
+    const { id } = send.instrumentId
+    // Only a complete read shows that the party lacks the amount.
+    const incomplete = incompleteRead(assets)
+    if (incomplete) {
+      throw new Error(
+        `${incomplete} The dApp cannot tell whether the party holds ${formatAmount(units)} unlocked ${id}.`,
+      )
+    }
+    if (inputs.length === 0) throw new Error(`The party holds no unlocked ${id}.`)
+    throw new Error(
+      `The unlocked ${id} that one transfer can spend adds up to ${formatAmount(total)}, less than ${formatAmount(units)}.`,
+    )
+  }
+  const inputHoldingCids = inputs.map((h) => h.contractId)
   const transfer = {
     sender: partyId,
     receiver,
