@@ -909,6 +909,69 @@ describe('transactions', () => {
     expect(kit.answerTo(id)).toMatchObject({ result: { status: 'executed', commandId: 'cmd-3' } })
     expect(proposer.proposed).toHaveLength(1)
   })
+
+  test('after a failed answer and a reload, answers the request and never offers it for review again', async () => {
+    const topic = await connect()
+    const id = await kit.request(topic, 'canton_prepareSignExecute', { commandId: 'cmd-4', commands: [TRANSFER] })
+    await controller.approveTransaction(id)
+    proposer.outcomes.set('request-1', { status: 'executed', updateId: 'update-4', completionOffset: 9 })
+    vi.spyOn(kit, 'respond').mockRejectedValueOnce(new Error('The relay did not answer.'))
+    await controller.poll()
+
+    expect(kit.answerTo(id)).toBeUndefined()
+    expect(kit.pendingRequests().map((r) => r.id)).toEqual([id])
+    expect(history.list()[0]).toMatchObject({ status: 'executed', reported: 'event', answerDue: true })
+
+    // The page reloads: WalletKit, with the request, and the history come back from storage.
+    await controller.stop()
+    history = new History(OWNER)
+    controller = newController()
+    await controller.start()
+
+    expect(controller.getState().transactions).toEqual([])
+    expect(proposer.proposed).toHaveLength(1)
+    expect(kit.answerTo(id)).toEqual({
+      id,
+      jsonrpc: '2.0',
+      result: { status: 'executed', commandId: 'cmd-4', payload: { updateId: 'update-4', completionOffset: 9 } },
+    })
+    expect(history.list()[0]).toMatchObject({ status: 'executed', reported: 'answer', answerDue: false })
+  })
+
+  test('answers again at the next check after a failed answer, until WalletKit drops the request', async () => {
+    const topic = await connect()
+    const first = await kit.request(topic, 'canton_prepareSignExecute', { commands: [TRANSFER] })
+    const second = await kit.request(topic, 'canton_prepareSignExecute', { commands: [TRANSFER] })
+    await controller.approveTransaction(first)
+    await controller.approveTransaction(second)
+    proposer.outcomes.set('request-1', { status: 'rejected' })
+    proposer.outcomes.set('request-2', { status: 'rejected' })
+    const lost = new Error('The relay did not answer.')
+    vi.spyOn(kit, 'respond').mockRejectedValueOnce(lost).mockRejectedValueOnce(lost)
+    await controller.poll()
+    expect(history.answersDue()).toHaveLength(2)
+
+    await kit.expireRequest(second)
+    await controller.poll()
+
+    expect(kit.answerTo(first)).toMatchObject({ error: { code: 4001 } })
+    expect(kit.answerTo(second)).toBeUndefined()
+    expect(history.answersDue()).toEqual([])
+  })
+
+  test('gives a request without a command id the same id when it arrives again after a reload', async () => {
+    const topic = await connect()
+    const id = await kit.request(topic, 'canton_prepareSignExecute', { commands: [TRANSFER] })
+    const [{ request }] = controller.getState().transactions
+    expect(request.commandId).toBe(`decman-dapp-wc-${topic.slice(0, 8)}-${id}`)
+    await controller.stop()
+
+    history = new History(OWNER)
+    controller = newController()
+    await controller.start()
+
+    expect(controller.getState().transactions).toMatchObject([{ id, request: { commandId: request.commandId } }])
+  })
 })
 
 test('stays off when another tab of the same owner runs WalletConnect', async () => {

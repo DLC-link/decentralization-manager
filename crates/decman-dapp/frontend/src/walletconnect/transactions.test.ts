@@ -6,14 +6,12 @@ const PARTY = `shared::1220${'5e'.repeat(32)}`
 const OTHER = `someone::1220${'0f'.repeat(32)}`
 const DAPP = { name: 'Example dApp', url: 'https://dapp.example' }
 const CREATE = { CreateCommand: { templateId: '#pkg:Main:Iou', createArguments: { owner: PARTY } } }
+const DEFAULT_ID = 'decman-dapp-wc-0a1b2c3d-17'
+const read = (params: unknown) => readTransactionRequest(params, PARTY, DAPP, DEFAULT_ID)
 
 describe('transaction requests', () => {
   test('act as the party and keep the rest of the prepare request', () => {
-    const request = readTransactionRequest(
-      { commandId: 'cmd-1', commands: [CREATE], actAs: [PARTY], synchronizerId: 'sync::1220ab' },
-      PARTY,
-      DAPP,
-    )
+    const request = read({ commandId: 'cmd-1', commands: [CREATE], actAs: [PARTY], synchronizerId: 'sync::1220ab' })
     expect(request).toEqual({
       party: PARTY,
       commandId: 'cmd-1',
@@ -25,17 +23,16 @@ describe('transaction requests', () => {
     })
   })
 
-  test('give a request without a command id a new one', () => {
-    const request = readTransactionRequest({ commands: [CREATE] }, PARTY, DAPP)
-    expect(request.commandId).toMatch(/^decman-dapp-wc-/)
+  test('give a request without a command id the id that the caller derives from the request', () => {
+    expect(read({ commands: [CREATE] }).commandId).toBe(DEFAULT_ID)
   })
 
   test('refuse another party in actAs or readAs, and malformed commands', () => {
-    expect(() => readTransactionRequest({ commands: [CREATE], actAs: [OTHER] }, PARTY, DAPP)).toThrow(OTHER)
-    expect(() => readTransactionRequest({ commands: [CREATE], readAs: [OTHER] }, PARTY, DAPP)).toThrow(OTHER)
-    expect(() => readTransactionRequest({ commands: [] }, PARTY, DAPP)).toThrow('at least one command')
-    expect(() => readTransactionRequest({ commands: [{ SubmitCommand: {} }] }, PARTY, DAPP)).toThrow('exactly one of')
-    expect(() => readTransactionRequest({ commands: [CREATE], commandId: '' }, PARTY, DAPP)).toThrow('commandId')
+    expect(() => read({ commands: [CREATE], actAs: [OTHER] })).toThrow(OTHER)
+    expect(() => read({ commands: [CREATE], readAs: [OTHER] })).toThrow(OTHER)
+    expect(() => read({ commands: [] })).toThrow('at least one command')
+    expect(() => read({ commands: [{ SubmitCommand: {} }] })).toThrow('exactly one of')
+    expect(() => read({ commands: [CREATE], commandId: '' })).toThrow('commandId')
   })
 
   test('name the first command in one line', () => {

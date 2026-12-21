@@ -66,12 +66,15 @@ function onlyParty(parties: string[], party: string, field: string): void {
 
 /**
  * Checks the params of a transaction request from a dApp connected as
- * `party`: a CIP-103 prepare request. Throws the dApp's error.
+ * `party`: a CIP-103 prepare request. Throws the dApp's error. A request
+ * without a command id gets `defaultCommandId`. The caller derives it from
+ * the request, so a request that arrives again gets the same id.
  */
 export function readTransactionRequest(
   params: unknown,
   party: string,
   dapp: TransactionRequest['dapp'],
+  defaultCommandId: string,
 ): TransactionRequest {
   if (!isRecord(params)) throw invalid('The transaction request needs an object of params.')
   const { commandId, commands, actAs, readAs, disclosedContracts, synchronizerId, packageIdSelectionPreference } =
@@ -97,7 +100,7 @@ export function readTransactionRequest(
     throw invalid('synchronizerId must be a string.')
   return {
     party,
-    commandId: commandId ?? `decman-dapp-wc-${crypto.randomUUID()}`,
+    commandId: commandId ?? defaultCommandId,
     commands: commands as Record<string, unknown>[],
     disclosedContracts: (disclosedContracts as Record<string, unknown>[] | undefined) ?? [],
     ...(synchronizerId === undefined ? {} : { synchronizerId }),

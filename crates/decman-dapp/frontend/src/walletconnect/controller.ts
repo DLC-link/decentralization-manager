@@ -140,6 +140,13 @@ function readFailure(error: unknown): RpcError {
 }
 const seconds = (value: number | undefined) => (value === undefined ? null : value * 1000)
 
+/**
+ * The command id of a transaction request that names none. It comes from the
+ * request, so a request that arrives again gets the same id. It holds only a
+ * short part of the session topic.
+ */
+const commandIdOf = (topic: string, requestId: number) => `decman-dapp-wc-${topic.slice(0, 8)}-${requestId}`
+
 function connectionOf(session: Session): Connection {
   const account = sessionAccount(session.namespaces)
   return {
@@ -537,11 +544,18 @@ export class WalletConnectController {
       }
       return
     }
-    // A transaction that this owner proposed before a reload.
-    if (this.deps.history.proposed().some((e) => e.topic === topic && e.requestId === id)) return
+    // A transaction that this owner proposed, for example before a reload.
+    // It waits for the owners, or the dApp has not received its outcome.
+    // It is never offered for review again.
+    const proposed = this.deps.history.forRequest(topic, id)
+    if (proposed) {
+      if (proposed.status !== 'proposed') await this.deliver(proposed)
+      return
+    }
     let transaction: TransactionRequest
     try {
-      transaction = readTransactionRequest(call.params, account.party, { name: dapp.name, url: dapp.url })
+      const { name, url } = dapp
+      transaction = readTransactionRequest(call.params, account.party, { name, url }, commandIdOf(topic, id))
     } catch (error) {
       await refuse(error instanceof RpcError ? error : new RpcError(RPC_ERROR.invalidParams, message(error)), true)
       return
@@ -727,14 +741,10 @@ export class WalletConnectController {
   private async finish(entry: HistoryEntry, outcome: TransactionOutcome): Promise<void> {
     const commandId = entry.commandId ?? ''
     const answer = outcomeAnswer(commandId, outcome)
-    const waiting = this.kit?.pendingRequests().some((r) => r.id === entry.requestId && r.topic === entry.topic)
+    const { topic, requestId } = entry
+    const waiting = this.isWaiting(entry)
     let reported: Reported = 'not reported'
-    if (
-      waiting &&
-      entry.topic &&
-      entry.requestId !== undefined &&
-      (await this.respond(entry.topic, entry.requestId, answer))
-    ) {
+    if (waiting && topic !== undefined && requestId !== undefined && (await this.respond(topic, requestId, answer))) {
       reported = 'answer'
     } else if (
       await this.emitTx(entry, 'result' in answer ? (answer.result as object) : { status: 'failed', commandId })
@@ -746,7 +756,33 @@ export class WalletConnectController {
       status: executed ? 'executed' : outcome.status === 'failed' ? 'failed' : 'not executed',
       ...(executed ? { updateId: outcome.updateId } : { detail: 'error' in answer ? answer.error.message : undefined }),
       reported,
+      outcome,
+      // WalletKit still holds the request. A later check or a reload answers it.
+      answerDue: waiting && reported !== 'answer',
     })
+  }
+
+  /** Whether WalletKit still holds the request of a proposed transaction. */
+  private isWaiting(entry: HistoryEntry): boolean {
+    return !!this.kit?.pendingRequests().some((r) => r.id === entry.requestId && r.topic === entry.topic)
+  }
+
+  /**
+   * Answers a settled transaction's request again, while WalletKit holds it.
+   * Once WalletKit no longer holds it, the answer is no longer due.
+   */
+  private async deliver(entry: HistoryEntry): Promise<void> {
+    const { topic, requestId, outcome } = entry
+    if (topic === undefined || requestId === undefined || !outcome) return
+    if (!this.isWaiting(entry)) {
+      if (entry.answerDue) this.deps.history.update(entry.id, { answerDue: false })
+      return
+    }
+    if (await this.respond(topic, requestId, outcomeAnswer(entry.commandId ?? '', outcome))) {
+      this.deps.history.update(entry.id, { reported: 'answer', answerDue: false })
+    } else if (!entry.answerDue) {
+      this.deps.history.update(entry.id, { answerDue: true })
+    }
   }
 
   /** One check at a time. A check that is running is the answer to a second call. */
@@ -759,7 +795,10 @@ export class WalletConnectController {
     return this.checking
   }
 
-  /** Drops expired requests, reads the connections again, and reads the outcome of each proposal. */
+  /**
+   * Drops expired requests, reads the connections again, answers requests
+   * whose answer is due, and reads the outcome of each proposal.
+   */
   private async check(): Promise<void> {
     if (!this.kit) return
     const now = Date.now()
@@ -770,6 +809,7 @@ export class WalletConnectController {
     const proposals = this.state.proposals.filter((p) => now < p.expiresAt)
     if (proposals.length !== this.state.proposals.length) this.set({ proposals })
     this.refreshConnections()
+    for (const entry of this.deps.history.answersDue()) await this.deliver(entry)
     for (const entry of this.deps.history.proposed()) {
       if (!entry.proposalId) continue
       // A failed read gets another try at the next check.
