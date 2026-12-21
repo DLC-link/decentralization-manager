@@ -47,6 +47,18 @@ function outcomeBadge(outcome: TransactionOutcome): [Tone, string] {
 }
 
 /**
+ * The key of a request's card. Each signature recreates the contract with a
+ * new id, but the request id stays, so the card and a pending wallet
+ * approval in it survive another owner's signature. A copy of a request
+ * with the same request id gets its contract id too.
+ */
+function cardKey(requests: TransactionRequest[], index: number): string {
+  const { requestId, contractId } = requests[index]
+  const first = requests.findIndex((r) => r.requestId === requestId) === index
+  return first ? requestId : `${requestId} ${contractId}`
+}
+
+/**
  * The transaction requests of one shared party, and the transactions that
  * this tab ran for it. Each owner signs a request in their own wallet, and
  * any owner runs it once enough owners signed.
@@ -65,9 +77,9 @@ export function PartyTransactions({ owner, partyId }: { owner: Owner; partyId: s
         enough owners have signed, any owner can run it on their own node.
       </p>
       {requests.length === 0 && <EmptyState icon="signature">No open transaction requests for this party.</EmptyState>}
-      {requests.map((request) => (
+      {requests.map((request, index) => (
         <RequestCard
-          key={request.contractId}
+          key={cardKey(requests, index)}
           request={request}
           owner={owner}
           hosted={hostedByOwnNode(request.party, owner)}

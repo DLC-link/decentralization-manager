@@ -17,19 +17,32 @@ const TOPOLOGY_TRANSACTION_PURPOSE = 11
 const MULTI_TOPOLOGY_TRANSACTION_PURPOSE = 55
 
 /** The parts of a browser window that the wallet protocol uses. */
-export class FakeWindow extends EventTarget {
-  readonly location = { origin: ORIGIN }
+export type MessageWindow = EventTarget & {
+  readonly location: { readonly origin: string }
+  postMessage(data: unknown, targetOrigin: string): void
+}
 
-  /** Delivers a copy of `data` later, like a browser, and only to this window's origin. */
-  postMessage(data: unknown, targetOrigin: string): void {
-    if (targetOrigin !== '*' && targetOrigin !== this.location.origin) return
-    const copy = structuredClone(data)
-    setTimeout(() => {
-      this.dispatchEvent(
-        Object.assign(new Event('message'), { data: copy, origin: this.location.origin, source: this }),
-      )
-    }, 0)
-  }
+/** Delivers a copy of `data` later, like a browser, and only to this window's origin. */
+function postMessageLikeABrowser(this: MessageWindow, data: unknown, targetOrigin: string): void {
+  if (targetOrigin !== '*' && targetOrigin !== this.location.origin) return
+  const copy = structuredClone(data)
+  setTimeout(() => {
+    this.dispatchEvent(Object.assign(new Event('message'), { data: copy, origin: this.location.origin, source: this }))
+  }, 0)
+}
+
+export class FakeWindow extends EventTarget implements MessageWindow {
+  readonly location = { origin: ORIGIN }
+  readonly postMessage = postMessageLikeABrowser
+}
+
+/**
+ * Makes jsdom's window deliver messages as a browser does. jsdom's own
+ * postMessage sets neither the origin nor the source, which the wallet
+ * protocol checks.
+ */
+export function deliverMessagesLikeABrowser(win: Window): void {
+  Object.defineProperty(win, 'postMessage', { configurable: true, value: postMessageLikeABrowser })
 }
 
 export type FakeAccount = { keys: CryptoKeyPair; publicKey: Uint8Array<ArrayBuffer>; partyId: string }
@@ -120,32 +133,50 @@ export class FakeWalletExtension {
   executeAnswer: unknown
   /** Holds the answer to a request, after the wallet handled it, until the promise settles. */
   beforeAnswer: ((method: string, params: unknown) => Promise<void> | undefined) | null = null
-  private readonly win: FakeWindow
+  private readonly win: MessageWindow
+  private readonly listening = new AbortController()
 
-  constructor(win: FakeWindow, id: string, name: string, account: FakeAccount) {
+  constructor(win: MessageWindow, id: string, name: string, account: FakeAccount) {
     this.win = win
     this.id = id
     this.name = name
     this.account = account
-    win.addEventListener('canton:requestProvider', () => {
-      win.dispatchEvent(new CustomEvent('canton:announceProvider', { detail: { id, name, target: id } }))
-    })
-    win.addEventListener('message', (event) => {
-      const { data, origin, source } = event as MessageEvent
-      if (source !== win || origin !== win.location.origin) return
-      const frame = data as Frame
-      // Only requests addressed to this extension.
-      if (frame?.target !== id || frame.type !== REQUEST_FRAME) return
-      const { id: requestId, method, params } = frame.request ?? {}
-      if ((typeof requestId !== 'string' && typeof requestId !== 'number') || typeof method !== 'string') return
-      this.requests.push(params === undefined ? { method } : { method, params })
-      void this.answer(requestId, method, params)
-    })
+    const { signal } = this.listening
+    win.addEventListener(
+      'canton:requestProvider',
+      () => {
+        win.dispatchEvent(new CustomEvent('canton:announceProvider', { detail: { id, name, target: id } }))
+      },
+      { signal },
+    )
+    win.addEventListener(
+      'message',
+      (event) => {
+        const { data, origin, source } = event as MessageEvent
+        if (source !== win || origin !== win.location.origin) return
+        const frame = data as Frame
+        // Only requests addressed to this extension.
+        if (frame?.target !== id || frame.type !== REQUEST_FRAME) return
+        const { id: requestId, method, params } = frame.request ?? {}
+        if ((typeof requestId !== 'string' && typeof requestId !== 'number') || typeof method !== 'string') return
+        this.requests.push(params === undefined ? { method } : { method, params })
+        void this.answer(requestId, method, params)
+      },
+      { signal },
+    )
+  }
+
+  /** Takes the extension out of the window, as when the user turns it off. */
+  remove(): void {
+    this.listening.abort()
   }
 
   /** Sends an event, which is a request frame without an id. */
   emit(method: string, params: unknown): void {
-    this.win.postMessage({ type: REQUEST_FRAME, request: { jsonrpc: '2.0', method, params }, target: this.id }, ORIGIN)
+    this.win.postMessage(
+      { type: REQUEST_FRAME, request: { jsonrpc: '2.0', method, params }, target: this.id },
+      this.win.location.origin,
+    )
   }
 
   private async answer(id: string | number, method: string, params: unknown): Promise<void> {
@@ -162,7 +193,7 @@ export class FakeWalletExtension {
     await this.beforeAnswer?.(method, params)
     await new Promise((resolve) => setTimeout(resolve, this.delayMs[method] ?? 0))
     this.answered.push(method)
-    this.win.postMessage({ type: RESPONSE_FRAME, response }, ORIGIN)
+    this.win.postMessage({ type: RESPONSE_FRAME, response }, this.win.location.origin)
   }
 
   private async handle(method: string, params: unknown): Promise<unknown> {

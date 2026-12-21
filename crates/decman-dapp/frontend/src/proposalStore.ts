@@ -254,11 +254,16 @@ export async function refreshProposals(route: ledger.Route, party: string, from:
   change({ ...snapshot, party, offset, proposals, transactions, invalid, possiblyTruncated })
 }
 
-/** Keeps what this tab saw when it executed a transaction request, unless `from` has ended. */
+/**
+ * Keeps what this tab saw when it executed a transaction request, unless
+ * `from` has ended. Recording the same run on the request later keeps the
+ * time that it ran.
+ */
 export function setExecution(requestId: string, execution: Omit<Execution, 'at'>, from: Login = login): void {
   if (from !== login) return
-  const next = { ...execution, at: new Date().toISOString() }
-  change({ ...snapshot, executions: { ...snapshot.executions, [requestId]: next } })
+  const known = snapshot.executions[requestId]
+  const at = known?.updateId === execution.updateId ? known.at : new Date().toISOString()
+  change({ ...snapshot, executions: { ...snapshot.executions, [requestId]: { ...execution, at } } })
 }
 
 const hostKey = (partyId: string, participant: string) => `${partyId} ${participant}`
