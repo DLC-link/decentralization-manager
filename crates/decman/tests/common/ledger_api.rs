@@ -256,6 +256,21 @@ fn normalize_acs_body(text: &str) -> anyhow::Result<Value> {
     Ok(Value::Array(items))
 }
 
+/// Reads an `/v2/state/active-contracts` body as the dApp in the browser
+/// reads it: the whole body parses as one JSON value, and that value is an
+/// array. `normalize_acs_body` also takes newline-delimited objects, which
+/// the browser refuses, so a test of the dApp's reads must use this one.
+pub fn browser_acs_body(text: &str) -> anyhow::Result<Value> {
+    let value: Value = serde_json::from_str(text).context(
+        "the active contracts body is not one JSON value, so the browser cannot parse it",
+    )?;
+    anyhow::ensure!(
+        value.is_array(),
+        "the active contracts body is not a JSON array, so the browser refuses it"
+    );
+    Ok(value)
+}
+
 impl Fixture {
     /// POST a create/exercise command to a participant's JSON Ledger API,
     /// returning the raw JSON response. Uses the same bearer as the other
@@ -299,9 +314,9 @@ impl Fixture {
         Ok(())
     }
 
-    /// The answer to a `POST /v2/state/active-contracts` with `body`, as one
-    /// JSON array.
-    pub async fn active_contracts_answer(&self, port: u16, body: &Value) -> anyhow::Result<Value> {
+    /// The raw body of a successful `POST /v2/state/active-contracts` with
+    /// `body`.
+    pub async fn active_contracts_text(&self, port: u16, body: &Value) -> anyhow::Result<String> {
         let (status, text) = self
             .post_expect_status(port, "/v2/state/active-contracts", body)
             .await
@@ -309,7 +324,14 @@ impl Fixture {
         if !status.is_success() {
             anyhow::bail!("POST /v2/state/active-contracts returned {status}: {text}");
         }
-        normalize_acs_body(&text)
+        Ok(text)
+    }
+
+    /// The answer to a `POST /v2/state/active-contracts` with `body`, as one
+    /// JSON array, whether the participant sent an array or
+    /// newline-delimited objects.
+    pub async fn active_contracts_answer(&self, port: u16, body: &Value) -> anyhow::Result<Value> {
+        normalize_acs_body(&self.active_contracts_text(port, body).await?)
     }
 
     /// Every active contract visible to `party`, whatever the template, as of
@@ -566,6 +588,31 @@ mod tests {
     fn split_ok_accepts_four_to_one() {
         assert!(split_ok(80.0, 20.0, 0.01));
         assert!(!split_ok(50.0, 50.0, 0.01));
+    }
+
+    #[test]
+    fn browser_acs_body_takes_only_a_json_array() {
+        let entry =
+            r#"{"contractEntry":{"JsActiveContract":{"createdEvent":{"contractId":"00a1"}}}}"#;
+        let array = browser_acs_body(&format!("[{entry},{entry}]")).unwrap();
+        assert_eq!(array.as_array().unwrap().len(), 2);
+        assert!(
+            browser_acs_body("[]")
+                .unwrap()
+                .as_array()
+                .unwrap()
+                .is_empty()
+        );
+
+        // normalize_acs_body takes these, but the browser refuses them.
+        for body in [
+            format!("{entry}\n{entry}\n"),
+            entry.to_owned(),
+            String::new(),
+        ] {
+            assert!(normalize_acs_body(&body).is_ok());
+            assert!(browser_acs_body(&body).is_err(), "{body:?}");
+        }
     }
 
     #[test]

@@ -19,8 +19,14 @@
 //! theirs. Each owner submits by interactive submission with its own key.
 //! Each signer reads the proposal with the dApp's request and parser first,
 //! on its own participant, so the reads cross participants and rebuild the
-//! payload from the contract's parameters. The allocation uses the
+//! payload from the contract's parameters. The read requires the answer that
+//! the browser code requires: one JSON array. The allocation uses the
 //! signatures on the ledger.
+//!
+//! This phase calls each participant's JSON Ledger API directly. It does not
+//! cover a wallet's `ledgerApi` route, which the browser uses for the owner's
+//! own reads and commands. That route passes through the wallet, and the
+//! frontend tests cover it with a fake wallet only.
 //!
 //! The order is the dApp's: P1 and P2, the owners' participants, each receive
 //! every transaction with the owners' signatures, at the same time, as the
@@ -64,7 +70,7 @@ use dec_party_manager::{
 use crate::common::{
     Fixture,
     chaos::fresh_prefix,
-    ledger_api::{P1_JSON_API, P2_JSON_API, P3_JSON_API},
+    ledger_api::{P1_JSON_API, P2_JSON_API, P3_JSON_API, browser_acs_body},
     phases::{deploy_gov_core::grant_rights, legacy_key_retirement::configs},
     scenario::Scenario,
 };
@@ -702,7 +708,8 @@ async fn submit_as(f: &Fixture, owner: &Owner, command: &Value) -> anyhow::Resul
 
 /// Reads the proposals of owner `index` on its participant, with the dApp's
 /// request and parser, until the one proposal has `signatures` signatures.
-/// Keeps that proposal in `found`.
+/// Fails at once if the answer is not one JSON array, the only format that
+/// the browser code reads. Keeps that proposal in `found`.
 fn read_proposal(
     owners: &Arc<Vec<Owner>>,
     index: usize,
@@ -719,10 +726,14 @@ fn read_proposal(
             let read = async {
                 let offset = f.ledger_end(owner.port).await?;
                 let request = active_proposals_request(&owner.party, offset);
-                f.active_contracts_answer(owner.port, &request).await
+                f.active_contracts_text(owner.port, &request).await
             };
             let key = format!("proposals of owner {} on {}", index + 1, owner.port);
-            let answer = f.probe_diag.ok(&key, read.await)?;
+            let text = f.probe_diag.ok(&key, read.await)?;
+            let answer = match browser_acs_body(&text) {
+                Ok(answer) => answer,
+                Err(e) => return Some(Err(e)),
+            };
             let events: Vec<&Value> = answer
                 .as_array()
                 .into_iter()
