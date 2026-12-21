@@ -108,6 +108,7 @@ transaction of the party.
 | Proposal deadline                         | 7 days after creation |
 | Synchronizers of the proposer's node      | Exactly 1             |
 | Timeout of a direct call to a covalidator | 30 seconds            |
+| Wait for one background poll              | 60 seconds            |
 
 ### Contracts for each read
 
@@ -133,6 +134,10 @@ Canton refuses a different one, and the dApp shows the node's own text.
   browser refuses them too.
 - After the deadline, any owner can **Close** an open proposal. Close
   archives the contract. The contract refuses Close before the deadline.
+- After the deadline, any owner can also **Close** an invalid proposal: the
+  contract says that every owner signed, but a signature fails in the browser.
+  The party id is then free for a new proposal. A valid complete proposal
+  stays.
 - A rejection or a withdrawal archives the proposal at once, for every owner.
 - The hosting has no deadline in the dApp. Each owner's tab sends the party to
   its owner node only while the tab is visible and the wallet has the

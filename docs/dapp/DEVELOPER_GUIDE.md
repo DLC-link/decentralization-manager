@@ -136,7 +136,8 @@ the contracts of every version of the package.
 4. **Read.** Every 5 seconds, while the tab is visible, each tab reads the
    ledger end. When the ledger end moved, the tab reads the proposals of its
    owner. Rust rebuilds each proposal from its parameters and refuses one that
-   differs.
+   differs. One poll runs at a time. A poll that has not finished after 60
+   seconds no longer holds the next one, and the tab drops its late answer.
 5. **Sign.** Each other owner signs in their wallet. The browser verifies the
    signature. The tab then exercises `AddSignatures`.
 6. **Complete.** The contract records the completion when every owner has
@@ -152,7 +153,11 @@ the contracts of every version of the package.
 
 An owner who has not signed can `Reject` the proposal. The proposer can
 `Withdraw` it before every owner has signed. Each of these choices archives the
-contract. After the deadline, any owner can `Close` an open proposal.
+contract. After the deadline, any owner can `Close` an open proposal, or an
+invalid one. The tab renders its pages again when a deadline passes, so the
+card offers `Close` without a ledger update. Log in and log out clear the
+proposals that the tab keeps, and the tab drops a late answer of the previous
+login.
 
 ## Security rules
 
