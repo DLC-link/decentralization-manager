@@ -110,21 +110,31 @@ export async function startWalletKit(projectId: string, storagePrefix: string): 
   }
 }
 
+/** Why WalletConnect does not start in a browser without the Web Locks API. */
+export const NO_WEB_LOCKS =
+  'This browser gives the DecMan dApp no Web Locks API, so it cannot keep WalletConnect to one tab. ' +
+  'Open the dApp over HTTPS or on localhost, in a current browser.'
+
 /**
  * Holds a lock named `name` while this tab lives, if no other tab holds it.
- * Returns the release, or null when another tab holds the lock. Without the
- * Web Locks API every tab gets it.
+ * Returns the release, or null when another tab holds the lock. Fails when
+ * the browser has no Web Locks API or refuses the lock. Without the lock,
+ * two tabs could answer the same requests, so the caller must not start.
  */
-export function holdTabLock(name: string): Promise<(() => void) | null> {
+export async function holdTabLock(name: string): Promise<(() => void) | null> {
   const locks = typeof navigator === 'undefined' ? undefined : navigator.locks
-  if (!locks) return Promise.resolve(() => {})
-  return new Promise((resolve) => {
-    void locks.request(name, { ifAvailable: true }, (lock) => {
-      if (!lock) {
-        resolve(null)
-        return undefined
-      }
-      return new Promise<void>((release) => resolve(release))
-    })
+  if (!locks) throw new Error(NO_WEB_LOCKS)
+  return new Promise((resolve, reject) => {
+    // The request settles when the tab releases the lock. A browser that
+    // refuses the lock rejects it before the callback runs.
+    locks
+      .request(name, { ifAvailable: true }, (lock) => {
+        if (!lock) {
+          resolve(null)
+          return undefined
+        }
+        return new Promise<void>((release) => resolve(release))
+      })
+      .catch(reject)
   })
 }
