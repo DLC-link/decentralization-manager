@@ -152,6 +152,14 @@ A shared party acts through a `SigningRequest` contract with a
 - A Canton Coin transfer also names its mining round, which closes after
   about 20 minutes on a localnet. Owners must sign before then.
 
+A party's page lists its open requests. Each card shows the description,
+the hash that every owner signs and each owner's signature. The buttons sign,
+reject, withdraw, run and close a request, as each owner's turn allows. Past
+its deadline a request only closes, even with enough signatures, because the
+node refuses the transaction after its max record time. The page also lists
+the transactions that this tab ran, with their update ids. The party's tile
+counts the requests that the owner has not signed yet.
+
 `frontend/src/transactions.ts` holds the entry points for other code:
 
 - `prepareAsParty(owner, partyId, commands, disclosedContracts)` prepares a

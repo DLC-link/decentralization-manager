@@ -268,6 +268,8 @@ export async function closeTransaction(request: TransactionRequest, owner: Owner
   await exercise(owner, request.contractId, { choice: 'close', signer: owner.partyId })
 }
 
+const ranAs = ({ partyId, description }: TransactionRequest) => ({ partyId, description })
+
 /**
  * Records on the request that its transaction ran, which archives the
  * request. The tab keeps the run only while the login `from` lasts.
@@ -279,7 +281,7 @@ export async function markExecuted(
   from: Login = currentLogin(),
 ): Promise<void> {
   await exercise(owner, request.contractId, { choice: 'markExecuted', actor: owner.partyId, updateId })
-  setExecution(request.requestId, { updateId, marked: true }, from)
+  setExecution(request.requestId, { ...ranAs(request), updateId, marked: true }, from)
 }
 
 // Requests that this tab runs now, so that two clicks do not run one twice.
@@ -325,7 +327,7 @@ export async function executeTransaction(request: TransactionRequest, owner: Own
     } catch (error) {
       throw executeFailure(error)
     }
-    setExecution(request.requestId, { updateId, marked: false }, from)
+    setExecution(request.requestId, { ...ranAs(request), updateId, marked: false }, from)
   } finally {
     executing.delete(request.requestId)
   }
