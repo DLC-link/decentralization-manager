@@ -20,11 +20,16 @@ const STATUS: Record<HistoryStatus, [Tone, string]> = {
   failed: ['error', 'Failed'],
 }
 
+// How the DecMan dApp sent the outcome, as it recorded it. The record does
+// not say why an answer could not go out.
 const REPORTED: Record<Reported, [string, string]> = {
-  answer: ['Answered', 'The dApp got the answer to its request.'],
-  event: ['By event', 'The dApp had stopped waiting, so it got a txChanged event.'],
-  'not reported': ['Not told', 'The connection had ended.'],
+  answer: ['Answered', 'The outcome went out as the answer to the request.'],
+  event: ['By event', 'The outcome went out as a txChanged event, not as the answer to the request.'],
+  'not reported': ['Not told', 'Neither the answer nor a txChanged event went out.'],
 }
+
+const CLEAR_QUESTION =
+  'Clear the history? Transactions that wait for the owners stay. So do outcomes that a dApp has not received yet.'
 
 const WHEN: Intl.DateTimeFormatOptions = { dateStyle: 'short', timeStyle: 'short' }
 
@@ -94,12 +99,7 @@ function Entries({ wc }: { wc: WalletConnect }) {
         </table>
       )}
       {entries.length > 0 && (
-        <button
-          className="ghost"
-          onClick={() =>
-            window.confirm('Clear the history? Transactions that wait for the owners stay.') && wc.history.clear()
-          }
-        >
+        <button className="ghost" onClick={() => window.confirm(CLEAR_QUESTION) && wc.history.clear()}>
           Clear history
         </button>
       )}
