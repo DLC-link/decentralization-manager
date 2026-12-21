@@ -74,7 +74,8 @@ from Digital Asset's `canton-signature-request` package:
 - A proposal has a deadline 7 days after its creation. The contract refuses
   a signature or a rejection from the deadline on, and the browser refuses
   both too. After the deadline, any owner can Close an unfinished proposal.
-  The contract refuses Close before the deadline.
+  The contract refuses Close before the deadline. No ledger update marks a
+  deadline, so the tab renders its pages again by itself when one passes.
 - A proposal counts as complete only when the contract says that every owner
   signed and every signature verifies in the browser. Otherwise the dApp
   marks it invalid. A complete proposal stays: the contract would close it

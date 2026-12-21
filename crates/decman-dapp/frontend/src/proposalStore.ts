@@ -79,8 +79,29 @@ export function clearProposals(): void {
   change(EMPTY)
 }
 
+// A browser timer waits at most 2^31 - 1 ms. A later deadline gets a timer
+// that wakes the store early, and the store then waits again.
+const MAX_TIMER_MS = 2_147_483_647
+
+let deadlineTimer: ReturnType<typeof setTimeout> | undefined
+
+/**
+ * Wakes the subscribers when the next deadline passes. A deadline changes
+ * what an owner can do, and no ledger update marks it. Without this, an idle
+ * page keeps offering Sign and hides Close until something else renders it.
+ */
+function wakeAtNextDeadline(): void {
+  clearTimeout(deadlineTimer)
+  deadlineTimer = undefined
+  const now = Date.now()
+  const next = Math.min(...snapshot.proposals.map((p) => Date.parse(p.deadline)).filter((at) => at > now))
+  if (!Number.isFinite(next)) return
+  deadlineTimer = setTimeout(() => change({ ...snapshot }), Math.min(next - now + 1, MAX_TIMER_MS))
+}
+
 function change(next: Snapshot): void {
   snapshot = next
+  wakeAtNextDeadline()
   listeners.forEach((listener) => listener())
 }
 
@@ -88,13 +109,14 @@ export function getSnapshot(): Snapshot {
   return snapshot
 }
 
-function subscribe(listener: () => void): () => void {
+/** Calls `listener` on every change of the snapshot, and when a deadline passes. Returns the unsubscribe. */
+export function subscribeSnapshot(listener: () => void): () => void {
   listeners.add(listener)
   return () => listeners.delete(listener)
 }
 
 export function useSnapshot(): Snapshot {
-  return useSyncExternalStore(subscribe, getSnapshot)
+  return useSyncExternalStore(subscribeSnapshot, getSnapshot)
 }
 
 type CreatedEvent = { contractId: string; createdAt: string; createArgument: unknown }

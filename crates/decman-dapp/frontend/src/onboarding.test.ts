@@ -36,7 +36,7 @@ import {
   verifiedOwners,
   withdrawProposal,
 } from './onboarding'
-import { clearProposals, getSnapshot, type Proposal } from './proposalStore'
+import { clearProposals, getSnapshot, subscribeSnapshot, type Proposal } from './proposalStore'
 import { loadOwner, logIn, type Owner } from './session'
 import { addCovalidator, clearCovalidators } from './settings'
 import { checkOtherOwner, parseSigningInfo, signingInfoText } from './signingInfo'
@@ -78,6 +78,7 @@ beforeEach(async () => {
 })
 
 afterEach(() => {
+  vi.useRealTimers()
   vi.unstubAllGlobals()
   vi.restoreAllMocks()
 })
@@ -623,6 +624,36 @@ describe('proposal contract', { timeout: 20_000 }, () => {
     expect(replacement.plan.partyId).toBe(plan.partyId)
     expect(replacement.contractId).not.toBe(invalid.contractId)
     expect(replacement.completedBy).toBeNull()
+  })
+})
+
+describe('deadlines', { timeout: 20_000 }, () => {
+  test("the owner's pages render again when the deadline passes, with no ledger update, and then offer Close", async () => {
+    // The clock moves with real time, so the wallet answers, and the test can jump it.
+    vi.useFakeTimers({ shouldAdvanceTime: true })
+    const { alice, bob } = await owners()
+    await propose(alice, [bob])
+    select('bob')
+    await pollLedger(bob)
+    const { deadline } = current()
+    const offset = network.ledger.offset
+    const read = reads(nodes.bob)
+    const rendered = vi.fn()
+    const unsubscribe = subscribeSnapshot(rendered)
+    expect(isExpired(current())).toBe(false)
+
+    vi.advanceTimersByTime(Date.parse(deadline) - Date.now() - 1_000)
+    expect(rendered).not.toHaveBeenCalled()
+    vi.advanceTimersByTime(2_000)
+
+    expect(rendered).toHaveBeenCalledTimes(1)
+    expect(isExpired(current())).toBe(true)
+    expect(isClosable(current())).toBe(true)
+    // A poll finds the ledger where it was, and reads no contract.
+    expect(await pollLedger(bob)).toBeNull()
+    expect(network.ledger.offset).toBe(offset)
+    expect(reads(nodes.bob)).toBe(read)
+    unsubscribe()
   })
 })
 
