@@ -208,21 +208,46 @@ answer must show `Content-Type: application/wasm` and the long cache time.
 
 Follow these steps for each new release:
 
-1. Build the new commit.
-2. Copy the new files of `assets/` next to the old files.
+1. Build the new commit. Keep the list of files in its `dist/assets`.
+2. Copy the new files of `assets/` next to the old files. Do not remove an old
+   file yet.
 3. Replace `index.html`.
-4. Remove the files in `assets/` that the new `index.html` does not use.
+4. Keep every file of the previous release for at least one day.
+5. After that time, remove each file of `assets/` that is in no list of a
+   build that you still serve.
 
-This order keeps a complete set of files on the server at each step. A browser
-that loaded the old `index.html` a moment before step 3 still finds its files.
+Use the lists of files from step 1, not `index.html`, to find the files of a
+release. The JavaScript loads the `.wasm` file, and `index.html` does not name
+it.
+
+This order keeps every file of the old release on the server. A browser can
+load the old `index.html` before step 3 and request the old JavaScript or the
+old `.wasm` file minutes later. It still finds them.
+
+Test each upgrade with a late request for an old file. After step 3, request
+the `.wasm` file of the old release:
+
+```sh
+curl -sI https://dapp.example.org/assets/decman_dapp_bg-<old hash>.wasm
+```
+
+The answer must show `200`.
 
 Each owner gets the new release at the next reload.
 
 ### Check the transactions before an upgrade
 
-Each browser builds the transactions of every proposal again. It refuses a
-proposal whose transactions differ. So the owners of one proposal must use
-releases that build the same transactions.
+Each proposal on the ledger holds the transactions and their combined hash
+from the release that created it. Each browser builds the transactions of every
+proposal again from the proposal's parameters. It refuses a proposal whose
+transactions differ.
+
+So a release that builds other transactions cannot use a proposal of an older
+release. It lists the proposal as invalid, and its owners cannot sign or host
+it. An upgrade of every deployment at the same time does not help, because the
+old transactions stay on the ledger. The new release also leaves the party of
+a complete old proposal off the **Parties** page. The party itself stays
+hosted.
 
 Before an upgrade, look for changes in the crates that build the transactions:
 
@@ -231,10 +256,13 @@ git diff --stat <old commit> <new commit> -- \
   crates/decman-dapp/src crates/decman-lib crates/common
 ```
 
-If the command shows changes, do one of these:
+If the command shows changes, do one of these before you deploy the release:
 
-- Wait until no proposal is open.
-- Upgrade every deployment that the owners use at the same time.
+- Let the owners finish every open proposal. Each owner signs, and each host
+  hosts the party. The proposer can also withdraw a proposal.
+- Keep a deployment of the old release at a second URL. The owners finish
+  their open proposals there. Keep it until no proposal of the old release is
+  open and every host hosts each party.
 
 ### Move to a new origin
 
