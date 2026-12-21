@@ -206,6 +206,11 @@ pub fn parse_proposal_contract_js(create_argument_json: &str) -> Result<String, 
 
 /// What a prepared transaction's bytes say: its acting parties, its
 /// synchronizer and its time bounds, as JSON.
+///
+/// # Errors
+///
+/// Throws when the bytes are not base64 or not a prepared transaction with
+/// metadata.
 #[wasm_bindgen(js_name = readPreparedTransaction)]
 pub fn read_prepared_transaction_js(prepared_base64: &str) -> Result<String, JsError> {
     let summary = read_prepared_transaction(prepared_base64)?;
@@ -213,6 +218,11 @@ pub fn read_prepared_transaction_js(prepared_base64: &str) -> Result<String, JsE
 }
 
 /// The prepare body that runs commands as a shared party alone, as JSON.
+///
+/// # Errors
+///
+/// Throws when the JSON does not parse, or the party, the command id, the
+/// max record time or the commands are missing.
 #[wasm_bindgen(js_name = prepareTransactionRequest)]
 pub fn prepare_transaction_request_js(prepare_json: &str) -> Result<String, JsError> {
     let request = prepare_transaction_request(&parse(prepare_json)?)?;
@@ -222,6 +232,12 @@ pub fn prepare_transaction_request_js(prepare_json: &str) -> Result<String, JsEr
 /// The command that creates a transaction request, as JSON. Throws unless
 /// the transaction acts as the party alone and the requester's signature on
 /// its hash verifies.
+///
+/// # Errors
+///
+/// Throws when the JSON does not parse, the party fails its checks, the
+/// transaction does not act as the party alone, or the signature does not
+/// verify.
 #[wasm_bindgen(js_name = createTransactionProposalCommand)]
 pub fn create_transaction_proposal_command_js(new_json: &str) -> Result<String, JsError> {
     let command = create_transaction_proposal_command(&parse(new_json)?)?;
@@ -230,6 +246,11 @@ pub fn create_transaction_proposal_command_js(new_json: &str) -> Result<String, 
 
 /// A transaction request read from its created event's arguments, for the
 /// party that `party_json` creates, as JSON.
+///
+/// # Errors
+///
+/// Throws when the JSON does not parse, or the request does not match the
+/// party or its own transaction.
 #[wasm_bindgen(js_name = parseTransactionProposal)]
 pub fn parse_transaction_proposal_js(
     create_argument_json: &str,
@@ -242,6 +263,11 @@ pub fn parse_transaction_proposal_js(
 
 /// The executeAndWait body for a transaction request, as JSON. Throws unless
 /// enough owner signatures verify.
+///
+/// # Errors
+///
+/// Throws when the JSON does not parse, the request fails its checks, the
+/// submission id is empty, or too few owner signatures verify.
 #[wasm_bindgen(js_name = executeTransactionRequest)]
 pub fn execute_transaction_request_js(
     create_argument_json: &str,
