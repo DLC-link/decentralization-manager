@@ -434,10 +434,19 @@ async fn shared_transaction(
         "The other owner read another request: {read:?}"
     );
     refuse_one_signature(f, signer, proposer, shared, &argument, &hash).await?;
+    // The other owner signs the hash that it read on its own node, as an
+    // independent owner does.
+    let read_hash = hex::decode(&read.hash).context("the request's hash is not hex")?;
+    anyhow::ensure!(
+        read_hash == hash,
+        "The other owner read hash {read} but the proposer's node prepared {prepared}",
+        read = read.hash,
+        prepared = hex::encode(&hash),
+    );
     let choice = ProposalChoice::Sign {
         signer: signer.party.clone(),
         public_key: hex::encode(signer.key.public_key_bytes()),
-        signature: hex::encode(signer.key.sign(&hash)),
+        signature: hex::encode(signer.key.sign(&read_hash)),
     };
     submit_as(f, signer, &proposal_choice_command(&contract_id, &choice)?).await?;
 
