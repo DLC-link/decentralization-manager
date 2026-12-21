@@ -243,14 +243,7 @@ pub fn create_transaction_proposal_command(new: &NewTransactionProposal) -> Resu
             namespace: requester.namespace.clone(),
         });
     }
-    let deadline = match &summary.max_record_time {
-        Some(max_record_time) => max_record_time.clone(),
-        None => {
-            let prepared = parse_time(&summary.preparation_time)
-                .ok_or_else(|| Error::InvalidPreparedTransaction("bad time".to_owned()))?;
-            format_time(prepared + TimeDelta::hours(DEFAULT_PREPARATION_TOLERANCE_HOURS))
-        }
-    };
+    let deadline = format_time(deadline_of(&summary)?);
     let application = new
         .application
         .as_ref()
@@ -272,7 +265,7 @@ pub fn create_transaction_proposal_command(new: &NewTransactionProposal) -> Resu
     let completes = plan.signing_threshold <= 1;
     let arguments = RequestArguments {
         requester: requester.party_id.clone(),
-        request_id: format!("{REQUEST_ID_PREFIX}{hash}"),
+        request_id: request_id_of(&hash),
         signers: plan.owners.iter().map(signer_of).collect(),
         supervisor: None,
         party_id: plan.party_id.clone(),
@@ -305,9 +298,11 @@ pub fn create_transaction_proposal_command(new: &NewTransactionProposal) -> Resu
 /// The request must be for that party, with its owners as the signers and
 /// its signing threshold as the completion rule. Its transaction must act
 /// as the party alone, on the request's synchronizer, with the preparation
-/// time and max record time that the request states. The signatures are
-/// not verified here: [`execute_transaction_request`] uses only those that
-/// verify against the hash.
+/// time and max record time that the request states. Its id and its
+/// deadline must be the ones that [`create_transaction_proposal_command`]
+/// derives from the transaction. The signatures are not verified here:
+/// [`execute_transaction_request`] uses only those that verify against the
+/// hash.
 ///
 /// # Errors
 ///
@@ -357,8 +352,15 @@ pub fn parse_transaction_proposal(
     ) {
         return Err(invalid("its max record time is not the transaction's"));
     }
+    let hash = hash_hex(&prepared)?;
+    if arguments.request_id != request_id_of(&hash) {
+        return Err(invalid("its request id is not the transaction's"));
+    }
+    if parse_time(&arguments.deadline) != Some(deadline_of(&summary)?) {
+        return Err(invalid("its deadline is not the transaction's"));
+    }
     Ok(TransactionProposal {
-        hash: hash_hex(&prepared)?,
+        hash,
         signatures: owner_signatures(&arguments, &plan)?,
         rejections: owner_rejections(&arguments, &plan)?,
         requester: arguments.requester,
@@ -450,6 +452,22 @@ fn check_prepared(
         });
     }
     Ok(summary)
+}
+
+fn request_id_of(hash: &str) -> String {
+    format!("{REQUEST_ID_PREFIX}{hash}")
+}
+
+/// The request's deadline: the transaction's max record time, or Canton's
+/// default preparation time tolerance after its preparation.
+fn deadline_of(summary: &PreparedSummary) -> Result<DateTime<Utc>, Error> {
+    let bad_time = || Error::InvalidPreparedTransaction("a time is not RFC 3339".to_owned());
+    match &summary.max_record_time {
+        Some(max_record_time) => parse_time(max_record_time).ok_or_else(bad_time),
+        None => parse_time(&summary.preparation_time)
+            .map(|prepared| prepared + TimeDelta::hours(DEFAULT_PREPARATION_TOLERANCE_HOURS))
+            .ok_or_else(bad_time),
+    }
 }
 
 fn hash_hex(prepared: &PreparedTransaction) -> Result<String, Error> {
@@ -827,6 +845,11 @@ mod tests {
             ),
             ("/signatures/0/signature/signedBy", json!("1220ff")),
             ("/rejectedKeys", json!(["1220ff"])),
+            (
+                "/requestId",
+                json!(format!("decman-tx-{}", hex::encode([8_u8; 32]))),
+            ),
+            ("/deadline", json!("2026-12-18T11:00:01Z")),
         ];
         let arguments = create_arguments(&new_proposal(Some(PREPARED_AT + HOUR)));
         for (pointer, value) in changes {
@@ -838,6 +861,41 @@ mod tests {
         let mut other = party();
         other.signing_threshold = 3;
         assert!(parse_transaction_proposal(&arguments, &other).is_err());
+    }
+
+    /// The deadline compares as an instant, for both of the builder's rules.
+    #[test]
+    fn the_deadline_must_be_the_one_the_transaction_gives() {
+        let cases = [
+            // The max record time.
+            (
+                Some(PREPARED_AT + HOUR),
+                "2026-12-18T11:00:00Z",
+                ["2026-12-18T12:00:00Z", "2026-12-19T10:00:00Z"],
+            ),
+            // A day after the preparation.
+            (
+                None,
+                "2026-12-19T12:00:00+02:00",
+                ["2026-12-18T11:00:00Z", "9999-12-31T23:59:59Z"],
+            ),
+        ];
+        for (max_record_time, same_instant, others) in cases {
+            let mut arguments = create_arguments(&new_proposal(max_record_time));
+            arguments["deadline"] = json!(same_instant);
+            let proposal = parse_transaction_proposal(&arguments, &party());
+            assert!(proposal.is_ok(), "{same_instant} gave {proposal:?}");
+            for other in others.into_iter().chain(["not a time"]) {
+                arguments["deadline"] = json!(other);
+                assert!(
+                    matches!(
+                        parse_transaction_proposal(&arguments, &party()),
+                        Err(Error::InvalidProposalContract(_))
+                    ),
+                    "{other} must be refused when the max record time is {max_record_time:?}"
+                );
+            }
+        }
     }
 
     #[test]
