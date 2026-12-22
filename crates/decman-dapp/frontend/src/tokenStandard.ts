@@ -68,7 +68,7 @@ export type ReadGaps = {
 export type PartyAssets = {
   holdings: Holding[]
   balances: Balance[]
-  /** Offers to the party, which it can accept. */
+  /** Offers to the party that it can still accept. */
   incoming: TransferOffer[]
   /** Offers from the party, which wait for their receivers. */
   outgoing: TransferOffer[]
@@ -201,6 +201,9 @@ function offerOf({ contractId, view }: ContractView): TransferOffer[] {
   return instrumentId ? [{ contractId, sender, receiver, amount, instrumentId, executeBefore }] : []
 }
 
+/** Whether the ledger still runs the offer's transfer at `now`. It refuses one from `executeBefore` on. */
+const isOpen = (offer: TransferOffer, now: Date) => Date.parse(offer.executeBefore) > now.getTime()
+
 function balancesOf(holdings: Holding[]): Balance[] {
   const totals: { instrumentId: InstrumentId; unlocked: bigint; locked: bigint; holdings: number }[] = []
   for (const h of holdings) {
@@ -249,7 +252,8 @@ export async function assetsOf(owner: Owner, partyId: string, now = new Date()):
   return {
     holdings,
     balances: balancesOf(holdings),
-    incoming: offers.filter((o) => o.receiver === partyId),
+    // An expired offer cannot be accepted, so the party is not offered it.
+    incoming: offers.filter((o) => o.receiver === partyId && isOpen(o, now)),
     outgoing: offers.filter((o) => o.sender === partyId),
     holdingsRead: holdingsRead.gaps,
     offersRead: offersRead.gaps,
@@ -393,6 +397,7 @@ export async function acceptOffer(
 ): Promise<string> {
   const party = partyOf(owner, partyId)
   if (offer.receiver !== partyId) throw new Error('This offer is not to the party.')
+  if (!isOpen(offer, now)) throw new Error('This offer is past its deadline, so the ledger would refuse the accept.')
   const context = await acceptContext(registryFor(offer.instrumentId), offer.contractId)
   const command: LedgerCommand = {
     ExerciseCommand: {

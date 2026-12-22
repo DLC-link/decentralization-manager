@@ -187,7 +187,9 @@ A send and an accept are transaction requests, as above:
   `TransferFactory_Transfer` as the party, with the registry's contracts as
   disclosed contracts.
 - An accept asks the registry for the offer's accept context. The owner's
-  node prepares `TransferInstruction_Accept` as the party.
+  node prepares `TransferInstruction_Accept` as the party. The ledger
+  refuses an accept from the offer's `executeBefore` on. So the dApp lists
+  no offer to the party past that time, and it refuses to accept one.
 
 The dApp keeps one registry for each instrument admin in the browser. It
 reads the admin from the registry's `/registry/metadata/v1/info`.

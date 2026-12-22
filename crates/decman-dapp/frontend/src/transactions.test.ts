@@ -465,9 +465,13 @@ function offer(
   sender: string,
   receiver: string,
   amount: string,
-  { instrumentId = AMULET as object, status = 'TransferPendingReceiverAcceptance' } = {},
+  {
+    instrumentId = AMULET as object,
+    status = 'TransferPendingReceiverAcceptance',
+    executeBefore = '2030-01-01T00:00:00Z',
+  } = {},
 ): TokenContract {
-  const transfer = { sender, receiver, amount, instrumentId, executeBefore: '2030-01-01T00:00:00Z' }
+  const transfer = { sender, receiver, amount, instrumentId, executeBefore }
   return {
     contractId: cid(n),
     interfaceId: `${'55'.repeat(32)}:Splice.Api.Token.TransferInstructionV1:TransferInstruction`,
@@ -874,6 +878,37 @@ describe("a shared party's tokens", { timeout: 20_000 }, () => {
       },
     ])
     expect(current().description).toBe('Accept 100.0 Amulet from alice')
+  })
+
+  test('an expired offer is not offered, and an accept of it is refused', async () => {
+    const { alice } = await sharedParty()
+    await addRegistry(REGISTRY.url, '')
+    const now = new Date()
+    const expired = new Date(now.getTime() - 1_000).toISOString()
+    network.ledger.tokens.push(
+      offer(6, alice.partyId, partyId, '100.0', { executeBefore: expired }),
+      offer(7, alice.partyId, partyId, '5.0'),
+      offer(8, alice.partyId, partyId, '7.0', { executeBefore: now.toISOString() }),
+    )
+    const stale: TransferOffer = {
+      contractId: cid(6),
+      sender: alice.partyId,
+      receiver: partyId,
+      amount: '100.0',
+      instrumentId: AMULET,
+      executeBefore: expired,
+    }
+
+    const assets = await assetsOf(alice, partyId, now)
+
+    expect(assets.incoming.map((o) => o.contractId)).toEqual([cid(7)])
+    for (const executeBefore of [expired, now.toISOString()]) {
+      await expect(acceptOffer(alice, partyId, { ...stale, executeBefore }, now)).rejects.toThrow(
+        'This offer is past its deadline, so the ledger would refuse the accept.',
+      )
+    }
+    expect(registry.calls.filter((c) => c.path.endsWith('/accept'))).toEqual([])
+    expect(prepares()).toEqual([])
   })
 
   // Written by the Gate A test audit from the PR's requirements, not from the code.
