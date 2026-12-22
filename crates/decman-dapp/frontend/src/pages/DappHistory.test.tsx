@@ -26,6 +26,7 @@ beforeEach(async () => {
     lockTab: async () => () => {},
     proposer: NOT_WIRED,
     ownerNode: () => Promise.reject(new Error('These tests read nothing.')),
+    walletNetwork: async () => 'canton:devnet',
     history,
     origin: 'https://decman.example',
   })

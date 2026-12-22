@@ -39,12 +39,13 @@ async function start(withProposer: TransactionProposer): Promise<void> {
     lockTab: async () => () => {},
     proposer: withProposer,
     ownerNode: () => Promise.reject(new Error('These tests read nothing.')),
+    walletNetwork: async () => 'canton:devnet',
     history,
     origin: 'https://decman.example',
   })
   await controller.start()
   wc = { controller, history }
-  await controller.approveConnection(await kit.propose(SDK_NAMESPACES), PARTY, 'canton:devnet')
+  await controller.approveConnection(await kit.propose({}, { optionalNamespaces: SDK_NAMESPACES }), PARTY)
   topic = kit.sessions()[0].topic
 }
 
