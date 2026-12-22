@@ -47,6 +47,13 @@ const PROBE_PARTY_HINT: &str = "decman-dapp-format-probe";
 
 const PARTY_TO_PARTICIPANT: &str = "PartyToParticipant";
 
+/// Canton's names for an Ed25519 key and signature, as the JSON Ledger API
+/// and the signing request contract take them.
+pub(crate) const KEY_FORMAT: &str = "CRYPTO_KEY_FORMAT_DER_X509_SUBJECT_PUBLIC_KEY_INFO";
+pub(crate) const KEY_SPEC: &str = "SIGNING_KEY_SPEC_EC_CURVE25519";
+pub(crate) const SIGNATURE_FORMAT: &str = "SIGNATURE_FORMAT_CONCAT";
+pub(crate) const SIGNING_ALGORITHM: &str = "SIGNING_ALGORITHM_SPEC_ED25519";
+
 /// The transactions that create a party, and the hash every owner signs.
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -295,10 +302,10 @@ pub fn allocation_requests(
             let bytes =
                 hex::decode(signature.signature.trim()).map_err(|_| Error::InvalidSignature)?;
             Ok(json!({
-                "format": "SIGNATURE_FORMAT_CONCAT",
+                "format": SIGNATURE_FORMAT,
                 "signature": STANDARD.encode(bytes),
                 "signedBy": owner.namespace,
-                "signingAlgorithmSpec": "SIGNING_ALGORITHM_SPEC_ED25519",
+                "signingAlgorithmSpec": SIGNING_ALGORITHM,
             }))
         })
         .collect::<Result<Vec<_>, Error>>()?;
@@ -343,9 +350,9 @@ pub fn generate_topology_request(
         "synchronizer": synchronizer_id.trim(),
         "partyHint": PROBE_PARTY_HINT,
         "publicKey": {
-            "format": "CRYPTO_KEY_FORMAT_DER_X509_SUBJECT_PUBLIC_KEY_INFO",
+            "format": KEY_FORMAT,
             "keyData": STANDARD.encode(signing_key.public_key),
-            "keySpec": "SIGNING_KEY_SPEC_EC_CURVE25519",
+            "keySpec": KEY_SPEC,
         },
         "localParticipantObservationOnly": false,
         "otherConfirmingParticipantUids": [],
