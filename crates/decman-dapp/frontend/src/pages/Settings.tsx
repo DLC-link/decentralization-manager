@@ -1,7 +1,8 @@
 import { useId, useState } from 'react'
 
-import { LOCALNET_PARTICIPANTS, LOCALNET_TOKEN } from '../localnet'
-import { addCovalidator, replaceToken, useCovalidators } from '../settings'
+import { partyHint } from '../format'
+import { LOCALNET_PARTICIPANTS, LOCALNET_REGISTRY_URL, LOCALNET_TOKEN } from '../localnet'
+import { addCovalidator, addRegistry, removeRegistry, replaceToken, useCovalidators, useRegistries } from '../settings'
 import { ErrorText, Person, Section, Uid, useAction } from '../ui'
 
 export function Settings() {
@@ -44,7 +45,66 @@ export function Settings() {
         )}
       </Section>
       <AddCovalidator />
+      <Registries />
     </>
+  )
+}
+
+function Registries() {
+  const registries = useRegistries()
+  const [url, setUrl] = useState(LOCALNET_REGISTRY_URL)
+  const [token, setToken] = useState(LOCALNET_TOKEN)
+  const [error, run] = useAction()
+  return (
+    <Section title="Token registries">
+      <p className="hint">
+        A registry serves the contracts that a transfer of its tokens reads. The dApp asks it for them when a shared
+        party sends or accepts tokens. The browser keeps one registry for each instrument admin. Canton Coin's registry
+        is a Splice scan. On the localnet, the default URL reaches it through the app provider's validator.
+      </p>
+      {registries.length > 0 && (
+        <table>
+          <thead>
+            <tr>
+              <th>Instrument admin</th>
+              <th>URL</th>
+              <th />
+            </tr>
+          </thead>
+          <tbody>
+            {registries.map((registry) => (
+              <tr key={registry.id}>
+                <td title={registry.adminId}>{partyHint(registry.adminId)}</td>
+                <td>{registry.url}</td>
+                <td>
+                  <button className="ghost" onClick={() => removeRegistry(registry.id)}>
+                    Remove
+                  </button>
+                </td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      )}
+      <div className="form">
+        <label>
+          Registry URL, which ends before /registry/
+          <input value={url} onChange={(e) => setUrl(e.target.value)} />
+        </label>
+        <label>
+          Token, for test networks only (optional, the localnet token by default)
+          <input type="password" value={token} onChange={(e) => setToken(e.target.value)} autoComplete="off" />
+        </label>
+        <button onClick={() => run(() => addRegistry(url, token))}>Add registry</button>
+      </div>
+      <p className="hint">
+        The dApp reads the instrument admin from the registry when you add it. A registry's server must allow calls from
+        this site, unless it is on the same site. The token is for test networks, where a validator's scan proxy serves
+        the registry. The browser stores the token as plain text. Never paste a validator's credential on a real
+        network.
+      </p>
+      <ErrorText error={error} />
+    </Section>
   )
 }
 

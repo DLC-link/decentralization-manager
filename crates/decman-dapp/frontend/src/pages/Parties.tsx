@@ -3,6 +3,8 @@ import { TOPOLOGY_NOTE, hostStep, hostedByOwnNode, isComplete, proposalsOf, role
 import { useSnapshot, type Proposal } from '../proposalStore'
 import type { Owner } from '../session'
 import { Avatar, Badge, EmptyState, Hex, PartyId, Person, Section, Uid } from '../ui'
+import { PartyAssets } from './PartyAssets'
+import { PartyTransactions, requestsToSign } from './PartyTransactions'
 import { HOST_STEP } from './Proposals'
 
 /** The parties of `owner`: the complete party proposals on the ledger. */
@@ -20,6 +22,7 @@ function HostingBadge({ party, owner }: { party: Proposal; owner: Owner }) {
 
 export function Parties({ owner, onOpenParty }: { owner: Owner; onOpenParty: (partyId: string) => void }) {
   const parties = useParties(owner)
+  const { transactions } = useSnapshot()
   return (
     <Section title="Your parties">
       {parties.length === 0 && (
@@ -30,6 +33,7 @@ export function Parties({ owner, onOpenParty }: { owner: Owner; onOpenParty: (pa
           <button key={party.contractId} className="tile" onClick={() => onOpenParty(party.plan.partyId)}>
             <PartyId value={party.plan.partyId} />
             <HostingBadge party={party} owner={owner} />
+            <ToSign count={requestsToSign(transactions, party.plan.partyId, owner)} />
             <span className="avatars">
               {party.plan.owners.map((o) => (
                 <Avatar key={o.publicKey} name={partyHint(o.partyId)} />
@@ -46,11 +50,25 @@ export function Parties({ owner, onOpenParty }: { owner: Owner; onOpenParty: (pa
   )
 }
 
+function ToSign({ count }: { count: number }) {
+  if (count === 0) return null
+  return <Badge tone="accent">{count === 1 ? '1 request to sign' : `${count} requests to sign`}</Badge>
+}
+
 export function PartyDetail({ owner, partyId }: { owner: Owner; partyId: string }) {
   const party = useParties(owner).find((p) => p.plan.partyId === partyId)
   if (!party) return <EmptyState icon="party">This browser does not know this party.</EmptyState>
-  const { plan } = party
+  return (
+    <>
+      <Overview owner={owner} party={party} />
+      {hostedByOwnNode(party, owner) && <PartyAssets owner={owner} partyId={partyId} />}
+      <PartyTransactions owner={owner} partyId={partyId} />
+    </>
+  )
+}
 
+function Overview({ owner, party }: { owner: Owner; party: Proposal }) {
+  const { plan } = party
   return (
     <Section title="Overview">
       <div className="card-head">
