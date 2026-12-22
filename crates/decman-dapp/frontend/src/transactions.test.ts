@@ -945,6 +945,35 @@ describe("a shared party's tokens", { timeout: 20_000 }, () => {
     expect(prepares()).toEqual([])
   })
 
+  test('an accept request closes when its offer expires, not an hour later', async () => {
+    const { alice, bob } = await sharedParty()
+    await addRegistry(REGISTRY.url, '')
+    const now = new Date()
+    const executeBefore = new Date(now.getTime() + 5 * 60_000).toISOString()
+    network.ledger.tokens.push(
+      offer(6, alice.partyId, partyId, '100.0', { executeBefore }),
+      offer(7, alice.partyId, partyId, '5.0'),
+    )
+    const { incoming } = await assetsOf(alice, partyId, now)
+
+    // An offer that outlives the request leaves the request its usual hour.
+    const later = await acceptOffer(alice, partyId, incoming[1], now)
+    const byId = (requestId: string) => getSnapshot().transactions.find((t) => t.requestId === requestId)
+    expect(Date.parse(byId(later)?.deadline ?? '')).toBe(now.getTime() + TRANSACTION_LIFETIME_MS)
+    const soon = await acceptOffer(alice, partyId, incoming[0], now)
+
+    expect(Date.parse(byId(soon)?.deadline ?? '')).toBe(Date.parse(executeBefore))
+    expect(transactionOutcome(soon)).toEqual({ state: 'signing', signed: 1, threshold: 2 })
+    vi.useFakeTimers({ toFake: ['Date'] })
+    vi.setSystemTime(Date.parse(executeBefore))
+    expect(transactionOutcome(soon)).toEqual({ state: 'expired' })
+    expect(transactionOutcome(later).state).toBe('signing')
+    select('bob')
+    const request = byId(soon)
+    if (!request) throw new Error('The accept request is missing.')
+    await expect(signTransaction(request, bob)).rejects.toThrow('The deadline has passed. Only Close is left.')
+  })
+
   // Written by the Gate A test audit from the PR's requirements, not from the code.
   describe('Gate A: requirement checks', () => {
     const factoryCalls = () => registry.calls.filter((c) => c.path.endsWith('/transfer-factory'))

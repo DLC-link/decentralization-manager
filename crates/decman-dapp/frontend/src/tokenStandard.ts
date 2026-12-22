@@ -415,7 +415,10 @@ export async function acceptOffer(
       choiceArgument: { extraArgs: extraArgs(context.choiceContextData) },
     },
   }
-  const prepared = await prepareAsParty(owner, partyId, [command], disclosed(context, party.synchronizerId), now)
+  // The owners must run the accept before the offer expires, so the request closes then.
+  const disclosedContracts = disclosed(context, party.synchronizerId)
+  const runBefore = new Date(offer.executeBefore)
+  const prepared = await prepareAsParty(owner, partyId, [command], disclosedContracts, now, runBefore)
   const description = `Accept ${showAmount(offer.amount)} ${instrumentName(offer.instrumentId)} from ${shortUid(offer.sender)}`
   return proposeTransaction(owner, partyId, prepared, { description, application: APPLICATION })
 }

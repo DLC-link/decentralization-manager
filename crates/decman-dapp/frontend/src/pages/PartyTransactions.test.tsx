@@ -87,7 +87,7 @@ async function logInTab(who: Who): Promise<Owner> {
  * Alice and Bob create a 2-of-2 party, and Alice proposes a transfer as the
  * party. Bob's account is selected and the tab shows what Bob sees.
  */
-async function proposedTransfer(note?: string): Promise<{ alice: Owner; bob: Owner }> {
+async function proposedTransfer(note?: string, runBefore?: Date): Promise<{ alice: Owner; bob: Owner }> {
   const alice = await logInTab('alice')
   const bob = await logInTab('bob')
   const proposal: PartyProposal = {
@@ -111,7 +111,7 @@ async function proposedTransfer(note?: string): Promise<{ alice: Owner; bob: Own
   partyId = plan.partyId
   network.signing.set(partyId, { keys: [accounts.alice.publicKey, accounts.bob.publicKey], threshold: 2 })
   select('alice')
-  const prepared = await prepareAsParty(alice, partyId, [TRANSFER])
+  const prepared = await prepareAsParty(alice, partyId, [TRANSFER], [], new Date(), runBefore)
   await proposeTransaction(alice, partyId, prepared, { description: 'Pay 10 CC to the vendor', note })
   await readAs('bob', bob)
   return { alice, bob }
@@ -266,6 +266,22 @@ describe('the transaction request cards', { timeout: 20_000 }, () => {
       (r) => (r.params as { messageType?: string } | undefined)?.messageType === 'canton-prepared-transaction',
     )
     expect(prompts).toHaveLength(2)
+  })
+
+  test('a transaction that must run sooner closes its card at that time', async () => {
+    const runBefore = new Date(Date.now() + 5 * 60_000)
+    const { bob } = await proposedTransfer(undefined, runBefore)
+    const { rerender } = render(<PartyTransactions owner={bob} partyId={partyId} />)
+
+    expect(screen.getByText(`Open until ${runBefore.toLocaleString()}`)).toBeTruthy()
+    expect(buttonNames()).toEqual(['Sign in your wallet', 'Reject'])
+
+    vi.useFakeTimers({ toFake: ['Date'] })
+    vi.setSystemTime(runBefore)
+    rerender(<PartyTransactions owner={bob} partyId={partyId} />)
+
+    expect(screen.getByText('Expired')).toBeTruthy()
+    expect(buttonNames()).toEqual(['Close'])
   })
 
   test('two copies of one request show as two cards', async () => {

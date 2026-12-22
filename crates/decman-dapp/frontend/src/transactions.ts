@@ -119,8 +119,10 @@ export function transactionOutcome(requestId: string): TransactionOutcome {
 /**
  * Asks the owner's node to prepare `commands` as the party alone, with
  * scheme V3 and a max record time `TRANSACTION_LIFETIME_MS` from now.
- * `disclosedContracts` are contracts that the party cannot see, such as a
- * registry's, in the JSON Ledger API's shape.
+ * `runBefore` brings the max record time forward, for a transaction that
+ * the ledger refuses after that time. The request's deadline is the max
+ * record time. `disclosedContracts` are contracts that the party cannot
+ * see, such as a registry's, in the JSON Ledger API's shape.
  */
 export async function prepareAsParty(
   owner: Owner,
@@ -128,15 +130,17 @@ export async function prepareAsParty(
   commands: LedgerCommand[],
   disclosedContracts: RequestBody[] = [],
   now = new Date(),
+  runBefore?: Date,
 ): Promise<PreparedTransaction> {
   partyOf(owner, partyId)
   const { extension } = await ownerWallet(owner, { connect: true })
+  const lifetimeEnd = now.getTime() + TRANSACTION_LIFETIME_MS
   const request = prepareTransactionRequest({
     partyId,
     commandId: `decman-dapp-${crypto.randomUUID()}`,
     commands,
     disclosedContracts,
-    maxRecordTime: new Date(now.getTime() + TRANSACTION_LIFETIME_MS).toISOString(),
+    maxRecordTime: new Date(Math.min(lifetimeEnd, runBefore?.getTime() ?? lifetimeEnd)).toISOString(),
   })
   const answer = (await ledger.prepareSubmission(
     ledger.throughWallet(extension),

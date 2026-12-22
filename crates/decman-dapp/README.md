@@ -193,7 +193,9 @@ A send and an accept are transaction requests, as above:
 - An accept asks the registry for the offer's accept context. The owner's
   node prepares `TransferInstruction_Accept` as the party. The ledger
   refuses an accept from the offer's `executeBefore` on. So the dApp lists
-  no offer to the party past that time, and it refuses to accept one.
+  no offer to the party past that time, and it refuses to accept one. An
+  accept request closes at the offer's `executeBefore` when that comes
+  before the request's usual hour.
 
 The dApp keeps one registry for each instrument admin in the browser. It
 reads the admin from the registry's `/registry/metadata/v1/info`.
@@ -219,7 +221,9 @@ network. Use a registry that answers without a token there.
 `frontend/src/transactions.ts` holds the entry points for other code:
 
 - `prepareAsParty(owner, partyId, commands, disclosedContracts)` prepares a
-  transaction as the party.
+  transaction as the party. An optional `runBefore` brings the request's
+  deadline forward, for a transaction that the ledger refuses after that
+  time.
 - `proposeTransaction(owner, partyId, prepared, details)` signs it as the
   owner, creates the request and returns its request id. `details` holds
   the one-line summary, the proposer's note and the application.
