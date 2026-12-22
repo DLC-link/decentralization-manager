@@ -341,10 +341,13 @@ describe('reads', () => {
       body: { eventFormat: { filtersByParty: { [PARTY]: {} } }, activeAtOffset: 0 },
     })
 
-    expect(kit.answerTo(id)).toMatchObject({
-      error: { code: -32603, message: expect.stringContaining('does not allow this ledger read') },
+    expect(kit.answerTo(id)).toEqual({
+      id,
+      jsonrpc: '2.0',
+      error: { code: 4100, message: "The owner's wallet refused the read." },
     })
     expect(node.requests).toEqual([])
+    expect(controller.getState().notice).toContain('does not allow this ledger read')
   })
 
   test("reads the party's contracts through the owner's wallet when its key signs for the party", async () => {
@@ -382,15 +385,45 @@ describe('reads', () => {
     })
   })
 
-  test("answers -32603 with the wallet's reason when the owner's wallet is not connected", async () => {
+  test("passes on the wallet's 4100 without the wallet's text when the owner's wallet is not connected", async () => {
     const topic = await connect()
     wallet.connected = false
     const id = await kit.request(topic, 'canton_ledgerApi', { requestMethod: 'get', resource: '/v2/state/ledger-end' })
 
-    expect(kit.answerTo(id)).toMatchObject({
-      error: { code: -32603, message: expect.stringContaining('Not connected') },
-    })
+    expect(kit.answerTo(id)).toMatchObject({ error: { code: 4100, message: "The owner's wallet refused the read." } })
+    expect(JSON.stringify(kit.answerTo(id))).not.toContain('Test Wallet')
     expect(node.requests).toEqual([])
+    // Only the owner sees the wallet's own text.
+    expect(controller.getState().notice).toContain('Not connected')
+  })
+
+  test("answers a fixed text when the owner's wallet cannot be reached, and tells only the owner", async () => {
+    const reason =
+      'Test Wallet has another account selected. Select the account with key fingerprint 1220a1a1a1a1…a1a1a1a1 in Test Wallet and try again.'
+    await controller.stop()
+    controller = newController({ ownerNode: () => Promise.reject(new Error(reason)) })
+    await controller.start()
+    const topic = await connect()
+    const id = await kit.request(topic, 'canton_ledgerApi', { requestMethod: 'get', resource: '/v2/state/ledger-end' })
+
+    expect(kit.answerTo(id)).toEqual({
+      id,
+      jsonrpc: '2.0',
+      error: { code: -32603, message: "The owner's wallet cannot read the ledger now. Try again later." },
+    })
+    expect(controller.getState().notice).toBe(`A connected dApp could not read the ledger. ${reason}`)
+  })
+
+  test("passes on the node's refusal with -32602 and the node's own code and cause only", async () => {
+    const topic = await connect()
+    const id = await kit.request(topic, 'canton_ledgerApi', { requestMethod: 'get', resource: '/v2/version' })
+
+    expect(kit.answerTo(id)).toEqual({
+      id,
+      jsonrpc: '2.0',
+      error: { code: -32602, message: "The owner's node refused the read. NOT_FOUND: No route for GET /v2/version." },
+    })
+    expect(controller.getState().notice).toBeNull()
   })
 
   test("refuses a read as another party, and the owner's node never sees it", async () => {

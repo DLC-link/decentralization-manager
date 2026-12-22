@@ -44,12 +44,21 @@ export class LedgerError extends Error {
   readonly isRefusal: boolean
   /** The HTTP status of a direct call. */
   readonly status?: number
+  /** The wallet's own error, for a call through a wallet: its JSON-RPC code and its data, if any. */
+  readonly wallet?: { code: number; data: unknown }
 
-  constructor(message: string, answer: unknown, isRefusal: boolean, status?: number) {
+  constructor(
+    message: string,
+    answer: unknown,
+    isRefusal: boolean,
+    status?: number,
+    wallet?: { code: number; data: unknown },
+  ) {
     super(message)
     this.answer = answer
     this.isRefusal = isRefusal
     this.status = status
+    this.wallet = wallet
   }
 }
 
@@ -102,6 +111,8 @@ export function throughWallet(extension: WalletExtension): Route {
         `${method} ${path} through ${extension.name} failed: ${participantError(JSON.stringify(answer))}`,
         answer,
         DEFINITE_WALLET_CODES.has(error.code),
+        undefined,
+        { code: error.code, data: error.data },
       )
     }
   }
