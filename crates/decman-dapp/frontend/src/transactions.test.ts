@@ -442,6 +442,12 @@ const ACCEPT_CONTEXT = { values: { 'expire-lock': { tag: 'AV_Bool', value: true 
 
 const cid = (n: number) => `00${n.toString(16).padStart(66, '0')}`
 
+/** A party id with the start and the end of its namespace. */
+function shortened(partyId: string): string {
+  const [name, namespace] = partyId.split('::')
+  return `${name}::${namespace.slice(0, 12)}…${namespace.slice(-8)}`
+}
+
 /** A holding. `locked` true gives it a lock with no expiry, and an object sets the lock's expiry. */
 function holding(
   n: number,
@@ -616,7 +622,7 @@ describe("a shared party's tokens", { timeout: 20_000 }, () => {
     expect(prepared.disclosedContracts).toEqual([
       { ...RULES, createdEventBlob: 'cnVsZXM=', synchronizerId: network.synchronizerId },
     ])
-    expect(current().description).toBe('Send 10.0 Amulet to bob')
+    expect(current().description).toBe(`Send 10.0 Amulet of DSO::1220d5d5d5d5…d5d5d5d5 to ${shortened(bob.partyId)}`)
     expect(current().application).toEqual({ name: 'DecMan dApp', url: null })
 
     select('bob')
@@ -877,7 +883,9 @@ describe("a shared party's tokens", { timeout: 20_000 }, () => {
         },
       },
     ])
-    expect(current().description).toBe('Accept 100.0 Amulet from alice')
+    expect(current().description).toBe(
+      `Accept 100.0 Amulet of DSO::1220d5d5d5d5…d5d5d5d5 from ${shortened(alice.partyId)}`,
+    )
   })
 
   test('an expired offer is not offered, and an accept of it is refused', async () => {

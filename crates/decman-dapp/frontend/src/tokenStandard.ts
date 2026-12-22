@@ -4,7 +4,7 @@
 // the party, and the owners sign it as any other request of the party.
 // Canton Coin and other tokens differ only in their registry.
 import type { LedgerCommand, RequestBody } from './checks'
-import { partyHint } from './format'
+import { shortUid } from './format'
 import * as ledger from './ledger'
 import { ownerWallet } from './onboarding'
 import { acceptContext, transferFactory, type ChoiceContext } from './registry'
@@ -303,6 +303,14 @@ function disclosed({ disclosedContracts }: ChoiceContext, synchronizerId: string
   }))
 }
 
+/**
+ * An instrument in a request's description: its id and its admin. Any
+ * admin can name an instrument "Amulet", and any party can take the hint
+ * "bob", so a description names both parties and admins with their
+ * namespace.
+ */
+const instrumentName = ({ id, admin }: InstrumentId) => `${id} of ${shortUid(admin)}`
+
 function registryFor(instrumentId: InstrumentId) {
   const registry = registryOf(instrumentId.admin)
   if (!registry) {
@@ -384,7 +392,7 @@ export async function sendFromParty(
     now,
   )
   const description =
-    send.description?.trim() || `Send ${transfer.amount} ${send.instrumentId.id} to ${partyHint(receiver)}`
+    send.description?.trim() || `Send ${transfer.amount} ${instrumentName(send.instrumentId)} to ${shortUid(receiver)}`
   return proposeTransaction(owner, partyId, prepared, { description, application: APPLICATION })
 }
 
@@ -408,6 +416,6 @@ export async function acceptOffer(
     },
   }
   const prepared = await prepareAsParty(owner, partyId, [command], disclosed(context, party.synchronizerId), now)
-  const description = `Accept ${showAmount(offer.amount)} ${offer.instrumentId.id} from ${partyHint(offer.sender)}`
+  const description = `Accept ${showAmount(offer.amount)} ${instrumentName(offer.instrumentId)} from ${shortUid(offer.sender)}`
   return proposeTransaction(owner, partyId, prepared, { description, application: APPLICATION })
 }
