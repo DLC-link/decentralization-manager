@@ -276,9 +276,11 @@ configured. Everything else works, and the build leaves WalletConnect out.
    starts with `wc:`.
 3. On **Connected dApps**, paste the URI and press **Pair**.
 4. Review the request: the dApp's name, URL and icon, what WalletConnect's
-   Verify API says about its domain, the networks and the methods it asks for.
-   Choose the party to offer and the network, then press **Approve**, or
-   press **Reject**. A dApp that requires a network gets only that network.
+   Verify API says about its domain, the network and the methods it asks for.
+   Choose the party to offer, then press **Approve**, or press **Reject**.
+   The DecMan dApp offers the party only on your wallet's network, because
+   your node hosts the party there. A dApp that does not ask for that
+   network, or that requires another one, is refused at once.
    If the party that you chose leaves your parties, choose a party again.
    Until then, **Approve** stays off, even if that party comes back.
 5. The dApp now lists the party as its account. **Disconnect** ends the
@@ -303,12 +305,21 @@ WalletConnect does not start, and the page says why.
 | `canton_prepareSignExecute`  | Waits for your review. This build cannot propose it yet       |
 | `canton_signMessage`         | Refuses: the party has no single key that could sign          |
 
-The party has several keys, so its account has an empty `publicKey`.
+The party has several keys, so its account has an empty `publicKey`. The
+refusal of `canton_signMessage` also stops the SDK's Sign-In-With-Canton. A
+dApp that signs users in that way cannot log in a party with several owners.
 
 `canton_ledgerApi` takes only reads, and every read must name the connected
-party and no other. The DecMan dApp refuses commands, reads for any party and
-query parameters. Your wallet sends the read with your rights, and may refuse
-a read as a party other than your own.
+party and no other. A read may hold only the fields that Canton documents for
+it. The DecMan dApp refuses commands, reads for any party, unknown fields and
+query parameters, and it writes each refused read to the dApp history. Your
+wallet sends the read with your rights, and may refuse a read as a party
+other than your own. A connection may have 4 reads running at once.
+
+An answer may have at most 90,000 characters, because the relay refuses
+larger messages. A read of many holdings can pass that limit. The DecMan dApp
+and the BitSafe wallet both refuse paging, so such a read fails with -32603.
+Issue #766, a run with a real dApp, checks whether this matters.
 
 A transaction acts as the connected party only. The DecMan dApp refuses an
 `actAs` or `readAs` that names another party.
