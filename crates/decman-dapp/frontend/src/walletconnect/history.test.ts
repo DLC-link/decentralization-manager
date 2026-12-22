@@ -43,6 +43,16 @@ test('drops the oldest finished entries, never a proposal that waits for the own
   expect(history.list()[0].summary).toBe(`refused ${HISTORY_LIMIT + 4}`)
 })
 
+test("drops a dApp's refused requests before the owner's other records", () => {
+  const history = new History('alice::1220aa')
+  history.add(entry('executed', 'paid'))
+  history.add(entry('connected', 'connection'))
+  for (let i = 0; i < HISTORY_LIMIT + 50; i += 1) history.add(entry('refused', `refused ${i}`))
+
+  expect(history.list()).toHaveLength(HISTORY_LIMIT)
+  expect(history.list().filter((e) => e.status !== 'refused').map((e) => e.summary)).toEqual(['connection', 'paid'])
+})
+
 test('keeps only short texts and the name and URL of a dApp', () => {
   const history = new History('alice::1220aa')
   const dapp = { name: 'n'.repeat(1_000), url: `https://a.example/${'u'.repeat(1_000)}`, description: 'd'.repeat(1_000) }

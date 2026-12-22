@@ -42,9 +42,11 @@ export type HistoryEntry = {
 
 /**
  * The history keeps this many entries. It is a soft bound. Past it, the
- * oldest settled entries go first, also when a proposal settles. A proposal
- * that waits for the owners always stays, because the dApp still needs its
- * outcome. So the history grows past the bound while more proposals wait.
+ * oldest refused requests go first, then the oldest other settled entries,
+ * also when a proposal settles. So a dApp's refused calls cannot push out the
+ * owner's other records. A proposal that waits for the owners always stays,
+ * because the dApp still needs its outcome. So the history grows past the
+ * bound while more proposals wait.
  */
 export const HISTORY_LIMIT = 200
 
@@ -61,10 +63,12 @@ function trim(entries: HistoryEntry[]): HistoryEntry[] {
   let excess = entries.length - HISTORY_LIMIT
   if (excess <= 0) return entries
   const kept = [...entries]
-  for (let i = kept.length - 1; i >= 0 && excess > 0; i -= 1) {
-    if (!mustKeep(kept[i])) {
-      kept.splice(i, 1)
-      excess -= 1
+  for (const mayGo of [(e: HistoryEntry) => e.status === 'refused', (e: HistoryEntry) => !mustKeep(e)]) {
+    for (let i = kept.length - 1; i >= 0 && excess > 0; i -= 1) {
+      if (mayGo(kept[i])) {
+        kept.splice(i, 1)
+        excess -= 1
+      }
     }
   }
   return kept
