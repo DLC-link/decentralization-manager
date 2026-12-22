@@ -143,9 +143,13 @@ function RequestCard({ request, owner, hosted }: { request: TransactionRequest; 
           <Badge tone={tone}>{label}</Badge>
         </span>
       </div>
+      <p className="hint">
+        The dApp does not check this summary{note !== null && ' or the note'} against the transaction. Your wallet shows
+        what you sign.
+      </p>
       {note !== null && (
         <p className="detail">
-          <span className="muted">Note from the proposer, which the dApp does not check:</span> {note}
+          <span className="muted">Note from the proposer:</span> {note}
         </p>
       )}
       <div className="chips">

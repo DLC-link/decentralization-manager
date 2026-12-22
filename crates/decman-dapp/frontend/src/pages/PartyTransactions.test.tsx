@@ -161,17 +161,26 @@ describe('the transaction request cards', { timeout: 20_000 }, () => {
 
     render(<PartyTransactions owner={bob} partyId={partyId} />)
 
-    expect(screen.getByRole('heading', { level: 3 }).textContent).toBe('Pay 10 CC to the vendor')
-    const note = screen.getByText(/^Note from the proposer/).closest('p')
-    expect(note?.textContent).toBe('Note from the proposer, which the dApp does not check: Pay the March invoice')
+    const title = screen.getByRole('heading', { level: 3 })
+    expect(title.textContent).toBe('Pay 10 CC to the vendor')
+    // Neither the summary nor the note is checked, and the card says so under the title.
+    const paragraphs = Array.from(title.closest('article')?.querySelectorAll('p') ?? []).map((p) => p.textContent)
+    expect(paragraphs.slice(0, 2)).toEqual([
+      'The dApp does not check this summary or the note against the transaction. Your wallet shows what you sign.',
+      'Note from the proposer: Pay the March invoice',
+    ])
   })
 
-  test('a request without a note shows no note', async () => {
+  test('a request without a note shows no note, and still says that the summary is unchecked', async () => {
     const { bob } = await proposedTransfer()
 
     render(<PartyTransactions owner={bob} partyId={partyId} />)
 
-    expect(screen.getByRole('heading', { level: 3 }).textContent).toBe('Pay 10 CC to the vendor')
+    const title = screen.getByRole('heading', { level: 3 })
+    expect(title.textContent).toBe('Pay 10 CC to the vendor')
+    expect(title.closest('article')?.querySelector('p')?.textContent).toBe(
+      'The dApp does not check this summary against the transaction. Your wallet shows what you sign.',
+    )
     expect(screen.queryByText(/^Note from the proposer/)).toBeNull()
   })
 

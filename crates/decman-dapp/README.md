@@ -155,14 +155,16 @@ A shared party acts through a `SigningRequest` contract with a
 A party's page lists its open requests. Each card shows the request's
 summary as its title, the hash that every owner signs and each owner's
 signature. A proposer can add a note. The card shows the note after the
-summary, labelled as the proposer's note, because the dApp does not check it
-against the transaction. A note never takes the summary's place. The buttons
-sign, reject, withdraw, run and close a request, as each owner's turn
-allows. Past its deadline a request only closes, even with enough
-signatures, because the node refuses the transaction after its max record
-time. The page also lists the transactions that this tab ran, with their
-update ids. The party's tile counts the requests that the owner has not
-signed yet.
+summary, and a note never takes the summary's place. The dApp checks neither
+the summary nor the note against the transaction, because another client can
+write any summary. The card says so under its title, and the owner's wallet
+shows what the owner signs. Issue #762 tracks a summary that the dApp
+decodes from the transaction. The buttons sign, reject, withdraw, run and
+close a request, as each owner's turn allows. Past its deadline a request
+only closes, even with enough signatures, because the node refuses the
+transaction after its max record time. The page also lists the transactions
+that this tab ran, with their update ids. The party's tile counts the
+requests that the owner has not signed yet.
 
 ### Holdings and sends of a shared party
 
