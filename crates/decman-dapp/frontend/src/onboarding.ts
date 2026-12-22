@@ -14,6 +14,7 @@ import {
   planParty,
   proposalChoiceCommand,
   topologyVersionOfGenerated,
+  type AllocateRefusal,
   type AllocationRequests,
   type LedgerCommand,
   type Onboarding,
@@ -56,6 +57,17 @@ import {
 // participant's own text says what Canton found.
 const NAMESPACE_CONFLICT =
   "These owners' namespace already exists with a different definition, for example another namespace threshold."
+
+// Canton refuses an allocation by a user without the rights, or past its
+// quota, with a redacted PERMISSION_DENIED. Its text names no cause.
+const NOT_PERMITTED =
+  "Your user on your node may not allocate this party. A user without admin rights may allocate only as many parties as the node's max-self-allocated-parties setting allows. Its default is 0. Ask your node's operator for the rights or a higher limit."
+
+/** What the page adds to a refusal's own text, for the refusals that the dApp can explain. */
+const EXPLAINED_REFUSALS: Partial<Record<AllocateRefusal, string>> = {
+  namespaceConflict: NAMESPACE_CONFLICT,
+  notPermitted: NOT_PERMITTED,
+}
 
 /** Shown on every party page, since the dApp reads no topology yet. */
 export const TOPOLOGY_NOTE =
@@ -492,7 +504,8 @@ async function submit(
         return
       }
       const said = failureText(error)
-      const detail = refusal === 'namespaceConflict' ? `${NAMESPACE_CONFLICT}\nThe participant said: ${said}` : said
+      const explained = EXPLAINED_REFUSALS[refusal]
+      const detail = explained ? `${explained}\nThe participant said: ${said}` : said
       report(from, proposal, participant, { step: 'failed', detail })
       return
     }

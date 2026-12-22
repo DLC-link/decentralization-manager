@@ -919,6 +919,35 @@ describe('hosting', { timeout: 20_000 }, () => {
     expect(hostDetail(current(), nodes.bob.participantId)).toBe('Says the party already exists.')
   })
 
+  test("a node that refuses the owner's user the allocation says why, and waits for Try again", async () => {
+    const { bob } = await signedByBoth()
+    // Canton's answer to a user past its quota: a PERMISSION_DENIED with its details redacted.
+    nodes.bob.allocateRefusals.push(
+      new LedgerRefusal(403, {
+        code: 'NA',
+        cause: 'A security-sensitive error has been received',
+        correlationId: null,
+        traceId: '5c7b2f0e8d3a41f69b2c4e1a7d6f8e90',
+        context: {},
+        resources: [],
+        errorCategory: -1,
+        grpcCodeValue: 7,
+        retryInfo: null,
+        definiteAnswer: null,
+      }),
+    )
+
+    expect(await pollLedger(bob)).toBeNull()
+    await pollLedger(bob)
+
+    expect(allocations(nodes.bob)).toHaveLength(1)
+    expect(hostStep(current(), nodes.bob.participantId, bob)).toBe('failed')
+    expect(hostDetail(current(), nodes.bob.participantId)).toBe(
+      "Your user on your node may not allocate this party. A user without admin rights may allocate only as many parties as the node's max-self-allocated-parties setting allows. Its default is 0. Ask your node's operator for the rights or a higher limit.\n" +
+        'The participant said: POST /v2/parties/external/allocate through Test Wallet failed: NA: A security-sensitive error has been received',
+    )
+  })
+
   test('a refused submission waits for Try again', async () => {
     const { bob } = await signedByBoth()
     nodes.bob.allocateRefusals.push(new LedgerRefusal(400, { code: 'INVALID_ARGUMENT', cause: 'No.' }))

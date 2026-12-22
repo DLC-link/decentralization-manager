@@ -47,6 +47,10 @@ const PROBE_PARTY_HINT: &str = "decman-dapp-format-probe";
 
 const PARTY_TO_PARTICIPANT: &str = "PartyToParticipant";
 
+/// The gRPC status `PERMISSION_DENIED`, as the JSON Ledger API's
+/// `grpcCodeValue` carries it.
+const GRPC_PERMISSION_DENIED: i64 = 7;
+
 /// Canton's names for an Ed25519 key and signature, as the JSON Ledger API
 /// and the signing request contract take them.
 pub(crate) const KEY_FORMAT: &str = "CRYPTO_KEY_FORMAT_DER_X509_SUBJECT_PUBLIC_KEY_INFO";
@@ -109,6 +113,9 @@ pub enum AllocateRefusal {
     /// The owners' shared namespace already has a definition with another
     /// threshold.
     NamespaceConflict,
+    /// The participant's user may not allocate the party: it lacks the
+    /// rights, or its quota of self-allocated parties is used up.
+    NotPermitted,
     /// Any other refusal.
     Other,
 }
@@ -408,6 +415,12 @@ pub fn topology_format_of_generated(response: &Value) -> Result<TopologyFormat, 
 /// and "...", so the phrases are matched with the name and that prefix.
 /// A namespace definition at serial 1 that differs from the existing one
 /// fails with `TOPOLOGY_SERIAL_MISMATCH`, which also arrives as text.
+///
+/// A user without the rights to allocate, or past its quota of
+/// self-allocated parties, gets `PERMISSION_DENIED`. Canton redacts that
+/// error's details, so the JSON Ledger API answers with code "NA", a generic
+/// cause and only the gRPC status: `grpcCodeValue` 7. That status is what
+/// identifies it.
 pub fn allocate_refusal(answer: &Value, party_id: &str) -> AllocateRefusal {
     let text = ["code", "cause"]
         .iter()
@@ -424,6 +437,9 @@ pub fn allocate_refusal(answer: &Value, party_id: &str) -> AllocateRefusal {
         text.contains("already exists on synchronizer") || text.contains("is already allocated");
     if names_the_party && says_it_exists {
         return AllocateRefusal::PartyExists;
+    }
+    if answer.get("grpcCodeValue").and_then(Value::as_i64) == Some(GRPC_PERMISSION_DENIED) {
+        return AllocateRefusal::NotPermitted;
     }
     // Canton's SerialMismatch answer carries only the two serials and no
     // mapping name, so the dApp cannot narrow it to one mapping. The design
@@ -1238,10 +1254,56 @@ mod tests {
         );
     }
 
+    /// The whole answer of Canton 3.7's JSON Ledger API when the user's quota
+    /// of self-allocated parties is used up. Canton raises
+    /// `AuthorizationChecksErrors.PermissionDenied`, whose category redacts
+    /// the details. The JSON Ledger API decodes the redacted status into code
+    /// "NA", a generic cause, no category, and the gRPC status alone.
+    #[test]
+    fn a_redacted_permission_refusal_is_not_permitted() {
+        let quota = json!({
+            "code": "NA",
+            "cause": "A security-sensitive error has been received",
+            "correlationId": null,
+            "traceId": "5c7b2f0e8d3a41f69b2c4e1a7d6f8e90",
+            "context": {},
+            "resources": [],
+            "errorCategory": -1,
+            "grpcCodeValue": 7,
+            "retryInfo": null,
+            "definiteAnswer": null,
+        });
+        assert_eq!(
+            allocate_refusal(&quota, PARTY),
+            AllocateRefusal::NotPermitted
+        );
+    }
+
+    /// Canton redacts other errors the same way, with another gRPC status.
+    #[test]
+    fn a_redacted_refusal_with_another_status_is_an_other_refusal() {
+        for status in [3, 13, 16] {
+            let answer = json!({
+                "code": "NA",
+                "cause": "A security-sensitive error has been received",
+                "errorCategory": -1,
+                "grpcCodeValue": status,
+            });
+            assert_eq!(
+                allocate_refusal(&answer, PARTY),
+                AllocateRefusal::Other,
+                "{status}"
+            );
+        }
+    }
+
+    /// Only the gRPC status counts, as Canton sends it. A code in the text
+    /// alone is not enough.
     #[test]
     fn any_other_answer_is_an_other_refusal() {
         for answer in [
             json!({ "code": "PERMISSION_DENIED", "cause": "no rights" }),
+            json!({ "code": "NA", "grpcCodeValue": "7" }),
             json!("not an object"),
             json!({}),
         ] {

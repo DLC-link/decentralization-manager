@@ -66,7 +66,7 @@ export type RequestBody = Record<string, unknown>
 export type AllocationRequests = { hostingApproval: RequestBody; allocate: RequestBody }
 
 /** Why a participant refused an allocate body. */
-export type AllocateRefusal = 'partyExists' | 'namespaceConflict' | 'other'
+export type AllocateRefusal = 'partyExists' | 'namespaceConflict' | 'notPermitted' | 'other'
 
 /** A JSON Ledger API v2 command, as the wallet's prepareExecute takes it. */
 export type LedgerCommand = Record<string, unknown>
