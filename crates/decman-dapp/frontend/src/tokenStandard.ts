@@ -70,8 +70,8 @@ export type PartyAssets = {
   balances: Balance[]
   /** Offers to the party that it can still accept. */
   incoming: TransferOffer[]
-  /** Offers from the party, which wait for their receivers. */
-  outgoing: TransferOffer[]
+  /** Offers from the party. An expired one stays, because its sender can still withdraw it. */
+  outgoing: OutgoingOffer[]
   /** What the read of the holdings may leave out. A send depends on this read alone. */
   holdingsRead: ReadGaps
   /** What the read of the transfer offers may leave out. */
@@ -202,6 +202,9 @@ function offerOf({ contractId, view }: ContractView): TransferOffer[] {
   return instrumentId ? [{ contractId, sender, receiver, amount, instrumentId, executeBefore }] : []
 }
 
+/** An offer from the party. `expired` is true once its receiver can no longer accept it. */
+export type OutgoingOffer = TransferOffer & { expired: boolean }
+
 /** Whether the ledger still runs the offer's transfer at `now`. It refuses one from `executeBefore` on. */
 const isOpen = (offer: TransferOffer, now: Date) => Date.parse(offer.executeBefore) > now.getTime()
 
@@ -255,7 +258,7 @@ export async function assetsOf(owner: Owner, partyId: string, now = new Date()):
     balances: balancesOf(holdings),
     // An expired offer cannot be accepted, so the party is not offered it.
     incoming: offers.filter((o) => o.receiver === partyId && isOpen(o, now)),
-    outgoing: offers.filter((o) => o.sender === partyId),
+    outgoing: offers.filter((o) => o.sender === partyId).map((o) => ({ ...o, expired: !isOpen(o, now) })),
     holdingsRead: holdingsRead.gaps,
     offersRead: offersRead.gaps,
   }

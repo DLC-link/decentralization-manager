@@ -974,6 +974,25 @@ describe("a shared party's tokens", { timeout: 20_000 }, () => {
     await expect(signTransaction(request, bob)).rejects.toThrow('The deadline has passed. Only Close is left.')
   })
 
+  test('an expired offer from the party stays listed, and says that it expired', async () => {
+    const { alice, bob } = await sharedParty()
+    await addRegistry(REGISTRY.url, '')
+    const now = new Date()
+    network.ledger.tokens.push(
+      offer(6, partyId, bob.partyId, '1.0', { executeBefore: new Date(now.getTime() - 1_000).toISOString() }),
+      offer(7, partyId, bob.partyId, '2.0'),
+      offer(8, partyId, bob.partyId, '3.0', { executeBefore: now.toISOString() }),
+    )
+
+    const { outgoing } = await assetsOf(alice, partyId, now)
+
+    expect(outgoing.map((o) => [o.contractId, o.expired])).toEqual([
+      [cid(6), true],
+      [cid(7), false],
+      [cid(8), true],
+    ])
+  })
+
   // Written by the Gate A test audit from the PR's requirements, not from the code.
   describe('Gate A: requirement checks', () => {
     const factoryCalls = () => registry.calls.filter((c) => c.path.endsWith('/transfer-factory'))

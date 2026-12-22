@@ -196,6 +196,8 @@ A send and an accept are transaction requests, as above:
   no offer to the party past that time, and it refuses to accept one. An
   accept request closes at the offer's `executeBefore` when that comes
   before the request's usual hour.
+- An offer from the party stays listed after its `executeBefore`, marked as
+  expired. Its sender can still withdraw it, which the dApp cannot do yet.
 
 The dApp keeps one registry for each instrument admin in the browser. It
 reads the admin from the registry's `/registry/metadata/v1/info`.
