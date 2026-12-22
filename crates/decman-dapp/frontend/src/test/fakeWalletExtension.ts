@@ -10,6 +10,37 @@ const REQUEST_FRAME = 'SPLICE_WALLET_REQUEST'
 const RESPONSE_FRAME = 'SPLICE_WALLET_RESPONSE'
 const TOPOLOGY_MESSAGE_TYPE = 'canton-topology-transactions'
 const LEDGER_API_METHODS = ['get', 'post']
+// The reads that the wallet's gateway allows for a shared party
+// (bitsafe-canton-wallet#49).
+const SHARED_PARTY_READS = new Set([
+  '/v2/state/active-contracts',
+  '/v2/updates',
+  '/v2/updates/update-by-id',
+  '/v2/updates/update-by-offset',
+  '/v2/events/events-by-contract-id',
+])
+
+type Format = { filtersByParty?: object } | undefined
+type ReadBody = {
+  eventFormat?: Format
+  updateFormat?: {
+    includeTransactions?: { eventFormat?: Format }
+    includeReassignments?: Format
+    includeTransactionsAndReassignments?: { eventFormat?: Format }
+  }
+}
+
+/** The parties whose filters a read body holds. */
+function partiesOf(body: ReadBody | undefined): string[] {
+  const update = body?.updateFormat
+  const formats = [
+    body?.eventFormat,
+    update?.includeTransactions?.eventFormat,
+    update?.includeReassignments,
+    update?.includeTransactionsAndReassignments?.eventFormat,
+  ]
+  return [...new Set(formats.flatMap((format) => Object.keys(format?.filtersByParty ?? {})))]
+}
 
 // Canton's hash purposes for one topology transaction and for a set of them.
 const TOPOLOGY_TRANSACTION_PURPOSE = 11
@@ -98,8 +129,12 @@ export class FakeWalletExtension {
   node: FakeParticipant | null = null
   connected = false
   supportedMessageTypes = [TOPOLOGY_MESSAGE_TYPE]
+  /** The wallet's network, as getActiveNetwork answers it. */
+  networkId = 'canton:localnet'
   /** The methods that the user refuses in the wallet window. */
   readonly refuse = new Set<string>()
+  /** The error that the wallet answers to each method, in place of its work. */
+  readonly failWith: Record<string, { code: number; message: string; data?: unknown }> = {}
   /** How long the wallet takes to answer each method. */
   readonly delayMs: Record<string, number> = {}
   /** Every request, in the order the extension received them. */
@@ -160,6 +195,8 @@ export class FakeWalletExtension {
 
   private async handle(method: string, params: unknown): Promise<unknown> {
     if (this.refuse.has(method)) throw new RpcError(4001, 'Refused.')
+    const failure = this.failWith[method]
+    if (failure) throw new RpcError(failure.code, failure.message, failure.data)
     switch (method) {
       case 'status':
         return {
@@ -169,6 +206,8 @@ export class FakeWalletExtension {
       case 'connect':
         this.connected = true
         return { isConnected: true }
+      case 'getActiveNetwork':
+        return { networkId: this.networkId }
       case 'getPrimaryAccount':
         this.checkConnected()
         return { partyId: this.account.partyId, publicKey: toBase64(this.account.publicKey) }
@@ -216,6 +255,22 @@ export class FakeWalletExtension {
     return { tx: { status: 'executed', commandId, payload } }
   }
 
+  /**
+   * Whether the account's key signs for `party`, as the gateway checks it: a
+   * party other than the account's own, outside the key's namespace, whose
+   * topology on the node lists the key.
+   */
+  /** Whether `party` is a shared party that the wallet's key signs for and the wallet's node hosts. */
+  private coOwns(party: string): boolean {
+    const namespace = (id: string) => id.split('::')[1]
+    return (
+      party !== this.account.partyId &&
+      namespace(party) !== namespace(this.account.partyId) &&
+      !!this.node?.network.listsKey(party, hex(this.account.publicKey)) &&
+      !!this.node.network.hosting.get(party)?.includes(this.node.participantId)
+    )
+  }
+
   /** Checks the params as the wallet does, and passes the call to the node. */
   private ledgerApi(params: unknown): unknown {
     const p = (params ?? {}) as Record<string, unknown>
@@ -228,11 +283,12 @@ export class FakeWalletExtension {
       throw new RpcError(-32602, 'The body is not an object.')
     }
     if (!LEDGER_API_METHODS.includes(requestMethod)) throw new RpcError(4100, 'The wallet does not allow this ledger read.')
-    // The gateway reads contracts only for the wallet's own party.
-    const filters = (body as { eventFormat?: { filtersByParty?: object } } | undefined)?.eventFormat?.filtersByParty
-    if (filters && Object.keys(filters).some((party) => party !== this.account.partyId)) {
-      throw new RpcError(4100, 'The wallet does not allow this ledger read.')
-    }
+    // The gateway reads for the wallet's own party. A contracts, updates or
+    // events read may instead name one shared party that the wallet co-owns.
+    const parties = partiesOf(body as ReadBody | undefined)
+    const own = parties.every((party) => party === this.account.partyId)
+    const shared = SHARED_PARTY_READS.has(resource) && parties.length === 1 && this.coOwns(parties[0])
+    if (!own && !shared) throw new RpcError(4100, 'The wallet does not allow this ledger read.')
     if (!this.node) throw new RpcError(-32603, 'Something went wrong in the wallet.')
     try {
       return this.node.handle(requestMethod.toUpperCase(), resource, body)

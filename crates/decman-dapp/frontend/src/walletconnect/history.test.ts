@@ -43,6 +43,29 @@ test('drops the oldest finished entries, never a proposal that waits for the own
   expect(history.list()[0].summary).toBe(`refused ${HISTORY_LIMIT + 4}`)
 })
 
+test("drops a dApp's refused requests before the owner's other records", () => {
+  const history = new History('alice::1220aa')
+  history.add(entry('executed', 'paid'))
+  history.add(entry('connected', 'connection'))
+  for (let i = 0; i < HISTORY_LIMIT + 50; i += 1) history.add(entry('refused', `refused ${i}`))
+
+  expect(history.list()).toHaveLength(HISTORY_LIMIT)
+  expect(history.list().filter((e) => e.status !== 'refused').map((e) => e.summary)).toEqual(['connection', 'paid'])
+})
+
+test('keeps only short texts and the name and URL of a dApp', () => {
+  const history = new History('alice::1220aa')
+  const dapp = { name: 'n'.repeat(1_000), url: `https://a.example/${'u'.repeat(1_000)}`, description: 'd'.repeat(1_000) }
+  const added = history.add({ ...entry('refused', 's'.repeat(80_000)), dapp, detail: 'x'.repeat(80_000) })
+
+  expect(Object.keys(added.dapp)).toEqual(['name', 'url'])
+  expect(added.dapp.name.length).toBeLessThanOrEqual(101)
+  expect(added.dapp.url.length).toBeLessThanOrEqual(301)
+  expect(added.summary.length).toBeLessThanOrEqual(201)
+  expect(added.detail?.length).toBeLessThanOrEqual(501)
+  expect(JSON.stringify(new History('alice::1220aa').list()).length).toBeLessThan(2_000)
+})
+
 test('keeps every proposal that waits for the owners, past the limit', () => {
   const history = new History('alice::1220aa')
   for (let i = 0; i <= HISTORY_LIMIT; i += 1) history.add(entry('proposed', `waiting ${i}`))
@@ -61,6 +84,18 @@ test('drops settled entries when a proposal settles past the limit, and keeps th
   expect(history.list()).toHaveLength(HISTORY_LIMIT)
   expect(history.proposed()).toHaveLength(HISTORY_LIMIT)
   expect(new History('alice::1220aa').list()).toHaveLength(HISTORY_LIMIT)
+})
+
+test('keeps an outcome whose answer is due, past the limit and when the owner clears the history', () => {
+  const history = new History('alice::1220aa')
+  const due = history.add(entry('proposed', 'due'))
+  history.update(due.id, { status: 'executed', answerDue: true })
+  for (let i = 0; i < HISTORY_LIMIT; i += 1) history.add(entry('refused', `refused ${i}`))
+  expect(history.answersDue().map((e) => e.summary)).toEqual(['due'])
+
+  history.clear()
+
+  expect(history.list().map((e) => e.summary)).toEqual(['due'])
 })
 
 test('clears everything but the proposals that wait for the owners', () => {
