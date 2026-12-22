@@ -17,6 +17,8 @@ import {
 } from './checks'
 import { shortHex, toHex } from './format'
 import {
+  ALLOCATION_WAIT_MS,
+  allocationWaitsLong,
   approveAsCovalidator,
   backgroundPolls,
   closeProposal,
@@ -745,6 +747,48 @@ describe('background polls', { timeout: 20_000 }, () => {
 
     expect(allocations(nodes.bob)).toEqual([allocate])
     expect(hostStep(current(), nodes.bob.participantId, bob)).toBe('submitted')
+  })
+
+  test('an allocation that the wallet never answers lets Try again send another after 5 minutes, and a poll never does', async () => {
+    const { bob } = await signedByBoth()
+    const isAllocation = (method: string, params: unknown) =>
+      method === 'ledgerApi' && (params as { resource?: unknown }).resource === '/v2/parties/external/allocate'
+    const sent = () => wallet.requests.filter((r) => isAllocation(r.method, r.params)).length
+    // The wallet never answers the first allocation.
+    let held = false
+    wallet.beforeAnswer = (method, params) => {
+      if (held || !isAllocation(method, params)) return undefined
+      held = true
+      return new Promise<void>(() => {})
+    }
+    // Only the clock is fake, so the wallet's messages still flow.
+    vi.useFakeTimers({ toFake: ['Date'] })
+    const start = Date.now()
+
+    void submitToOwnNode(current(), bob)
+    await settle(() => expect(held).toBe(true))
+    // Until the wait passes 5 minutes, neither a poll nor Try again sends another.
+    vi.setSystemTime(start + ALLOCATION_WAIT_MS - 1)
+    expect(await pollLedger(bob)).toBeNull()
+    await submitToOwnNode(current(), bob)
+    expect(allocationWaitsLong(current())).toBe(false)
+    expect(sent()).toBe(1)
+
+    // Then the page says so, and a poll still sends nothing.
+    vi.setSystemTime(start + ALLOCATION_WAIT_MS)
+    expect(allocationWaitsLong(current())).toBe(true)
+    expect(await pollLedger(bob)).toBe(
+      'Test Wallet has not answered the request to host treasury on your node for 5 minutes. Approve it in the wallet. If the wallet shows no request, use Try again on your node on the Proposals page.',
+    )
+    expect(sent()).toBe(1)
+    expect(hostStep(current(), nodes.bob.participantId, bob)).toBe('waiting')
+
+    // Try again sends a new allocation, which the wallet answers.
+    await submitToOwnNode(current(), bob)
+    expect(sent()).toBe(2)
+    expect(hostStep(current(), nodes.bob.participantId, bob)).toBe('submitted')
+    expect(allocationWaitsLong(current())).toBe(false)
+    expect(await pollLedger(bob)).toBeNull()
   })
 
   test('an approval that takes longer than the bound still completes, and the polls go on meanwhile', async () => {
