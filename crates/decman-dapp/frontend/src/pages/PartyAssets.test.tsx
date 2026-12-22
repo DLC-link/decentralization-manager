@@ -100,7 +100,7 @@ describe("a shared party's assets", { timeout: 20_000 }, () => {
     render(<PartyAssets owner={alice} partyId={tab.partyId} />)
 
     expect(
-      await screen.findByText("Your node could not read one of the party's contracts, so it is missing."),
+      await screen.findByText("Your node could not read one of the party's holdings, so it is missing."),
     ).toBeTruthy()
   })
 })
