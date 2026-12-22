@@ -9,6 +9,7 @@ import { Parties, PartyDetail } from './pages/Parties'
 import { Proposals } from './pages/Proposals'
 import { Settings } from './pages/Settings'
 import { SigningInfo } from './pages/SigningInfo'
+import { ThirdPartyNotices } from './notices'
 import { loadOwner, logOut, type Owner } from './session'
 import { clearCovalidators } from './settings'
 import { Avatar, Icon, type IconName } from './ui'
@@ -133,6 +134,7 @@ export function App() {
           >
             Reset browser data
           </button>
+          <ThirdPartyNotices />
         </div>
       </aside>
       <div className="content">
