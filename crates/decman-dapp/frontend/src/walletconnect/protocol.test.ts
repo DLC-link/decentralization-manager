@@ -1,13 +1,13 @@
 import { describe, expect, test } from 'vitest'
 
-import { SDK_NAMESPACES } from '../test/dappSdk'
+import { SDK_NAMESPACES, SDK_PROPOSAL } from '../test/dappSdk'
 import {
   MAX_ANSWER_CHARS,
   RPC_ERROR,
   RpcError,
+  SESSION_ERROR,
   accountOf,
   checkAnswerSize,
-  defaultChain,
   localAnswer,
   methodKind,
   partyOfAccount,
@@ -19,6 +19,7 @@ import {
 } from './protocol'
 
 const PARTY = `shared::1220${'5e'.repeat(32)}`
+const [DEVNET, MAINNET, TESTNET] = ['canton:devnet', 'canton:mainnet', 'canton:testnet']
 
 describe('accounts', () => {
   test('encode the party so that the account has three parts, as WalletConnect checks', () => {
@@ -50,132 +51,130 @@ describe('accounts', () => {
 })
 
 describe('connection asks', () => {
-  test("read the dApp SDK's namespace and mark the methods the dApp refuses", () => {
-    const ask = readConnectionAsk(SDK_NAMESPACES, undefined)
-    expect(ask).toMatchObject({ chains: ['canton:devnet'], unsupportedMethods: ['canton_signMessage'], refusal: null })
-    expect(sessionNamespaces(ask, 'canton:devnet', PARTY).canton.events).toEqual([
-      'accountsChanged',
-      'statusChanged',
-      'txChanged',
-    ])
-  })
+  const [required, optional] = [SDK_PROPOSAL.requiredNamespaces, SDK_PROPOSAL.optionalNamespaces]
 
-  // The dApp requires canton:devnet and would also take canton:mainnet.
-  const MIXED: [Record<string, ProposedNamespace>, Record<string, ProposedNamespace>] = [
-    { 'canton:devnet': { methods: ['canton_status'] } },
-    { canton: { chains: ['canton:mainnet'], methods: ['canton_ledgerApi'] }, eip155: { chains: ['eip155:1'] } },
-  ]
-
-  test('read chains named as namespace keys and in optional namespaces', () => {
-    const ask = readConnectionAsk(...MIXED)
+  test("read the dApp SDK's proposal as it arrives, and mark the methods the dApp refuses", () => {
+    const ask = readConnectionAsk(required, optional, DEVNET)
     expect(ask).toMatchObject({
-      chains: ['canton:devnet', 'canton:mainnet'],
-      methods: ['canton_status', 'canton_ledgerApi'],
+      chains: [DEVNET],
+      chain: DEVNET,
+      unsupportedMethods: ['canton_signMessage'],
       refusal: null,
     })
-    expect(defaultChain(ask, { 'canton:devnet': {} })).toBe('canton:devnet')
+    expect(sessionNamespaces(ask, PARTY).canton).toEqual({
+      chains: [DEVNET],
+      accounts: [accountOf(DEVNET, PARTY)],
+      methods: SDK_NAMESPACES.canton.methods,
+      events: ['accountsChanged', 'statusChanged', 'txChanged'],
+    })
   })
 
-  test('refuse a dApp that requires another namespace, no Canton chain, or several at once', () => {
-    expect(readConnectionAsk({ ...SDK_NAMESPACES, eip155: { chains: ['eip155:1'] } }, undefined).refusal).toContain(
-      'eip155',
-    )
-    expect(readConnectionAsk({ canton: { methods: ['canton_status'] } }, undefined).refusal).toContain(
-      'no Canton network',
-    )
-    expect(readConnectionAsk({ canton: { chains: ['canton:devnet', 'canton:mainnet'] } }, undefined).refusal).toContain(
-      'several Canton networks',
-    )
+  test("refuse with 5100 a dApp that does not ask for the wallet's network", () => {
+    const ask = readConnectionAsk(required, optional, MAINNET)
+    expect(ask.refusal).toEqual({
+      error: SESSION_ERROR.unsupportedChains,
+      reason: "The dApp asks for canton:devnet. The party is on canton:mainnet, the network of the owner's wallet.",
+    })
+    expect(() => sessionNamespaces(ask, PARTY)).toThrow('The DecMan dApp refuses this connection.')
   })
 
-  test('refuse a dApp that requires several Canton networks named as namespace keys', () => {
-    const ask = readConnectionAsk({ 'canton:devnet': {}, 'canton:mainnet': {} }, undefined)
-    expect(ask.refusal).toBe(
-      'The dApp requires several Canton networks at once: canton:devnet, canton:mainnet. A party lives on one.',
-    )
+  test("offer only the wallet's network when the dApp lists it among others", () => {
+    const ask = readConnectionAsk({}, { canton: { chains: [DEVNET, MAINNET] }, [TESTNET]: {} }, MAINNET)
+    expect(ask).toMatchObject({ chains: [DEVNET, MAINNET, TESTNET], chain: MAINNET, refusal: null })
+    expect(sessionNamespaces(ask, PARTY).canton).toMatchObject({
+      chains: [MAINNET],
+      accounts: [accountOf(MAINNET, PARTY)],
+    })
+  })
+
+  test("refuse a dApp that requires another network, even when it lists the wallet's as optional", () => {
+    const [mixedRequired, mixedOptional] = [{ [DEVNET]: { methods: ['canton_status'] } }, { canton: { chains: [MAINNET] } }]
+    expect(readConnectionAsk(mixedRequired, mixedOptional, MAINNET).refusal).toEqual({
+      error: SESSION_ERROR.unsupportedChains,
+      reason: "The dApp asks for canton:devnet. The party is on canton:mainnet, the network of the owner's wallet.",
+    })
+    const ask = readConnectionAsk(mixedRequired, mixedOptional, DEVNET)
+    expect(ask).toMatchObject({ chains: [DEVNET, MAINNET], chain: DEVNET, refusal: null })
+    expect(sessionNamespaces(ask, PARTY).canton.chains).toEqual([DEVNET])
+  })
+
+  test.each(['devnet', 'canton:', 'eip155:1', 'canton:testnet (no real funds)', ''])(
+    'refuse with 5100 when the wallet names its network %j',
+    (network) => {
+      const ask = readConnectionAsk(required, optional, network)
+      expect(ask.refusal).toMatchObject({
+        error: SESSION_ERROR.unsupportedChains,
+        reason: expect.stringContaining('which is not a Canton network id'),
+      })
+      expect(() => sessionNamespaces(ask, PARTY)).toThrow('not a Canton network id')
+    },
+  )
+
+  test.each<[string, unknown, unknown]>([
+    ['optional, as current clients send it', {}, { ...SDK_NAMESPACES, eip155: { chains: ['eip155:1'] } }],
+    ['required, as older clients send it', { ...SDK_NAMESPACES, eip155: { chains: ['eip155:1'] } }, undefined],
+    ['named by its chain', SDK_NAMESPACES, { 'eip155:1': { methods: ['eth_sendTransaction'] } }],
+  ])('refuse with 5104 a dApp that also asks for another namespace (%s)', (_shape, must, may) => {
+    const ask = readConnectionAsk(must, may, DEVNET)
+    expect(ask.refusal).toEqual({
+      error: SESSION_ERROR.unsupportedNamespace,
+      reason: expect.stringMatching(/^The dApp also asks for eip155(:1)?\. The DecMan dApp offers only a Canton party\.$/u),
+    })
+    expect(ask.methods).not.toContain('eth_sendTransaction')
+  })
+
+  test('refuse with 5100 a dApp that asks for no Canton network', () => {
+    for (const ask of [
+      readConnectionAsk({}, { canton: { methods: ['canton_status'] } }, DEVNET),
+      readConnectionAsk({ canton: { chains: ['eip155:1'], methods: ['canton_status'] } }, undefined, DEVNET),
+    ]) {
+      expect(ask.chains).toEqual([])
+      expect(ask.refusal).toEqual({ error: SESSION_ERROR.unsupportedChains, reason: 'The dApp asks for no Canton network.' })
+    }
+  })
+
+  test('refuse with 5100 a dApp that requires several Canton networks at once', () => {
+    for (const must of [{ canton: { chains: [DEVNET, MAINNET] } }, { [DEVNET]: {}, [MAINNET]: {} }]) {
+      expect(readConnectionAsk(must, undefined, DEVNET).refusal).toEqual({
+        error: SESSION_ERROR.unsupportedChains,
+        reason: 'The dApp requires several Canton networks at once: canton:devnet, canton:mainnet. A party lives on one.',
+      })
+    }
   })
 
   test('count a required network once when the dApp names it twice', () => {
     const ask = readConnectionAsk(
-      { canton: { chains: ['canton:devnet'] }, 'canton:devnet': { methods: ['canton_status'] } },
-      { canton: { chains: ['canton:devnet'] } },
+      { canton: { chains: [DEVNET] }, [DEVNET]: { methods: ['canton_status'] } },
+      { canton: { chains: [DEVNET] } },
+      DEVNET,
     )
-    expect(ask).toMatchObject({ chains: ['canton:devnet'], choices: ['canton:devnet'], refusal: null })
-  })
-
-  test('ignore a chain of another namespace listed under canton', () => {
-    const ask = readConnectionAsk({ canton: { chains: ['eip155:1'], methods: ['canton_status'] } }, undefined)
-    expect(ask.chains).toEqual([])
-    expect(ask.refusal).toBe('The dApp asks for no Canton network.')
-  })
-
-  test("keep another namespace's methods and events out of the session", () => {
-    const ask = readConnectionAsk(SDK_NAMESPACES, {
-      eip155: { chains: ['eip155:1'], methods: ['eth_sendTransaction'], events: ['chainChanged'] },
-    })
-    expect(ask.refusal).toBeNull()
-    expect(ask.methods).not.toContain('eth_sendTransaction')
-    expect(ask.unsupportedMethods).toEqual(['canton_signMessage'])
-    const session = sessionNamespaces(ask, 'canton:devnet', PARTY)
-    expect(Object.keys(session)).toEqual(['canton'])
-    expect(session.canton.events).not.toContain('chainChanged')
+    expect(ask).toMatchObject({ chains: [DEVNET], chain: DEVNET, refusal: null })
   })
 
   test('list every method the dApp asked for, refused ones too, and txChanged once', () => {
-    const required = {
-      canton: { chains: ['canton:devnet'], methods: ['canton_status', 'canton_signMessage'], events: ['txChanged'] },
+    const must = {
+      canton: { chains: [DEVNET], methods: ['canton_status', 'canton_signMessage'], events: ['txChanged'] },
     }
-    const ask = readConnectionAsk(required, undefined)
-    const session = sessionNamespaces(ask, 'canton:devnet', PARTY).canton
+    const session = sessionNamespaces(readConnectionAsk(must, undefined, DEVNET), PARTY).canton
     expect(session.methods).toEqual(['canton_status', 'canton_signMessage'])
     expect(session.events).toEqual(['txChanged'])
-  })
-
-  test('offer the first network asked for when the dApp requires none', () => {
-    const optional = { 'canton:testnet': {}, canton: { chains: ['canton:mainnet'] } }
-    const ask = readConnectionAsk(undefined, optional)
-    expect(defaultChain(ask, undefined)).toBe('canton:testnet')
-    expect(ask.choices).toContain(defaultChain(ask, undefined))
-  })
-
-  test('approve only a chain that the dApp asked for', () => {
-    const ask = readConnectionAsk(SDK_NAMESPACES, undefined)
-    expect(() => sessionNamespaces(ask, 'canton:mainnet', PARTY)).toThrow('did not ask for canton:mainnet')
-  })
-
-  test('approve only the required chain, never an optional one in its place', () => {
-    const ask = readConnectionAsk(...MIXED)
-    expect(ask.choices).toEqual(['canton:devnet'])
-    expect(() => sessionNamespaces(ask, 'canton:mainnet', PARTY)).toThrow('The dApp requires canton:devnet.')
-    expect(sessionNamespaces(ask, 'canton:devnet', PARTY).canton).toMatchObject({
-      chains: ['canton:devnet'],
-      accounts: [accountOf('canton:devnet', PARTY)],
-    })
-  })
-
-  test('approve any chain that the dApp asks for when it requires none', () => {
-    const ask = readConnectionAsk(undefined, { canton: { chains: ['canton:devnet', 'canton:mainnet'] } })
-    expect(ask).toMatchObject({ choices: ['canton:devnet', 'canton:mainnet'], refusal: null })
-    expect(sessionNamespaces(ask, 'canton:mainnet', PARTY).canton.accounts).toEqual([
-      accountOf('canton:mainnet', PARTY),
-    ])
-    expect(sessionNamespaces(ask, 'canton:devnet', PARTY).canton.chains).toEqual(['canton:devnet'])
   })
 })
 
 describe('untrusted proposals', () => {
   test('read a malformed proposal without throwing, and keep only its strings', () => {
-    expect(readConnectionAsk({ canton: null }, undefined).refusal).toBe('The dApp asks for no Canton network.')
-    expect(readConnectionAsk('canton', [SDK_NAMESPACES]).refusal).toBe('The dApp asks for no Canton network.')
-    expect(readConnectionAsk({ canton: 'x', 'canton:devnet': 7 }, null).chains).toEqual([])
-    expect(readConnectionAsk({ canton: { chains: 'canton:devnet' } }, undefined).chains).toEqual([])
+    const noNetwork = 'The dApp asks for no Canton network.'
+    expect(readConnectionAsk({ canton: null }, undefined, DEVNET).refusal?.reason).toBe(noNetwork)
+    expect(readConnectionAsk('canton', [SDK_NAMESPACES], DEVNET).refusal?.reason).toBe(noNetwork)
+    expect(readConnectionAsk({ canton: 'x', 'canton:devnet': 7 }, null, DEVNET).chains).toEqual([])
+    expect(readConnectionAsk({ canton: { chains: 'canton:devnet' } }, undefined, DEVNET).chains).toEqual([])
     const ask = readConnectionAsk(undefined, {
       canton: {
         chains: [7, 'canton:devnet', null],
         methods: [{}, 'canton_status', 5, ['canton_ledgerApi']],
         events: [null, 'txChanged', { a: 1 }],
       },
-    })
+    }, DEVNET)
     expect(ask).toMatchObject({
       chains: ['canton:devnet'],
       methods: ['canton_status'],
@@ -196,6 +195,7 @@ describe('untrusted proposals', () => {
         },
       },
       undefined,
+      DEVNET,
     )
     expect(ask.methods).toEqual(['canton_status', longest])
     expect(ask.unsupportedMethods).toEqual([longest])
@@ -205,9 +205,11 @@ describe('untrusted proposals', () => {
   test('cap the dApp text that a reason repeats', () => {
     const method = `canton_${'x'.repeat(10_000)}`
     expect(unsupportedReason(method)).toBe(`The DecMan dApp does not support ${method.slice(0, 100)}….`)
-    const ask = readConnectionAsk({ ...SDK_NAMESPACES, [`eip155${'x'.repeat(10_000)}`]: {} }, undefined)
-    expect(ask.refusal?.length).toBeLessThan(200)
-    expect(ask.refusal).toMatch(/^The dApp also requires eip155x+…\. The DecMan dApp offers only a Canton party\.$/u)
+    const ask = readConnectionAsk({}, { ...SDK_NAMESPACES, [`eip155${'x'.repeat(10_000)}`]: {} }, DEVNET)
+    expect(ask.refusal?.reason.length).toBeLessThan(200)
+    expect(ask.refusal?.reason).toMatch(/^The dApp also asks for eip155x+…\. The DecMan dApp offers only a Canton party\.$/u)
+    const wallet = readConnectionAsk({}, SDK_NAMESPACES, `canton:${'y'.repeat(10_000)}`)
+    expect(wallet.refusal?.reason.length).toBeLessThan(200)
   })
 
   test('accept only a CAIP-2 chain id in the Canton namespace', () => {
@@ -226,9 +228,11 @@ describe('untrusted proposals', () => {
         ],
       },
       'canton:': {},
-    })
+    }, DEVNET)
     expect(ask.chains).toEqual(['canton:devnet', 'canton:my-net_1', longest])
-    expect(readConnectionAsk({ 'canton:': {} }, undefined).refusal).toBe('The dApp asks for no Canton network.')
+    expect(readConnectionAsk({ 'canton:': {} }, undefined, DEVNET).refusal?.reason).toBe(
+      'The dApp asks for no Canton network.',
+    )
   })
 })
 
@@ -292,35 +296,36 @@ describe('methods', () => {
 // Gate A: tests written by the independent test auditor from the PR body,
 // the design doc and the reviewer's finding on the network choice.
 describe('Gate A: requirement checks', () => {
-  const DEVNET = 'canton:devnet'
-  const MAINNET = 'canton:mainnet'
-
   test.each<[string, Record<string, ProposedNamespace>, Record<string, ProposedNamespace>]>([
     ['required list, optional list', { canton: { chains: [DEVNET] } }, { canton: { chains: [MAINNET] } }],
     ['required list, optional key', { canton: { chains: [DEVNET] } }, { [MAINNET]: {} }],
     ['required key, optional key', { [DEVNET]: {} }, { [MAINNET]: {} }],
     ['required key, optional list first', { [DEVNET]: {} }, { canton: { chains: [MAINNET, DEVNET] } }],
   ])('an optional network never replaces the required one (%s)', (_shape, required, optional) => {
-    const ask = readConnectionAsk(required, optional)
+    const ask = readConnectionAsk(required, optional, DEVNET)
     expect(ask.refusal).toBeNull()
-    expect(ask.choices).toEqual([DEVNET])
-    expect(defaultChain(ask, required)).toBe(DEVNET)
-    expect(() => sessionNamespaces(ask, MAINNET, PARTY)).toThrow(RegExp(`requires ${DEVNET}\.`))
-    const session = sessionNamespaces(ask, DEVNET, PARTY)
+    expect(ask.chain).toBe(DEVNET)
+    const session = sessionNamespaces(ask, PARTY)
     expect(session.canton.chains).toEqual([DEVNET])
     expect(session.canton.accounts).toEqual([`${DEVNET}:${encodeURIComponent(PARTY)}`])
+    const onMainnet = readConnectionAsk(required, optional, MAINNET)
+    expect(onMainnet.refusal?.error).toEqual(SESSION_ERROR.unsupportedChains)
+    expect(() => sessionNamespaces(onMainnet, PARTY)).toThrow(`The dApp asks for ${DEVNET}.`)
   })
 
-  test('a dApp that requires no network gets any network it asks for and no other', () => {
-    const ask = readConnectionAsk(undefined, { canton: { chains: [DEVNET, 'canton:testnet'] } })
-    expect(ask.refusal).toBeNull()
-    for (const chain of [DEVNET, 'canton:testnet']) {
-      const session = sessionNamespaces(ask, chain, PARTY).canton
+  test("a dApp that requires no network gets the wallet's network if it asks for it, and no other", () => {
+    const optional = { canton: { chains: [DEVNET, TESTNET] } }
+    for (const chain of [DEVNET, TESTNET]) {
+      const ask = readConnectionAsk(undefined, optional, chain)
+      expect(ask.refusal).toBeNull()
+      const session = sessionNamespaces(ask, PARTY).canton
       expect(session.chains).toEqual([chain])
       expect(session.accounts).toHaveLength(1)
       expect(sessionAccount({ canton: session })).toEqual({ chain, party: PARTY })
     }
-    expect(() => sessionNamespaces(ask, MAINNET, PARTY)).toThrow(`did not ask for ${MAINNET}`)
+    expect(() => sessionNamespaces(readConnectionAsk(undefined, optional, MAINNET), PARTY)).toThrow(
+      `The party is on ${MAINNET}`,
+    )
   })
 
   test("the party's account carries no single key, and signing a message is refused", () => {

@@ -25,3 +25,9 @@ export const SDK_NAMESPACES = {
     events: ['accountsChanged', 'statusChanged'],
   },
 }
+
+/**
+ * The SDK's proposal as a wallet gets it. WalletConnect's client moves the
+ * required namespaces into the optional ones and sends none as required.
+ */
+export const SDK_PROPOSAL = { requiredNamespaces: {}, optionalNamespaces: SDK_NAMESPACES }

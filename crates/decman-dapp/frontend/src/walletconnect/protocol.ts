@@ -55,9 +55,12 @@ export const RPC_ERROR = {
 /** WalletConnect's own codes for a refused or ended session. */
 export const SESSION_ERROR = {
   userRejected: { code: 5000, message: 'User rejected.' },
+  unsupportedChains: { code: 5100, message: 'Unsupported chains.' },
   unsupportedNamespace: { code: 5104, message: 'Unsupported namespace key.' },
   userDisconnected: { code: 6000, message: 'User disconnected.' },
 } as const
+
+export type SessionError = { code: number; message: string }
 
 /**
  * The relay refuses large messages. Digital Asset's example wallet answers
@@ -117,19 +120,23 @@ export function partyOfAccount(account: string): string | null {
  */
 export type ProposedNamespace = { chains?: string[]; methods?: string[]; events?: string[] }
 
+/** Why the DecMan dApp refuses a connection, and the WalletConnect error that tells the dApp. */
+export type Refusal = { reason: string; error: SessionError }
+
 /** What a dApp asks for in the Canton namespace, and why the DecMan dApp cannot give it, if it cannot. */
 export type ConnectionAsk = {
+  /** The Canton networks that the dApp asks for. */
   chains: string[]
   /**
-   * The chains that the owner may offer the party on. A dApp that requires a
-   * chain gets that chain. A dApp that requires none gets any chain it asks for.
+   * The network that the session offers the party on. It is the network of
+   * the owner's wallet, because the owner's node hosts the party there.
    */
-  choices: string[]
+  chain: string
   methods: string[]
   events: string[]
   /** Methods that the session will list, but that the DecMan dApp refuses when called. */
   unsupportedMethods: string[]
-  refusal: string | null
+  refusal: Refusal | null
 }
 
 const isCanton = (key: string) => key === NAMESPACE || key.startsWith(`${NAMESPACE}:`)
@@ -169,51 +176,66 @@ function cantonPart(namespaces: unknown) {
 const otherNamespaces = (namespaces: unknown) =>
   Object.keys(isRecord(namespaces) ? namespaces : {}).filter((key) => !isCanton(key))
 
+const refuse = (error: SessionError, reason: string): Refusal => ({ reason, error })
+
 /**
- * Reads a session proposal. The DecMan dApp offers one party on one Canton
- * chain. It refuses a dApp that requires another namespace or several
- * Canton chains at once.
+ * Reads a session proposal for a party on `network`, the network of the
+ * owner's wallet. The DecMan dApp offers one party on that network only.
+ *
+ * Current WalletConnect clients move the required namespaces into the
+ * optional ones and send none as required. So the rules read both as what
+ * the dApp asks for. Only an older client still marks a namespace as
+ * required.
  */
-export function readConnectionAsk(required: unknown, optional: unknown): ConnectionAsk {
+export function readConnectionAsk(required: unknown, optional: unknown, network: string): ConnectionAsk {
   const must = cantonPart(required)
   const may = cantonPart(optional)
   const chains = unique([...must.chains, ...may.chains])
   const methods = unique([...must.methods, ...may.methods])
   const ask = {
     chains,
-    // An optional chain never replaces a required one.
-    choices: must.chains.length > 0 ? must.chains : chains,
+    chain: network,
     methods,
     events: unique([...must.events, ...may.events]),
     unsupportedMethods: methods.filter((method) => methodKind(method) === 'unsupported'),
   }
-  const others = otherNamespaces(required)
-  let refusal: string | null = null
+  // A dApp that requires a network accepts no other in its place.
+  const accepted = must.chains.length > 0 ? must.chains : chains
+  const others = unique([...otherNamespaces(required), ...otherNamespaces(optional)])
+  let refusal: Refusal | null = null
   if (others.length > 0) {
-    refusal = `The dApp also requires ${echo(others.join(', '))}. The DecMan dApp offers only a Canton party.`
+    refusal = refuse(
+      SESSION_ERROR.unsupportedNamespace,
+      `The dApp also asks for ${echo(others.join(', '))}. The DecMan dApp offers only a Canton party.`,
+    )
   } else if (chains.length === 0) {
-    refusal = 'The dApp asks for no Canton network.'
+    refusal = refuse(SESSION_ERROR.unsupportedChains, 'The dApp asks for no Canton network.')
   } else if (must.chains.length > 1) {
-    refusal = `The dApp requires several Canton networks at once: ${echo(must.chains.join(', '))}. A party lives on one.`
+    refusal = refuse(
+      SESSION_ERROR.unsupportedChains,
+      `The dApp requires several Canton networks at once: ${echo(must.chains.join(', '))}. A party lives on one.`,
+    )
+  } else if (!isCantonChain(network)) {
+    refusal = refuse(
+      SESSION_ERROR.unsupportedChains,
+      `The owner's wallet names its network ${echo(network)}, which is not a Canton network id.`,
+    )
+  } else if (!accepted.includes(network)) {
+    refusal = refuse(
+      SESSION_ERROR.unsupportedChains,
+      `The dApp asks for ${echo(accepted.join(', '))}. The party is on ${network}, the network of the owner's wallet.`,
+    )
   }
   return { ...ask, refusal }
 }
 
-/** The chain that the approval screen offers first: the required one, else the first one asked for. */
-export function defaultChain(ask: ConnectionAsk, required: unknown): string {
-  return cantonPart(required).chains[0] ?? ask.chains[0]
-}
-
-/** The session namespaces that approve `ask` with `party` as the one account on `chain`. */
-export function sessionNamespaces(ask: ConnectionAsk, chain: string, party: string) {
-  if (!ask.chains.includes(chain)) throw new Error(`The dApp did not ask for ${chain}.`)
-  if (!ask.choices.includes(chain)) {
-    throw new Error(`The dApp requires ${ask.choices.join(', ')}. Offer the party there, not on ${chain}.`)
-  }
+/** The session namespaces that approve `ask` with `party` as the one account. */
+export function sessionNamespaces(ask: ConnectionAsk, party: string) {
+  if (ask.refusal) throw new Error(`The DecMan dApp refuses this connection. ${ask.refusal.reason}`)
   return {
     [NAMESPACE]: {
-      chains: [chain],
-      accounts: [accountOf(chain, party)],
+      chains: [ask.chain],
+      accounts: [accountOf(ask.chain, party)],
       methods: ask.methods,
       events: unique([...ask.events, TX_CHANGED]),
     },
