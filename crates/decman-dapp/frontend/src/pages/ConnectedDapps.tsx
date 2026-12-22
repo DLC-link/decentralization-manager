@@ -76,7 +76,7 @@ const VERIFY: Record<string, ['ok' | 'warn' | 'error', string]> = {
   UNKNOWN: ['warn', 'Domain not verified'],
 }
 
-/** One connection request, and the owner's choice of party and network. `parties` are the owner's parties. */
+/** One connection request, and the owner's choice of party. `parties` are the owner's parties. */
 export function ConnectionReview({
   proposal,
   parties,
@@ -98,7 +98,6 @@ export function ConnectionReview({
     setLost(true)
   }
   const party = chosen
-  const [chain, setChain] = useState(proposal.defaultChain)
   const [error, run] = useAction()
   const { dapp, verified, ask } = proposal
   const [tone, label] = verified?.isScam
@@ -136,17 +135,11 @@ export function ConnectionReview({
             </select>
           </label>
         )}
-        <label>
-          Network
-          <select value={chain} onChange={(e) => setChain(e.target.value)}>
-            {ask.choices.map((c) => (
-              <option key={c} value={c}>
-                {c}
-              </option>
-            ))}
-          </select>
-        </label>
       </div>
+      <p className="hint">
+        Network: <code>{ask.chain}</code>. This is the network of your wallet, where your node hosts the party. The
+        dApp gets the party only there.
+      </p>
       {chosen === null && !lost && (
         <p className="warning">You have no party yet. A party exists once every owner has signed its proposal.</p>
       )}
@@ -177,7 +170,7 @@ export function ConnectionReview({
       <div className="actions">
         <button
           disabled={party === null || proposal.answering}
-          onClick={() => party && run(() => wc.controller.approveConnection(proposal.id, party, chain))}
+          onClick={() => party && run(() => wc.controller.approveConnection(proposal.id, party))}
         >
           Approve
         </button>

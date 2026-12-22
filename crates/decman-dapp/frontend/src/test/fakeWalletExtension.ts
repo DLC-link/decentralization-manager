@@ -129,6 +129,8 @@ export class FakeWalletExtension {
   node: FakeParticipant | null = null
   connected = false
   supportedMessageTypes = [TOPOLOGY_MESSAGE_TYPE]
+  /** The wallet's network, as getActiveNetwork answers it. */
+  networkId = 'canton:localnet'
   /** The methods that the user refuses in the wallet window. */
   readonly refuse = new Set<string>()
   /** The error that the wallet answers to each method, in place of its work. */
@@ -204,6 +206,8 @@ export class FakeWalletExtension {
       case 'connect':
         this.connected = true
         return { isConnected: true }
+      case 'getActiveNetwork':
+        return { networkId: this.networkId }
       case 'getPrimaryAccount':
         this.checkConnected()
         return { partyId: this.account.partyId, publicKey: toBase64(this.account.publicKey) }

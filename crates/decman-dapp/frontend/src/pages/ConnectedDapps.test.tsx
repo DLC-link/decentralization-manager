@@ -26,6 +26,8 @@ const WIRED: TransactionProposer = {
 
 let kit: FakeWalletKit
 let wc: WalletConnect
+/** The network of the owner's wallet. */
+let walletNetwork: string
 
 async function startWith(proposer: TransactionProposer): Promise<void> {
   await wc?.controller.stop()
@@ -35,6 +37,7 @@ async function startWith(proposer: TransactionProposer): Promise<void> {
     lockTab: async () => () => {},
     proposer,
     ownerNode: () => Promise.reject(new Error('These tests read nothing.')),
+    walletNetwork: async () => walletNetwork,
     history,
     origin: 'https://decman.example',
   })
@@ -45,6 +48,7 @@ async function startWith(proposer: TransactionProposer): Promise<void> {
 beforeEach(async () => {
   vi.stubGlobal('localStorage', memoryStorage())
   kit = new FakeWalletKit()
+  walletNetwork = 'canton:devnet'
   await startWith(NOT_WIRED)
 })
 
@@ -54,10 +58,14 @@ afterEach(async () => {
   vi.unstubAllGlobals()
 })
 
-/** The first connection request, after the dApp sends `required` and `optional`. */
+/**
+ * The first connection request, after the dApp sends `required` and
+ * `optional`. By default the dApp sends what Digital Asset's dApp SDK sends:
+ * no required namespace, and the canton namespace as optional.
+ */
 async function request(
-  required: Parameters<FakeWalletKit['propose']>[0] = SDK_NAMESPACES,
-  optional?: Parameters<FakeWalletKit['propose']>[1],
+  required: Parameters<FakeWalletKit['propose']>[0] = {},
+  optional: Parameters<FakeWalletKit['propose']>[1] = { optionalNamespaces: SDK_NAMESPACES },
 ) {
   await kit.propose(required, optional)
   return wc.controller.getState().proposals[0]
@@ -127,15 +135,19 @@ describe('the party to offer', () => {
   })
 })
 
-test('offers only the network that the dApp requires, not an optional one', async () => {
-  const proposal = await request(
-    { 'canton:devnet': { methods: ['canton_status'] } },
-    { optionalNamespaces: { canton: { chains: ['canton:mainnet'], methods: ['canton_ledgerApi'] } } },
-  )
+test("offers the party on the network of the owner's wallet, with no choice of network", async () => {
+  walletNetwork = 'canton:mainnet'
+  const proposal = await request({}, {
+    optionalNamespaces: { canton: { ...SDK_NAMESPACES.canton, chains: ['canton:devnet', 'canton:mainnet'] } },
+  })
   render(<ConnectionReview proposal={proposal} parties={[TREASURY]} wc={wc} />)
 
-  const network = screen.getByRole('combobox', { name: 'Network' }) as HTMLSelectElement
-  expect([...network.options].map((o) => o.value)).toEqual(['canton:devnet'])
+  expect(screen.queryByRole('combobox', { name: 'Network' })).toBeNull()
+  expect(screen.getByText('canton:mainnet').closest('p')?.textContent).toContain('the network of your wallet')
+  fireEvent.click(approveButton())
+
+  await waitFor(() => expect(kit.approved).toHaveLength(1))
+  expect(kit.approved[0].namespaces.canton.accounts).toEqual([accountOf('canton:mainnet', TREASURY)])
 })
 
 test('disables both answers while one is on its way', async () => {

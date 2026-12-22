@@ -6,6 +6,7 @@ import { useEffect, useSyncExternalStore } from 'react'
 import { throughWallet } from '../ledger'
 import { ownerWallet } from '../onboarding'
 import type { Owner } from '../session'
+import { activeNetwork } from '../walletExtension'
 import { WalletConnectController, type WalletConnectState } from './controller'
 import { History } from './history'
 import { proposerFor } from './proposerAdapter'
@@ -29,6 +30,7 @@ function walletConnectFor(owner: Owner): WalletConnect {
     lockTab: () => holdTabLock(prefix),
     proposer: proposerFor(owner),
     ownerNode: async () => throughWallet((await ownerWallet(owner, { connect: false })).extension),
+    walletNetwork: async () => activeNetwork((await ownerWallet(owner, { connect: false })).extension),
     history,
     origin: window.location.origin,
   })
