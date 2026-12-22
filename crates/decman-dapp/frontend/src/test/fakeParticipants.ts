@@ -451,6 +451,8 @@ export type TokenContract = {
   stakeholders: string[]
   /** Why the node cannot compute the view, if it cannot. */
   viewError?: string
+  /** The step of a move between synchronizers that the contract waits in, if it moves. */
+  moving?: 'unassigned' | 'assigned'
 }
 
 export class FakeNetwork {
@@ -571,23 +573,26 @@ export class FakeParticipant {
     const named = (id: string) => id.split(':').slice(-2).join(':')
     return this.network.ledger.tokens
       .filter((t) => t.stakeholders.includes(party) && interfaceIds.some((id) => named(id) === named(t.interfaceId)))
-      .map(({ contractId, interfaceId, view, viewError }) => ({
-        workflowId: '',
-        contractEntry: {
-          JsActiveContract: {
-            createdEvent: {
-              contractId,
-              interfaceViews: [
-                viewError === undefined
-                  ? { interfaceId, viewStatus: { code: 0, message: '', details: [] }, viewValue: view }
-                  : { interfaceId, viewStatus: { code: 13, message: viewError, details: [] } },
-              ],
-            },
-            synchronizerId: this.network.synchronizerId,
-            reassignmentCounter: 0,
-          },
-        },
-      }))
+      .map(({ contractId, interfaceId, view, viewError, moving }) => {
+        const createdEvent = {
+          contractId,
+          interfaceViews: [
+            viewError === undefined
+              ? { interfaceId, viewStatus: { code: 0, message: '', details: [] }, viewValue: view }
+              : { interfaceId, viewStatus: { code: 13, message: viewError, details: [] } },
+          ],
+        }
+        const source = this.network.synchronizerId
+        const target = `other-domain::1220${'0b'.repeat(32)}`
+        const reassignment = { source, target, reassignmentId: '1', submitter: party, reassignmentCounter: 1 }
+        const contractEntry =
+          moving === 'unassigned'
+            ? { JsIncompleteUnassigned: { createdEvent, unassignedEvent: { ...reassignment, contractId } } }
+            : moving === 'assigned'
+              ? { JsIncompleteAssigned: { assignedEvent: { ...reassignment, createdEvent } } }
+              : { JsActiveContract: { createdEvent, synchronizerId: source, reassignmentCounter: 0 } }
+        return { workflowId: '', contractEntry }
+      })
   }
 
   private async prepare(body: unknown): Promise<unknown> {

@@ -54,6 +54,8 @@ export type ReadGaps = {
   possiblyTruncated: boolean
   /** The contracts whose view the node could not compute. The lists leave them out. */
   failedViews: number
+  /** The contracts that move between synchronizers. The lists leave them out until they arrive. */
+  moving: number
 }
 
 export type PartyAssets = {
@@ -120,29 +122,47 @@ const qualifiedName = (interfaceId: string) => interfaceId.split(':').slice(-2).
 
 type ContractView = { contractId: string; view: Record<string, unknown> }
 
+type View = { interfaceId?: unknown; viewStatus?: { code?: unknown }; viewValue?: unknown }
+type Event = { contractId?: unknown; interfaceViews?: View[] }
+type Entry = {
+  contractEntry?: {
+    JsActiveContract?: { createdEvent?: Event }
+    JsIncompleteAssigned?: { assignedEvent?: { createdEvent?: Event } }
+    JsIncompleteUnassigned?: { createdEvent?: Event }
+  }
+} | null
+
 /**
  * The views of `interfaceId` in an active-contracts answer, with their
  * contract ids. `failed` counts the views of the interface that the node
- * could not compute.
+ * could not compute. `moving` counts the contracts of the interface that
+ * are between an unassignment and its assignment, which the node cannot
+ * use yet.
  */
-function viewsOf(contracts: unknown[], interfaceId: string): { views: ContractView[]; failed: number } {
-  type View = { interfaceId?: unknown; viewStatus?: { code?: unknown }; viewValue?: unknown }
-  type Event = { contractId?: unknown; interfaceViews?: View[] }
+function viewsOf(contracts: unknown[], interfaceId: string): { views: ContractView[]; failed: number; moving: number } {
   const name = qualifiedName(interfaceId)
+  const ofInterface = (event: Event | undefined) =>
+    Array.isArray(event?.interfaceViews)
+      ? event.interfaceViews.filter((v) => typeof v.interfaceId === 'string' && qualifiedName(v.interfaceId) === name)
+      : []
   const views: ContractView[] = []
   let failed = 0
+  let moving = 0
   for (const entry of contracts) {
-    const event = (entry as { contractEntry?: { JsActiveContract?: { createdEvent?: Event } } } | null)?.contractEntry
-      ?.JsActiveContract?.createdEvent
+    const contractEntry = (entry as Entry)?.contractEntry
+    const incomplete =
+      contractEntry?.JsIncompleteAssigned?.assignedEvent?.createdEvent ??
+      contractEntry?.JsIncompleteUnassigned?.createdEvent
+    if (ofInterface(incomplete).length > 0) moving += 1
+    const event = contractEntry?.JsActiveContract?.createdEvent
     const contractId = text(event?.contractId)
-    if (!contractId || !Array.isArray(event?.interfaceViews)) continue
-    for (const v of event.interfaceViews) {
-      if (typeof v.interfaceId !== 'string' || qualifiedName(v.interfaceId) !== name) continue
+    if (!contractId) continue
+    for (const v of ofInterface(event)) {
       if ((v.viewStatus?.code ?? 0) === 0 && isRecord(v.viewValue)) views.push({ contractId, view: v.viewValue })
       else failed += 1
     }
   }
-  return { views, failed }
+  return { views, failed, moving }
 }
 
 function holdingOf(partyId: string, { contractId, view }: ContractView) {
@@ -190,8 +210,8 @@ async function readViews(
     activeAtOffset: offset,
     eventFormat: { filtersByParty: { [partyId]: { cumulative: [interfaceFilter(interfaceId)] } }, verbose: false },
   })
-  const { views, failed } = viewsOf(contracts, interfaceId)
-  return { views, gaps: { possiblyTruncated, failedViews: failed } }
+  const { views, failed, moving } = viewsOf(contracts, interfaceId)
+  return { views, gaps: { possiblyTruncated, failedViews: failed, moving } }
 }
 
 /**
@@ -229,6 +249,12 @@ function gapsOf(gaps: ReadGaps, list: string): string[] {
   if (gaps.failedViews === 1) sentences.push(`Your node could not read one of the party's ${list}, so it is missing.`)
   if (gaps.failedViews > 1) {
     sentences.push(`Your node could not read ${gaps.failedViews} of the party's ${list}, so they are missing.`)
+  }
+  if (gaps.moving === 1) {
+    sentences.push(`One of the party's ${list} is moving between synchronizers, so it is missing.`)
+  }
+  if (gaps.moving > 1) {
+    sentences.push(`${gaps.moving} of the party's ${list} are moving between synchronizers, so they are missing.`)
   }
   return sentences
 }

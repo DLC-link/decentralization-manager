@@ -167,9 +167,10 @@ transfer offers, with the `Holding` and `TransferInstruction` interface
 views. Each list has its own read at the same offset, so many offers to the
 party cannot push its holdings out of a read. The dApp totals each
 instrument's available and locked holdings as exact decimals. A read can be
-incomplete in two ways: it returns the gateway's limit of 100 contracts, or
-the node cannot compute some views. The dApp then says which list may be
-incomplete. A send depends on the read of the holdings alone.
+incomplete in three ways: it returns the gateway's limit of 100 contracts,
+the node cannot compute some views, or some contracts are moving between
+synchronizers. The dApp then says which list may be incomplete. A send
+depends on the read of the holdings alone.
 
 A send and an accept are transaction requests, as above:
 

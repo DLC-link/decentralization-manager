@@ -553,7 +553,7 @@ describe("a shared party's tokens", { timeout: 20_000 }, () => {
       [cid(6), alice.partyId, '100.0000000000'],
     ])
     expect(assets.outgoing.map((o) => [o.contractId, o.receiver])).toEqual([[cid(7), bob.partyId]])
-    const complete = { possiblyTruncated: false, failedViews: 0 }
+    const complete = { possiblyTruncated: false, failedViews: 0, moving: 0 }
     expect(assets.holdingsRead).toEqual(complete)
     expect(assets.offersRead).toEqual(complete)
     expect(incompleteRead(assets)).toBeNull()
@@ -737,8 +737,8 @@ describe("a shared party's tokens", { timeout: 20_000 }, () => {
 
     const assets = await assetsOf(alice, partyId)
 
-    expect(assets.holdingsRead).toEqual({ possiblyTruncated: false, failedViews: 1 })
-    expect(assets.offersRead).toEqual({ possiblyTruncated: false, failedViews: 1 })
+    expect(assets.holdingsRead).toEqual({ possiblyTruncated: false, failedViews: 1, moving: 0 })
+    expect(assets.offersRead).toEqual({ possiblyTruncated: false, failedViews: 1, moving: 0 })
     expect(assets.balances).toEqual([{ instrumentId: AMULET, unlocked: '5.0', locked: '0.0', holdings: 1 }])
     expect(assets.incoming).toEqual([])
     expect(incompleteRead(assets)).toBe(
@@ -761,6 +761,37 @@ describe("a shared party's tokens", { timeout: 20_000 }, () => {
     )
     await expect(send()).rejects.toThrow(
       "Your node could not read 2 of the party's holdings, so they are missing. The dApp cannot tell whether the party holds 10.0 unlocked Amulet.",
+    )
+    expect(prepares()).toEqual([])
+  })
+
+  test('a holding that moves between synchronizers leaves the read incomplete', async () => {
+    const { alice, bob } = await sharedParty()
+    await addRegistry(REGISTRY.url, '')
+    network.ledger.tokens.push(
+      holding(1, partyId, AMULET, '5.0'),
+      { ...holding(2, partyId, AMULET, '50.0'), moving: 'unassigned' },
+      { ...offer(3, alice.partyId, partyId, '100.0'), moving: 'assigned' },
+    )
+
+    const assets = await assetsOf(alice, partyId)
+
+    expect(assets.holdingsRead).toEqual({ possiblyTruncated: false, failedViews: 0, moving: 1 })
+    expect(assets.offersRead).toEqual({ possiblyTruncated: false, failedViews: 0, moving: 1 })
+    expect(assets.balances).toEqual([{ instrumentId: AMULET, unlocked: '5.0', locked: '0.0', holdings: 1 }])
+    expect(assets.incoming).toEqual([])
+    expect(incompleteRead(assets)).toBe(
+      "One of the party's holdings is moving between synchronizers, so it is missing. One of the party's transfer offers is moving between synchronizers, so it is missing.",
+    )
+    const send = () => sendFromParty(alice, partyId, { instrumentId: AMULET, receiver: bob.partyId, amount: '10' })
+    await expect(send()).rejects.toThrow(
+      "One of the party's holdings is moving between synchronizers, so it is missing. The dApp cannot tell whether the party holds 10.0 unlocked Amulet.",
+    )
+
+    // With both holdings in a move, the dApp still cannot tell, and never says that the party holds none.
+    network.ledger.tokens.splice(0, 1, { ...holding(1, partyId, AMULET, '5.0'), moving: 'assigned' })
+    await expect(send()).rejects.toThrow(
+      "2 of the party's holdings are moving between synchronizers, so they are missing. The dApp cannot tell whether the party holds 10.0 unlocked Amulet.",
     )
     expect(prepares()).toEqual([])
   })
