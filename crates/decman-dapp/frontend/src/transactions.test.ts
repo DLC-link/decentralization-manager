@@ -12,7 +12,7 @@ import { ACTIVE_CONTRACTS_LIMIT } from './ledger'
 import { createProposal, pollLedger, signProposal } from './onboarding'
 import { clearProposals, getSnapshot, subscribeSnapshot, type TransactionRequest } from './proposalStore'
 import { logIn, type Owner } from './session'
-import { addRegistry, getRegistries } from './settings'
+import { addRegistry, clearBrowserData, getRegistries } from './settings'
 import { parseSigningInfo, signingInfoText } from './signingInfo'
 import {
   FakeNetwork,
@@ -46,7 +46,9 @@ import {
   TRANSFER_INSTRUCTION_INTERFACE_ID,
   acceptOffer,
   assetsOf,
+  incompleteRead,
   sendFromParty,
+  type TransferOffer,
 } from './tokenStandard'
 import { findWalletExtension } from './walletExtension'
 import init from './wasm/decman_dapp'
@@ -449,12 +451,18 @@ function holding(n: number, owner: string, instrumentId: object, amount: string,
   }
 }
 
-function offer(n: number, sender: string, receiver: string, amount: string): TokenContract {
-  const transfer = { sender, receiver, amount, instrumentId: AMULET, executeBefore: '2030-01-01T00:00:00Z' }
+function offer(
+  n: number,
+  sender: string,
+  receiver: string,
+  amount: string,
+  { instrumentId = AMULET as object, status = 'TransferPendingReceiverAcceptance' } = {},
+): TokenContract {
+  const transfer = { sender, receiver, amount, instrumentId, executeBefore: '2030-01-01T00:00:00Z' }
   return {
     contractId: cid(n),
     interfaceId: `${'55'.repeat(32)}:Splice.Api.Token.TransferInstructionV1:TransferInstruction`,
-    view: { transfer, status: { tag: 'TransferPendingReceiverAcceptance', value: {} }, meta: { values: {} } },
+    view: { transfer, status: { tag: status, value: {} }, meta: { values: {} } },
     stakeholders: [sender, receiver],
   }
 }
@@ -462,15 +470,27 @@ function offer(n: number, sender: string, receiver: string, amount: string): Tok
 /** The registry's HTTP API, which serves one admin's choice contexts. */
 class FakeRegistry {
   readonly calls: { path: string; body?: unknown; authorization: string | null }[] = []
+  /** The instrument admin that the registry reports. */
+  adminId = DSO
+  /** The bearer token that the registry requires, or null if it serves anyone. */
+  requiredToken: string | null = null
+  /** Answers that replace the usual answer to a path. */
+  readonly answers = new Map<string, () => Response>()
   readonly fetch = (async (input: string | URL | Request, init?: RequestInit) => {
     const url = String(input)
     if (!url.startsWith(REGISTRY.url)) return fakeFetch({})(input, init)
     const path = url.slice(REGISTRY.url.length)
     const body = typeof init?.body === 'string' ? (JSON.parse(init.body) as unknown) : undefined
-    this.calls.push({ path, body, authorization: new Headers(init?.headers).get('Authorization') })
+    const authorization = new Headers(init?.headers).get('Authorization')
+    this.calls.push({ path, body, authorization })
+    if (this.requiredToken !== null && authorization !== `Bearer ${this.requiredToken}`) {
+      return new Response('{"error":"unauthorized"}', { status: 401 })
+    }
+    const replaced = this.answers.get(path)
+    if (replaced) return replaced()
     const answer = (value: unknown) => new Response(JSON.stringify(value), { status: 200 })
     const contract = { ...RULES, createdEventBlob: 'cnVsZXM=', synchronizerId: '' }
-    if (path === '/registry/metadata/v1/info') return answer({ adminId: DSO, supportedApis: {} })
+    if (path === '/registry/metadata/v1/info') return answer({ adminId: this.adminId, supportedApis: {} })
     if (path === '/registry/transfer-instruction/v1/transfer-factory') {
       const choiceContext = { choiceContextData: FACTORY_CONTEXT, disclosedContracts: [contract] }
       return answer({ factoryId: FACTORY_ID, transferKind: 'offer', choiceContext })
@@ -499,9 +519,12 @@ describe("a shared party's tokens", { timeout: 20_000 }, () => {
       holding(2, partyId, AMULET, '0.2000000000'),
       holding(3, partyId, AMULET, '5.0000000000', true),
       holding(4, partyId, GOLD, '3.0000000000'),
-      holding(5, alice.partyId, AMULET, '1000.0000000000'),
+      // The party sees this holding, as a lock holder could, but Alice owns it.
+      { ...holding(5, alice.partyId, AMULET, '1000.0000000000'), stakeholders: [alice.partyId, partyId] },
       offer(6, alice.partyId, partyId, '100.0000000000'),
       offer(7, partyId, bob.partyId, '10.0000000000'),
+      // An offer that waits for the registry, not for the receiver, is not one to accept.
+      offer(8, alice.partyId, partyId, '7.0000000000', { status: 'TransferPendingInternalWorkflow' }),
     )
 
     const assets = await assetsOf(alice, partyId)
@@ -515,6 +538,7 @@ describe("a shared party's tokens", { timeout: 20_000 }, () => {
         InterfaceFilter: { value: { interfaceId, includeInterfaceView: true, includeCreatedEventBlob: false } },
       })),
     )
+    expect(assets.holdings.map((h) => h.contractId)).toEqual([cid(1), cid(2), cid(3), cid(4)])
     expect(assets.balances).toEqual([
       { instrumentId: AMULET, unlocked: '0.3', locked: '5.0', holdings: 3 },
       { instrumentId: GOLD, unlocked: '3.0', locked: '0.0', holdings: 1 },
@@ -523,6 +547,9 @@ describe("a shared party's tokens", { timeout: 20_000 }, () => {
       [cid(6), alice.partyId, '100.0000000000'],
     ])
     expect(assets.outgoing.map((o) => [o.contractId, o.receiver])).toEqual([[cid(7), bob.partyId]])
+    expect(assets.possiblyTruncated).toBe(false)
+    expect(assets.failedViews).toBe(0)
+    expect(incompleteRead(assets)).toBeNull()
   })
 
   test('a send spends the unlocked holdings of its instrument, and runs once both owners sign', async () => {
@@ -600,7 +627,10 @@ describe("a shared party's tokens", { timeout: 20_000 }, () => {
     await expect(send({})).rejects.toThrow(`The dApp knows no registry for Amulet of ${DSO}. Add one in Settings.`)
     await addRegistry(REGISTRY.url, REGISTRY.token)
     await expect(addRegistry(REGISTRY.url, '')).rejects.toThrow(`A registry for ${DSO} is already saved.`)
-    for (const amount of ['0', '-1', '1.12345678901', '1e3', '']) {
+    const badAmounts = ['0', '0.0000000000', '-1', '+1', '.5', '1.', '1 000', '1.12345678901', '1e3', '']
+    // Daml's Decimal has at most 28 digits before the point.
+    badAmounts.push('1'.repeat(29))
+    for (const amount of badAmounts) {
       await expect(send({ amount })).rejects.toThrow('Enter an amount above zero, with at most 10 decimals.')
     }
     await expect(send({ receiver: 'bob' })).rejects.toThrow("Enter the receiver's full party id")
@@ -612,6 +642,30 @@ describe("a shared party's tokens", { timeout: 20_000 }, () => {
     )
     expect(prepares()).toEqual([])
     expect(registry.calls.filter((c) => c.path.endsWith('/transfer-factory'))).toEqual([])
+  })
+
+  test('a send of exactly the unlocked total goes ahead, and one unit more is refused', async () => {
+    const { alice, bob } = await sharedParty()
+    await addRegistry(REGISTRY.url, '')
+    network.ledger.tokens.push(
+      holding(1, partyId, AMULET, '60.0000000000'),
+      holding(2, partyId, AMULET, '40.0000000000'),
+    )
+    const send = (amount: string) =>
+      sendFromParty(alice, partyId, { instrumentId: AMULET, receiver: bob.partyId, amount })
+
+    await expect(send('100.0000000001')).rejects.toThrow(
+      'The unlocked Amulet that one transfer can spend adds up to 100.0, less than 100.0000000001.',
+    )
+    expect(prepares()).toEqual([])
+
+    await send(' 100 ')
+
+    type Transfer = { amount: string; inputHoldingCids: string[] }
+    const [prepared] = network.prepared.values()
+    const [command] = prepared.commands as { ExerciseCommand: { choiceArgument: { transfer: Transfer } } }[]
+    expect(command.ExerciseCommand.choiceArgument.transfer.amount).toBe('100.0')
+    expect(command.ExerciseCommand.choiceArgument.transfer.inputHoldingCids).toEqual([cid(1), cid(2)])
   })
 
   test('a capped read is not proof that the party lacks the amount', async () => {
@@ -655,10 +709,21 @@ describe("a shared party's tokens", { timeout: 20_000 }, () => {
     expect(assets.failedViews).toBe(2)
     expect(assets.balances).toEqual([{ instrumentId: AMULET, unlocked: '5.0', locked: '0.0', holdings: 1 }])
     expect(assets.incoming).toEqual([])
-    await expect(
-      sendFromParty(alice, partyId, { instrumentId: AMULET, receiver: bob.partyId, amount: '10' }),
-    ).rejects.toThrow(
+    const send = () => sendFromParty(alice, partyId, { instrumentId: AMULET, receiver: bob.partyId, amount: '10' })
+    await expect(send()).rejects.toThrow(
       "Your node could not read 2 of the party's contracts, so they are missing. The dApp cannot tell whether the party holds 10.0 unlocked Amulet.",
+    )
+
+    // With the lost holding as the only one left, the dApp still cannot tell.
+    network.ledger.tokens.splice(0, network.ledger.tokens.length, {
+      ...holding(2, partyId, AMULET, '50.0'),
+      viewError: 'The view failed.',
+    })
+    expect(incompleteRead(await assetsOf(alice, partyId))).toBe(
+      "Your node could not read one of the party's contracts, so it is missing.",
+    )
+    await expect(send()).rejects.toThrow(
+      "Your node could not read one of the party's contracts, so it is missing. The dApp cannot tell whether the party holds 10.0 unlocked Amulet.",
     )
     expect(prepares()).toEqual([])
   })
@@ -698,5 +763,161 @@ describe("a shared party's tokens", { timeout: 20_000 }, () => {
       },
     ])
     expect(current().description).toBe('Accept 100.0 Amulet from alice')
+  })
+
+  // Written by the Gate A test audit from the PR's requirements, not from the code.
+  describe('Gate A: requirement checks', () => {
+    const factoryCalls = () => registry.calls.filter((c) => c.path.endsWith('/transfer-factory'))
+    const registryWork = () => registry.calls.filter((c) => c.path !== '/registry/metadata/v1/info')
+
+    test('a send never mixes instruments that share an id or an admin', async () => {
+      const { alice, bob } = await sharedParty()
+      const mimicAdmin = `mimic::1220${'c3'.repeat(32)}`
+      const mimicAmulet = { admin: mimicAdmin, id: 'Amulet' }
+      const voucher = { admin: DSO, id: 'AmuletVoucher' }
+      // Only the DSO's registry is saved.
+      await addRegistry(REGISTRY.url, '')
+      network.ledger.tokens.push(
+        holding(1, partyId, AMULET, '6.0'),
+        holding(2, partyId, mimicAmulet, '500.0'),
+        holding(3, partyId, voucher, '700.0'),
+        offer(4, alice.partyId, partyId, '9.0', { instrumentId: mimicAmulet }),
+      )
+      const send = (instrumentId: { admin: string; id: string }, amount: string) =>
+        sendFromParty(alice, partyId, { instrumentId, receiver: bob.partyId, amount })
+
+      const assets = await assetsOf(alice, partyId)
+
+      expect(assets.balances).toEqual([
+        { instrumentId: AMULET, unlocked: '6.0', locked: '0.0', holdings: 1 },
+        { instrumentId: mimicAmulet, unlocked: '500.0', locked: '0.0', holdings: 1 },
+        { instrumentId: voucher, unlocked: '700.0', locked: '0.0', holdings: 1 },
+      ])
+      await expect(send(AMULET, '10')).rejects.toThrow(
+        'The unlocked Amulet that one transfer can spend adds up to 6.0, less than 10.0.',
+      )
+      const noRegistry = `The dApp knows no registry for Amulet of ${mimicAdmin}. Add one in Settings.`
+      await expect(send(mimicAmulet, '1')).rejects.toThrow(noRegistry)
+      await expect(acceptOffer(alice, partyId, assets.incoming[0])).rejects.toThrow(noRegistry)
+      expect(registryWork()).toEqual([])
+      expect(prepares()).toEqual([])
+
+      await send(AMULET, '5')
+
+      const { expectedAdmin, transfer } = (
+        factoryCalls()[0].body as {
+          choiceArguments: { expectedAdmin: string; transfer: { instrumentId: unknown; inputHoldingCids: string[] } }
+        }
+      ).choiceArguments
+      expect(expectedAdmin).toBe(DSO)
+      expect(transfer.instrumentId).toEqual(AMULET)
+      expect(transfer.inputHoldingCids).toEqual([cid(1)])
+    })
+
+    test('a registry that refuses, lacks its credential or answers badly leads to no proposal', async () => {
+      const { alice, bob } = await sharedParty()
+      network.ledger.tokens.push(holding(1, partyId, AMULET, '50.0'), offer(2, alice.partyId, partyId, '3.0'))
+      const info = `${REGISTRY.url}/registry/metadata/v1/info`
+      const factoryPath = '/registry/transfer-instruction/v1/transfer-factory'
+      const json = (value: unknown, status = 200) => () => new Response(JSON.stringify(value), { status })
+      registry.requiredToken = REGISTRY.token
+
+      await expect(addRegistry(REGISTRY.url, '')).rejects.toThrow(`The registry at ${info} answered 401`)
+      registry.adminId = 'not-a-party-id'
+      await expect(addRegistry(REGISTRY.url, REGISTRY.token)).rejects.toThrow(
+        'The registry did not report the party id of its instrument admin.',
+      )
+      expect(getRegistries()).toEqual([])
+      registry.adminId = DSO
+      await addRegistry(REGISTRY.url, REGISTRY.token)
+
+      const send = () => sendFromParty(alice, partyId, { instrumentId: AMULET, receiver: bob.partyId, amount: '10' })
+      registry.answers.set(factoryPath, () => {
+        throw new TypeError('Failed to fetch')
+      })
+      await expect(send()).rejects.toThrow(
+        `Cannot reach the registry at ${REGISTRY.url}${factoryPath}: Failed to fetch`,
+      )
+      registry.answers.set(factoryPath, json({ error: 'internal' }, 500))
+      await expect(send()).rejects.toThrow(`The registry at ${REGISTRY.url}${factoryPath} answered 500`)
+      registry.answers.set(factoryPath, () => new Response('<html>Bad gateway</html>', { status: 200 }))
+      await expect(send()).rejects.toThrow('did not answer with a JSON object')
+      registry.answers.set(factoryPath, json({ transferKind: 'offer', choiceContext: { disclosedContracts: [] } }))
+      await expect(send()).rejects.toThrow('The registry did not name a transfer factory.')
+      const noBlob = { ...RULES, synchronizerId: '' }
+      registry.answers.set(
+        factoryPath,
+        json({ factoryId: FACTORY_ID, transferKind: 'offer', choiceContext: { disclosedContracts: [noBlob] } }),
+      )
+      await expect(send()).rejects.toThrow('The registry sent a contract without its id or its blob.')
+      registry.answers.delete(factoryPath)
+      // The registry now wants another token, so the saved one no longer works.
+      registry.requiredToken = 'rotated-token'
+      await expect(send()).rejects.toThrow(`The registry at ${REGISTRY.url}${factoryPath} answered 401`)
+
+      // The sender withdrew the offer, so the registry has no accept context for it.
+      registry.requiredToken = REGISTRY.token
+      const [stale] = (await assetsOf(alice, partyId)).incoming
+      registry.answers.set(`/registry/transfer-instruction/v1/${cid(2)}/choice-contexts/accept`, json({}, 404))
+      await expect(acceptOffer(alice, partyId, stale)).rejects.toThrow('answered 404')
+
+      expect(prepares()).toEqual([])
+      expect(getSnapshot().transactions).toEqual([])
+    })
+
+    test('deleting the browser data removes every saved registry and its token', async () => {
+      const items = new Map<string, string>()
+      vi.stubGlobal('localStorage', {
+        getItem: (key: string) => items.get(key) ?? null,
+        setItem: (key: string, value: string) => void items.set(key, String(value)),
+        removeItem: (key: string) => void items.delete(key),
+      })
+      const stored = () => [...items.values()].join('\n')
+      const { alice, bob } = await sharedParty()
+      network.ledger.tokens.push(holding(1, partyId, AMULET, '50.0'))
+      await addRegistry(REGISTRY.url, REGISTRY.token)
+      expect(stored()).toContain(REGISTRY.token)
+
+      clearBrowserData()
+
+      expect(getRegistries()).toEqual([])
+      expect(stored()).not.toContain(REGISTRY.token)
+      expect(stored()).not.toContain(REGISTRY.url)
+      await expect(
+        sendFromParty(alice, partyId, { instrumentId: AMULET, receiver: bob.partyId, amount: '1' }),
+      ).rejects.toThrow(`The dApp knows no registry for Amulet of ${DSO}.`)
+      expect(factoryCalls()).toEqual([])
+    })
+
+    test('an owner cannot read, send or accept for a party that they do not own', async () => {
+      const { alice, bob } = await sharedParty()
+      await addRegistry(REGISTRY.url, '')
+      const stranger = `stranger::1220${'9f'.repeat(32)}`
+      network.ledger.tokens.push(holding(1, stranger, AMULET, '50.0'), offer(2, alice.partyId, stranger, '5.0'))
+      const toStranger: TransferOffer = {
+        contractId: cid(2),
+        sender: alice.partyId,
+        receiver: stranger,
+        amount: '5.0',
+        instrumentId: AMULET,
+        executeBefore: '2030-01-01T00:00:00Z',
+      }
+      const reads = () => nodeCalls(nodes.alice, '/v2/state/active-contracts').length
+      const readsBefore = reads()
+
+      for (const other of [stranger, bob.partyId]) {
+        const refusal = `You own no party ${other} that the dApp knows.`
+        await expect(assetsOf(alice, other)).rejects.toThrow(refusal)
+        await expect(
+          sendFromParty(alice, other, { instrumentId: AMULET, receiver: alice.partyId, amount: '1' }),
+        ).rejects.toThrow(refusal)
+        await expect(acceptOffer(alice, other, { ...toStranger, receiver: other })).rejects.toThrow(refusal)
+      }
+      await expect(acceptOffer(alice, partyId, toStranger)).rejects.toThrow('This offer is not to the party.')
+
+      expect(reads()).toBe(readsBefore)
+      expect(registryWork()).toEqual([])
+      expect(prepares()).toEqual([])
+    })
   })
 })
