@@ -43,6 +43,19 @@ test('drops the oldest finished entries, never a proposal that waits for the own
   expect(history.list()[0].summary).toBe(`refused ${HISTORY_LIMIT + 4}`)
 })
 
+test('keeps only short texts and the name and URL of a dApp', () => {
+  const history = new History('alice::1220aa')
+  const dapp = { name: 'n'.repeat(1_000), url: `https://a.example/${'u'.repeat(1_000)}`, description: 'd'.repeat(1_000) }
+  const added = history.add({ ...entry('refused', 's'.repeat(80_000)), dapp, detail: 'x'.repeat(80_000) })
+
+  expect(Object.keys(added.dapp)).toEqual(['name', 'url'])
+  expect(added.dapp.name.length).toBeLessThanOrEqual(101)
+  expect(added.dapp.url.length).toBeLessThanOrEqual(301)
+  expect(added.summary.length).toBeLessThanOrEqual(201)
+  expect(added.detail?.length).toBeLessThanOrEqual(501)
+  expect(JSON.stringify(new History('alice::1220aa').list()).length).toBeLessThan(2_000)
+})
+
 test('keeps every proposal that waits for the owners, past the limit', () => {
   const history = new History('alice::1220aa')
   for (let i = 0; i <= HISTORY_LIMIT; i += 1) history.add(entry('proposed', `waiting ${i}`))

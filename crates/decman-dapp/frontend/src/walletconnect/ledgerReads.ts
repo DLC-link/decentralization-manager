@@ -198,5 +198,5 @@ export function readLedgerRequest(params: unknown, party: string): LedgerRead {
   if (SUBMISSION_PATH.test(resource)) {
     throw refuse('A connected dApp may only read through canton_ledgerApi. Send transactions with canton_prepareSignExecute.')
   }
-  throw refuse(`${method || 'This method'} ${short(resource)} is not a read that the DecMan dApp forwards.`)
+  throw refuse(`${short(method) || 'This method'} ${short(resource)} is not a read that the DecMan dApp forwards.`)
 }

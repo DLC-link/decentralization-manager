@@ -130,7 +130,7 @@ describe('connections', () => {
     ])
     expect(controller.getState().proposals).toEqual([])
     expect(controller.getState().connections).toMatchObject([{ dapp: DAPP, party: PARTY, chain: 'canton:devnet' }])
-    expect(history.list()[0]).toMatchObject({ status: 'connected', party: PARTY, dapp: DAPP })
+    expect(history.list()[0]).toMatchObject({ status: 'connected', party: PARTY, dapp: { name: DAPP.name, url: DAPP.url } })
   })
 
   test('refuses a dApp that requires another namespace, and says why', async () => {
@@ -168,13 +168,13 @@ describe('connections', () => {
     )
     expect(kit.rejectedProposals.map((r) => r.id)).toEqual([refused])
     const unknown = { name: 'Unknown dApp', description: 'd'.repeat(300), url: '', icons: [] }
-    expect(history.list()[0].dapp).toEqual(unknown)
+    expect(history.list()[0].dapp).toEqual({ name: 'Unknown dApp', url: '' })
 
     const id = await kit.propose({}, { optionalNamespaces: SDK_NAMESPACES, metadata })
     expect(controller.getState().proposals).toMatchObject([{ id, dapp: unknown }])
     await controller.approveConnection(id, PARTY)
     expect(controller.getState().connections).toMatchObject([{ dapp: unknown }])
-    expect(history.list()[0]).toMatchObject({ status: 'connected', dapp: unknown })
+    expect(history.list()[0]).toMatchObject({ status: 'connected', dapp: { name: 'Unknown dApp', url: '' } })
   })
 
   test("refuses with 5100 a dApp that does not ask for the wallet's network, and says why", async () => {
@@ -541,7 +541,7 @@ describe('reads', () => {
     const refused = history.list().filter((entry) => entry.status === 'refused')
     expect(refused).toEqual([
       expect.objectContaining({
-        dapp: DAPP,
+        dapp: { name: DAPP.name, url: DAPP.url },
         party: PARTY,
         method: 'canton_ledgerApi',
         detail: `A connected dApp can read only as the connected party, not as ${OTHER}.`,

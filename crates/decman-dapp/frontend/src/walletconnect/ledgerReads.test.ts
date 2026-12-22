@@ -232,6 +232,12 @@ describe('ledger reads', () => {
     }
   })
 
+  test('repeat at most 100 characters of the method of a read that it does not forward', () => {
+    const error = errorOf(() => readLedgerRequest({ requestMethod: 'x'.repeat(80_000), resource: '/v2/version' }, PARTY))
+    expect(error.code).toBe(RPC_ERROR.unauthorized)
+    expect(error.message.length).toBeLessThan(200)
+  })
+
   test('refuse query or path parameters with 4200, and allow empty ones', () => {
     for (const params of [
       { requestMethod: 'get', resource: '/v2/version?x=1' },

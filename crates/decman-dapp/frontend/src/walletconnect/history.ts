@@ -48,6 +48,11 @@ export type HistoryEntry = {
  */
 export const HISTORY_LIMIT = 200
 
+/** The most characters of an entry's texts. A dApp's text can reach them. */
+const MAX_TEXT = { name: 100, url: 300, summary: 200, detail: 500 } as const
+
+const cut = (text: string, max: number) => (text.length > max ? `${text.slice(0, max)}…` : text)
+
 /** Whether an entry stays, whatever the bound and whatever the owner clears. */
 const mustKeep = (entry: HistoryEntry) => entry.status === 'proposed'
 
@@ -104,7 +109,15 @@ export class History {
   }
 
   add(entry: Omit<HistoryEntry, 'id' | 'at'>): HistoryEntry {
-    const added = { ...entry, id: crypto.randomUUID(), at: new Date().toISOString() }
+    const added: HistoryEntry = {
+      ...entry,
+      // Only the name and URL, whatever else the caller's object holds.
+      dapp: { name: cut(entry.dapp.name, MAX_TEXT.name), url: cut(entry.dapp.url, MAX_TEXT.url) },
+      summary: cut(entry.summary, MAX_TEXT.summary),
+      ...(entry.detail === undefined ? {} : { detail: cut(entry.detail, MAX_TEXT.detail) }),
+      id: crypto.randomUUID(),
+      at: new Date().toISOString(),
+    }
     this.entries = trim([added, ...this.entries])
     this.save()
     return added
