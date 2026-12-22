@@ -449,16 +449,35 @@ describe('reads', () => {
     expect(controller.getState().notice).toBe(`A connected dApp could not read the ledger. ${reason}`)
   })
 
-  test("passes on the node's refusal with -32602 and the node's own code and cause only", async () => {
+  test("passes on the node's refusal with -32602 and a fixed text, without the wallet's data", async () => {
+    // The fake wallet passes the node's answer as the error's data. No wallet
+    // marks that data as the node's own, so the dApp never gets it.
     const topic = await connect()
     const id = await kit.request(topic, 'canton_ledgerApi', { requestMethod: 'get', resource: '/v2/version' })
 
     expect(kit.answerTo(id)).toEqual({
       id,
       jsonrpc: '2.0',
-      error: { code: -32602, message: "The owner's node refused the read. NOT_FOUND: No route for GET /v2/version." },
+      error: { code: -32602, message: "The owner's node refused the read." },
     })
+    expect(node.requests).toEqual([{ method: 'GET', path: '/v2/version' }])
     expect(controller.getState().notice).toBeNull()
+  })
+
+  test.each([
+    [4100, "The owner's wallet refused the read."],
+    [4200, "The owner's wallet does not support the read."],
+    [-32602, "The owner's node refused the read."],
+    [-32603, "The owner's wallet could not read the ledger. Try again later."],
+  ])("gives the dApp no text or data of the owner's wallet for a %s failure", async (code, text) => {
+    const secret = 'Test Wallet selected owner key 1220SECRET'
+    wallet.failWith.ledgerApi = { code, message: secret, data: { code: 'WALLET_ACCOUNT', cause: secret } }
+    const topic = await connect()
+    const id = await kit.request(topic, 'canton_ledgerApi', { requestMethod: 'get', resource: '/v2/state/ledger-end' })
+
+    expect(kit.answerTo(id)).toEqual({ id, jsonrpc: '2.0', error: { code, message: text } })
+    expect(JSON.stringify(kit.answers)).not.toContain('SECRET')
+    expect(JSON.stringify(history.list())).not.toContain('SECRET')
   })
 
   test("refuses a read as another party, and the owner's node never sees it", async () => {

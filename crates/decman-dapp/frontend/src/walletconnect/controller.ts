@@ -88,9 +88,6 @@ export type Dependencies = {
 
 const message = (error: unknown) => (error instanceof Error ? error.message : String(error))
 
-const isRecord = (value: unknown): value is Record<string, unknown> =>
-  typeof value === 'object' && value !== null && !Array.isArray(value)
-
 // The wallet's codes for a read that it or the node refused for certain. The
 // dApp gets them as they are. Any other failure becomes -32603.
 const READ_REFUSALS: Readonly<Record<number, string>> = {
@@ -99,22 +96,16 @@ const READ_REFUSALS: Readonly<Record<number, string>> = {
   [RPC_ERROR.invalidParams]: "The owner's node refused the read.",
 }
 
-/** The most characters of the node's cause that a dApp gets. */
-const MAX_CAUSE_CHARS = 500
-
 /**
  * The dApp's answer to a read that failed in the owner's wallet or node. The
- * wallet's text can name the wallet and the owner's key, so the dApp gets
- * only the wallet's refusal code and the participant's own code and cause.
+ * wallet's message and data can name the wallet and the owner's key. No
+ * wallet marks which data is the node's own answer, so the dApp gets only
+ * the wallet's refusal code and a fixed text.
  */
 function readFailure(error: unknown): RpcError {
   const wallet = error instanceof LedgerError ? error.wallet : undefined
   const code = wallet && Object.hasOwn(READ_REFUSALS, wallet.code) ? wallet.code : RPC_ERROR.internal
-  const text = READ_REFUSALS[code] ?? "The owner's wallet could not read the ledger. Try again later."
-  const data = wallet?.data
-  if (!isRecord(data) || typeof data.cause !== 'string') return new RpcError(code, text)
-  const cause = `${typeof data.code === 'string' ? `${data.code}: ` : ''}${data.cause}`.slice(0, MAX_CAUSE_CHARS)
-  return new RpcError(code, `${text} ${cause}`)
+  return new RpcError(code, READ_REFUSALS[code] ?? "The owner's wallet could not read the ledger. Try again later.")
 }
 
 function connectionOf(session: Session): Connection {

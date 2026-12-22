@@ -131,6 +131,8 @@ export class FakeWalletExtension {
   supportedMessageTypes = [TOPOLOGY_MESSAGE_TYPE]
   /** The methods that the user refuses in the wallet window. */
   readonly refuse = new Set<string>()
+  /** The error that the wallet answers to each method, in place of its work. */
+  readonly failWith: Record<string, { code: number; message: string; data?: unknown }> = {}
   /** How long the wallet takes to answer each method. */
   readonly delayMs: Record<string, number> = {}
   /** Every request, in the order the extension received them. */
@@ -191,6 +193,8 @@ export class FakeWalletExtension {
 
   private async handle(method: string, params: unknown): Promise<unknown> {
     if (this.refuse.has(method)) throw new RpcError(4001, 'Refused.')
+    const failure = this.failWith[method]
+    if (failure) throw new RpcError(failure.code, failure.message, failure.data)
     switch (method) {
       case 'status':
         return {
