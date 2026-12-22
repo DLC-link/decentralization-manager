@@ -276,10 +276,15 @@ describe('methods', () => {
     expect(localAnswer('canton_signMessage', PARTY, 'canton:devnet', '')).toBeUndefined()
   })
 
-  test('answer status and network without the ledger, and without any token', () => {
+  test('answer status with a user URL for the SDK, without the ledger, and without any token', () => {
     const status = localAnswer('canton_status', PARTY, 'canton:devnet', 'https://decman.example')
     expect(status).toEqual({
-      provider: { id: 'decman-dapp', providerType: 'remote', url: 'https://decman.example' },
+      provider: {
+        id: 'decman-dapp',
+        providerType: 'remote',
+        url: 'https://decman.example',
+        userUrl: 'https://decman.example',
+      },
       connection: { isConnected: true, isNetworkConnected: true },
       network: { networkId: 'canton:devnet' },
     })

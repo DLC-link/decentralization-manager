@@ -270,8 +270,9 @@ function walletOf(party: string, chain: string) {
 export function localAnswer(method: string, party: string, chain: string, origin: string): unknown {
   switch (method) {
     case METHOD.status:
+      // The dApp SDK's open() shows the wallet at userUrl, and throws without it.
       return {
-        provider: { id: 'decman-dapp', providerType: 'remote', url: origin },
+        provider: { id: 'decman-dapp', providerType: 'remote', url: origin, userUrl: origin },
         connection: { isConnected: true, isNetworkConnected: true },
         network: { networkId: chain },
       }
