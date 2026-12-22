@@ -438,6 +438,29 @@ describe('reads', () => {
     expect(node.requests).toEqual([])
   })
 
+  test('writes a read refused with 4100 to the dApp history, and no other read', async () => {
+    const topic = await connect()
+    const read = (params: object) => kit.request(topic, 'canton_ledgerApi', params)
+    await read({ requestMethod: 'get', resource: '/v2/state/ledger-end' })
+    await read({ requestMethod: 'get', resource: '/v2/version' })
+    await read({ requestMethod: 'get', resource: '/v2/state/ledger-end', query: { limit: 1 } })
+    await read({
+      requestMethod: 'post',
+      resource: '/v2/state/active-contracts',
+      body: { eventFormat: { filtersByParty: { [OTHER]: {} } }, activeAtOffset: 0 },
+    })
+
+    const refused = history.list().filter((entry) => entry.status === 'refused')
+    expect(refused).toEqual([
+      expect.objectContaining({
+        dapp: DAPP,
+        party: PARTY,
+        method: 'canton_ledgerApi',
+        detail: `A connected dApp can read only as the connected party, not as ${OTHER}.`,
+      }),
+    ])
+  })
+
   test('refuses a request on another chain than the connection', async () => {
     const topic = await connect()
     const id = await kit.request(topic, 'canton_status', {}, { chainId: 'canton:mainnet' })

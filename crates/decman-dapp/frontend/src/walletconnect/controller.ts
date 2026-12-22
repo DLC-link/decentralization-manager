@@ -467,7 +467,10 @@ export class WalletConnectController {
         checkAnswerSize(answer)
         await this.respond(topic, id, { result: answer })
       } catch (error) {
-        await refuse(error instanceof RpcError ? error : new RpcError(RPC_ERROR.internal, message(error)), false)
+        const answer = error instanceof RpcError ? error : new RpcError(RPC_ERROR.internal, message(error))
+        // A read refused as another party, for every party or as a write
+        // shows the owner what the dApp tried. A dApp that behaves never gets 4100.
+        await refuse(answer, answer.code === RPC_ERROR.unauthorized)
       }
       return
     }
