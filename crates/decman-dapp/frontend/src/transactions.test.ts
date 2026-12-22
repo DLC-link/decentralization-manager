@@ -529,14 +529,20 @@ describe("a shared party's tokens", { timeout: 20_000 }, () => {
 
     const assets = await assetsOf(alice, partyId)
 
-    const read = nodeCalls(nodes.alice, '/v2/state/active-contracts').at(-1)?.body as {
+    type Read = {
+      activeAtOffset: number
       eventFormat: { filtersByParty: Record<string, { cumulative: { identifierFilter: unknown }[] }> }
     }
-    expect(Object.keys(read.eventFormat.filtersByParty)).toEqual([partyId])
-    expect(read.eventFormat.filtersByParty[partyId].cumulative.map((f) => f.identifierFilter)).toEqual(
-      [HOLDING_INTERFACE_ID, TRANSFER_INSTRUCTION_INTERFACE_ID].map((interfaceId) => ({
-        InterfaceFilter: { value: { interfaceId, includeInterfaceView: true, includeCreatedEventBlob: false } },
-      })),
+    const reads = nodeCalls(nodes.alice, '/v2/state/active-contracts')
+      .slice(-2)
+      .map((r) => r.body as Read)
+    // One read for each interface, both at the ledger end.
+    expect(reads.map((r) => r.activeAtOffset)).toEqual([network.ledger.offset, network.ledger.offset])
+    expect(reads.map((r) => Object.keys(r.eventFormat.filtersByParty))).toEqual([[partyId], [partyId]])
+    expect(reads.map((r) => r.eventFormat.filtersByParty[partyId].cumulative.map((f) => f.identifierFilter))).toEqual(
+      [HOLDING_INTERFACE_ID, TRANSFER_INSTRUCTION_INTERFACE_ID].map((interfaceId) => [
+        { InterfaceFilter: { value: { interfaceId, includeInterfaceView: true, includeCreatedEventBlob: false } } },
+      ]),
     )
     expect(assets.holdings.map((h) => h.contractId)).toEqual([cid(1), cid(2), cid(3), cid(4)])
     expect(assets.balances).toEqual([
@@ -547,8 +553,9 @@ describe("a shared party's tokens", { timeout: 20_000 }, () => {
       [cid(6), alice.partyId, '100.0000000000'],
     ])
     expect(assets.outgoing.map((o) => [o.contractId, o.receiver])).toEqual([[cid(7), bob.partyId]])
-    expect(assets.possiblyTruncated).toBe(false)
-    expect(assets.failedViews).toBe(0)
+    const complete = { possiblyTruncated: false, failedViews: 0 }
+    expect(assets.holdingsRead).toEqual(complete)
+    expect(assets.offersRead).toEqual(complete)
     expect(incompleteRead(assets)).toBeNull()
   })
 
@@ -679,9 +686,9 @@ describe("a shared party's tokens", { timeout: 20_000 }, () => {
     network.ledger.tokens.push(holding(ACTIVE_CONTRACTS_LIMIT + 1, partyId, AMULET, '50.0'))
     const send = () => sendFromParty(alice, partyId, { instrumentId: AMULET, receiver: bob.partyId, amount: '10' })
 
-    expect((await assetsOf(alice, partyId)).possiblyTruncated).toBe(true)
+    expect((await assetsOf(alice, partyId)).holdingsRead.possiblyTruncated).toBe(true)
     await expect(send()).rejects.toThrow(
-      "Your wallet returned the most contracts that one read allows, so some of the party's contracts may be missing. The dApp cannot tell whether the party holds 10.0 unlocked Amulet.",
+      "Your wallet returned the most contracts that one read allows, so some of the party's holdings may be missing. The dApp cannot tell whether the party holds 10.0 unlocked Amulet.",
     )
     expect(prepares()).toEqual([])
 
@@ -692,6 +699,31 @@ describe("a shared party's tokens", { timeout: 20_000 }, () => {
     const { transfer } = (factoryCall.body as { choiceArguments: { transfer: { inputHoldingCids: string[] } } })
       .choiceArguments
     expect(transfer.inputHoldingCids).toEqual([cid(200)])
+  })
+
+  test("offers to the party cannot push its holdings out of the gateway's limit", async () => {
+    const { alice, bob } = await sharedParty()
+    await addRegistry(REGISTRY.url, '')
+    wallet.activeContractsLimit = ACTIVE_CONTRACTS_LIMIT
+    // Anyone can offer tokens to the party. Here the offers come before its only holding.
+    for (let n = 1; n <= ACTIVE_CONTRACTS_LIMIT; n += 1) {
+      network.ledger.tokens.push(offer(n, alice.partyId, partyId, '0.1'))
+    }
+    network.ledger.tokens.push(holding(ACTIVE_CONTRACTS_LIMIT + 1, partyId, AMULET, '50.0'))
+
+    const assets = await assetsOf(alice, partyId)
+
+    expect(assets.holdingsRead.possiblyTruncated).toBe(false)
+    expect(assets.offersRead.possiblyTruncated).toBe(true)
+    expect(assets.balances).toEqual([{ instrumentId: AMULET, unlocked: '50.0', locked: '0.0', holdings: 1 }])
+    expect(incompleteRead(assets)).toBe(
+      "Your wallet returned the most contracts that one read allows, so some of the party's transfer offers may be missing.",
+    )
+    await sendFromParty(alice, partyId, { instrumentId: AMULET, receiver: bob.partyId, amount: '10' })
+    const [factoryCall] = registry.calls.filter((c) => c.path.endsWith('/transfer-factory'))
+    const { transfer } = (factoryCall.body as { choiceArguments: { transfer: { inputHoldingCids: string[] } } })
+      .choiceArguments
+    expect(transfer.inputHoldingCids).toEqual([cid(ACTIVE_CONTRACTS_LIMIT + 1)])
   })
 
   test('a view that the node cannot compute leaves the read incomplete', async () => {
@@ -705,25 +737,30 @@ describe("a shared party's tokens", { timeout: 20_000 }, () => {
 
     const assets = await assetsOf(alice, partyId)
 
-    expect(assets.possiblyTruncated).toBe(false)
-    expect(assets.failedViews).toBe(2)
+    expect(assets.holdingsRead).toEqual({ possiblyTruncated: false, failedViews: 1 })
+    expect(assets.offersRead).toEqual({ possiblyTruncated: false, failedViews: 1 })
     expect(assets.balances).toEqual([{ instrumentId: AMULET, unlocked: '5.0', locked: '0.0', holdings: 1 }])
     expect(assets.incoming).toEqual([])
+    expect(incompleteRead(assets)).toBe(
+      "Your node could not read one of the party's holdings, so it is missing. Your node could not read one of the party's transfer offers, so it is missing.",
+    )
     const send = () => sendFromParty(alice, partyId, { instrumentId: AMULET, receiver: bob.partyId, amount: '10' })
     await expect(send()).rejects.toThrow(
-      "Your node could not read 2 of the party's contracts, so they are missing. The dApp cannot tell whether the party holds 10.0 unlocked Amulet.",
+      "Your node could not read one of the party's holdings, so it is missing. The dApp cannot tell whether the party holds 10.0 unlocked Amulet.",
     )
 
-    // With the lost holding as the only one left, the dApp still cannot tell.
-    network.ledger.tokens.splice(0, network.ledger.tokens.length, {
-      ...holding(2, partyId, AMULET, '50.0'),
-      viewError: 'The view failed.',
-    })
+    // With two lost holdings and no other holding, the dApp still cannot tell.
+    network.ledger.tokens.splice(
+      0,
+      network.ledger.tokens.length,
+      { ...holding(2, partyId, AMULET, '50.0'), viewError: 'The view failed.' },
+      { ...holding(4, partyId, AMULET, '50.0'), viewError: 'The view failed.' },
+    )
     expect(incompleteRead(await assetsOf(alice, partyId))).toBe(
-      "Your node could not read one of the party's contracts, so it is missing.",
+      "Your node could not read 2 of the party's holdings, so they are missing.",
     )
     await expect(send()).rejects.toThrow(
-      "Your node could not read one of the party's contracts, so it is missing. The dApp cannot tell whether the party holds 10.0 unlocked Amulet.",
+      "Your node could not read 2 of the party's holdings, so they are missing. The dApp cannot tell whether the party holds 10.0 unlocked Amulet.",
     )
     expect(prepares()).toEqual([])
   })

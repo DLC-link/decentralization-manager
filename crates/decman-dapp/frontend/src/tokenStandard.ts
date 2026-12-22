@@ -48,6 +48,14 @@ export type TransferOffer = {
 /** The party's total of one instrument. */
 export type Balance = { instrumentId: InstrumentId; unlocked: string; locked: string; holdings: number }
 
+/** What one read of the party's contracts may leave out. */
+export type ReadGaps = {
+  /** The read returned the gateway's limit, so some contracts may be missing. */
+  possiblyTruncated: boolean
+  /** The contracts whose view the node could not compute. The lists leave them out. */
+  failedViews: number
+}
+
 export type PartyAssets = {
   holdings: Holding[]
   balances: Balance[]
@@ -55,10 +63,10 @@ export type PartyAssets = {
   incoming: TransferOffer[]
   /** Offers from the party, which wait for their receivers. */
   outgoing: TransferOffer[]
-  /** The read returned the gateway's limit, so some contracts may be missing. */
-  possiblyTruncated: boolean
-  /** The contracts whose view the node could not compute. The holdings, balances and offers leave them out. */
-  failedViews: number
+  /** What the read of the holdings may leave out. A send depends on this read alone. */
+  holdingsRead: ReadGaps
+  /** What the read of the transfer offers may leave out. */
+  offersRead: ReadGaps
 }
 
 export type SendRequest = { instrumentId: InstrumentId; receiver: string; amount: string; description?: string }
@@ -171,42 +179,64 @@ function balancesOf(holdings: Holding[]): Balance[] {
   return totals.map((t) => ({ ...t, unlocked: formatAmount(t.unlocked), locked: formatAmount(t.locked) }))
 }
 
-/** The holdings and transfer offers of `partyId`, read through the owner's wallet. */
+/** The views of `interfaceId` that `partyId` sees at `offset`, and what the read may leave out. */
+async function readViews(
+  route: ledger.Route,
+  partyId: string,
+  offset: number,
+  interfaceId: string,
+): Promise<{ views: ContractView[]; gaps: ReadGaps }> {
+  const { contracts, possiblyTruncated } = await ledger.activeContracts(route, {
+    activeAtOffset: offset,
+    eventFormat: { filtersByParty: { [partyId]: { cumulative: [interfaceFilter(interfaceId)] } }, verbose: false },
+  })
+  const { views, failed } = viewsOf(contracts, interfaceId)
+  return { views, gaps: { possiblyTruncated, failedViews: failed } }
+}
+
+/**
+ * The holdings and transfer offers of `partyId`, read through the owner's
+ * wallet. Each list has its own read at the same offset, so that the
+ * gateway's limit on one read cannot let offers hide holdings.
+ */
 export async function assetsOf(owner: Owner, partyId: string): Promise<PartyAssets> {
   partyOf(owner, partyId)
   const { extension } = await ownerWallet(owner, { connect: false })
   const route = ledger.throughWallet(extension)
   const offset = await ledger.ledgerEnd(route)
-  const filters = [interfaceFilter(HOLDING_INTERFACE_ID), interfaceFilter(TRANSFER_INSTRUCTION_INTERFACE_ID)]
-  const { contracts, possiblyTruncated } = await ledger.activeContracts(route, {
-    activeAtOffset: offset,
-    eventFormat: { filtersByParty: { [partyId]: { cumulative: filters } }, verbose: false },
-  })
-  const holdingViews = viewsOf(contracts, HOLDING_INTERFACE_ID)
-  const offerViews = viewsOf(contracts, TRANSFER_INSTRUCTION_INTERFACE_ID)
-  const holdings = holdingViews.views.flatMap((v) => holdingOf(partyId, v))
-  const offers = offerViews.views.flatMap(offerOf)
+  const holdingsRead = await readViews(route, partyId, offset, HOLDING_INTERFACE_ID)
+  const offersRead = await readViews(route, partyId, offset, TRANSFER_INSTRUCTION_INTERFACE_ID)
+  const holdings = holdingsRead.views.flatMap((v) => holdingOf(partyId, v))
+  const offers = offersRead.views.flatMap(offerOf)
   return {
     holdings,
     balances: balancesOf(holdings),
     incoming: offers.filter((o) => o.receiver === partyId),
     outgoing: offers.filter((o) => o.sender === partyId),
-    possiblyTruncated,
-    failedViews: holdingViews.failed + offerViews.failed,
+    holdingsRead: holdingsRead.gaps,
+    offersRead: offersRead.gaps,
   }
 }
 
-/** Why a read may leave out some of the party's contracts, or null if it has them all. */
-export function incompleteRead({ possiblyTruncated, failedViews }: PartyAssets): string | null {
-  if (possiblyTruncated) {
-    return "Your wallet returned the most contracts that one read allows, so some of the party's contracts may be missing."
+/** What a read of the party's `list` leaves out, one sentence for each gap. */
+function gapsOf(gaps: ReadGaps, list: string): string[] {
+  const sentences: string[] = []
+  if (gaps.possiblyTruncated) {
+    sentences.push(
+      `Your wallet returned the most contracts that one read allows, so some of the party's ${list} may be missing.`,
+    )
   }
-  if (failedViews > 0) {
-    return failedViews === 1
-      ? "Your node could not read one of the party's contracts, so it is missing."
-      : `Your node could not read ${failedViews} of the party's contracts, so they are missing.`
+  if (gaps.failedViews === 1) sentences.push(`Your node could not read one of the party's ${list}, so it is missing.`)
+  if (gaps.failedViews > 1) {
+    sentences.push(`Your node could not read ${gaps.failedViews} of the party's ${list}, so they are missing.`)
   }
-  return null
+  return sentences
+}
+
+/** Why a read may leave out some of the party's holdings or offers, or null if it has them all. */
+export function incompleteRead({ holdingsRead, offersRead }: PartyAssets): string | null {
+  const sentences = [...gapsOf(holdingsRead, 'holdings'), ...gapsOf(offersRead, 'transfer offers')]
+  return sentences.length > 0 ? sentences.join(' ') : null
 }
 
 /** The registry's context as a choice's `extraArgs`. Both maps are Daml TextMaps, so never null. */
@@ -261,11 +291,11 @@ export async function sendFromParty(
   const total = inputs.reduce((sum, h) => sum + size(h), 0n)
   if (total < units) {
     const { id } = send.instrumentId
-    // Only a complete read shows that the party lacks the amount.
-    const incomplete = incompleteRead(assets)
-    if (incomplete) {
+    // Only a complete read of the holdings shows that the party lacks the amount.
+    const incomplete = gapsOf(assets.holdingsRead, 'holdings')
+    if (incomplete.length > 0) {
       throw new Error(
-        `${incomplete} The dApp cannot tell whether the party holds ${formatAmount(units)} unlocked ${id}.`,
+        `${incomplete.join(' ')} The dApp cannot tell whether the party holds ${formatAmount(units)} unlocked ${id}.`,
       )
     }
     if (inputs.length === 0) throw new Error(`The party holds no unlocked ${id}.`)
