@@ -377,6 +377,25 @@ describe('reads', () => {
     expect(node.requests).toEqual([{ method: 'POST', path: '/v2/state/active-contracts', body }])
   })
 
+  test("gives the dApp at most the SDK's limit of contracts, and sends the wallet no query", async () => {
+    coOwnParty()
+    for (const id of ['00a1', '00a2', '00a3']) node.network.ledger.contracts.push(contractOf(PARTY, id))
+    const topic = await connect()
+    const body = { eventFormat: { filtersByParty: { [PARTY]: {} }, verbose: false }, activeAtOffset: 0 }
+    const id = await kit.request(topic, 'canton_ledgerApi', {
+      requestMethod: 'post',
+      resource: '/v2/state/active-contracts',
+      body,
+      query: { limit: 2 },
+    })
+
+    const answer = kit.answerTo(id) as { result: unknown[] }
+    expect(answer.result).toHaveLength(2)
+    expect(node.requests).toEqual([{ method: 'POST', path: '/v2/state/active-contracts', body }])
+    const sent = wallet.requests.filter((r) => r.method === 'ledgerApi').at(-1)
+    expect(sent?.params).not.toHaveProperty('query')
+  })
+
   test('answers -32603 to a read that the wallet does not answer in time, and frees its place', async () => {
     let calls = 0
     const route = vi.fn(async () => {

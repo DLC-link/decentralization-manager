@@ -516,14 +516,17 @@ export class WalletConnectController {
       this.set({ notice: `A connected dApp could not read the ledger. ${message(error)}` })
       throw new RpcError(RPC_ERROR.internal, "The owner's wallet cannot read the ledger now. Try again later.")
     }
+    let answer: unknown
     try {
-      return await node(read.method, read.resource, read.body)
+      answer = await node(read.method, read.resource, read.body)
     } catch (error) {
       // The node's refusal of a read is the dApp's matter. Any other failure is the owner's.
       const refusedByNode = error instanceof LedgerError && error.wallet?.code === RPC_ERROR.invalidParams
       if (!refusedByNode) this.set({ notice: `A connected dApp's read failed in the owner's wallet. ${message(error)}` })
       throw readFailure(error)
     }
+    // The dApp asked for at most `limit` items. The wallet got no limit, because it refuses a query.
+    return read.limit !== undefined && Array.isArray(answer) ? answer.slice(0, read.limit) : answer
   }
 
   /**

@@ -232,6 +232,48 @@ describe('ledger reads', () => {
     }
   })
 
+  // The shapes that the dApp SDK's ledger client sends (getActiveContracts,
+  // fetchActiveContractsUntilComplete and fetchUpdates).
+  const sdkContracts = { eventFormat: { filtersByParty: { [PARTY]: {} }, verbose: false }, activeAtOffset: 7 }
+  const updates = {
+    beginExclusive: 0,
+    endInclusive: 7,
+    updateFormat: {
+      includeTransactions: {
+        eventFormat: { filtersByParty: { [PARTY]: {} }, verbose: false },
+        transactionShape: 'TRANSACTION_SHAPE_ACS_DELTA',
+      },
+    },
+  }
+
+  test.each<[string, string, object, object, number | undefined]>([
+    ['getActiveContracts with a limit', '/v2/state/active-contracts', sdkContracts, { limit: 10 }, 10],
+    ['getActiveContracts without a limit', '/v2/state/active-contracts', sdkContracts, {}, undefined],
+    ['fetchActiveContractsUntilComplete', '/v2/updates', updates, { limit: 200 }, 200],
+    ['fetchUpdates', '/v2/updates', updates, { limit: 100, stream_idle_timeout_ms: 1000 }, 100],
+  ])("take the SDK's query of %s, and keep its limit instead of forwarding it", (_case, resource, body, query, limit) => {
+    const read = readLedgerRequest({ requestMethod: 'post', resource, body, query }, PARTY)
+    expect(read).toEqual({ method: 'POST', resource, body, ...(limit === undefined ? {} : { limit }) })
+  })
+
+  test('refuse a limit that is not a positive whole number with -32602', () => {
+    for (const query of [{ limit: 0 }, { limit: -1 }, { limit: 1.5 }, { limit: '10' }, { limit: null }, { stream_idle_timeout_ms: 'x' }]) {
+      const params = { requestMethod: 'post', resource: '/v2/updates', body: updates, query }
+      expect(errorOf(() => readLedgerRequest(params, PARTY))).toMatchObject({ code: RPC_ERROR.invalidParams })
+    }
+  })
+
+  test('refuse any other query, and a limit on a read that Canton gives no limit, with 4200', () => {
+    for (const [resource, body, query] of [
+      ['/v2/updates', updates, { limit: 5, offset: 3 }],
+      ['/v2/updates/update-by-offset', { offset: 3, updateFormat: updates.updateFormat }, { limit: 5 }],
+      ['/v2/state/active-contracts', sdkContracts, 'limit=5'],
+    ] as const) {
+      const params = { requestMethod: 'post', resource, body, query }
+      expect(errorOf(() => readLedgerRequest(params, PARTY))).toMatchObject({ code: RPC_ERROR.unsupported })
+    }
+  })
+
   test('repeat at most 100 characters of the method of a read that it does not forward', () => {
     const error = errorOf(() => readLedgerRequest({ requestMethod: 'x'.repeat(80_000), resource: '/v2/version' }, PARTY))
     expect(error.code).toBe(RPC_ERROR.unauthorized)

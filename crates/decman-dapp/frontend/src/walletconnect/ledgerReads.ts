@@ -4,7 +4,8 @@
 // read must name the connected party and no other.
 import { RPC_ERROR, RpcError } from './protocol'
 
-export type LedgerRead = { method: 'GET' | 'POST'; resource: string; body?: object }
+/** A read to send. `limit` is the most items of the answer that the dApp gets. */
+export type LedgerRead = { method: 'GET' | 'POST'; resource: string; body?: object; limit?: number }
 
 const GET_PATHS: ReadonlySet<string> = new Set([
   '/v2/version',
@@ -65,6 +66,13 @@ const POST_BODIES: Readonly<Record<string, Fields>> = {
   '/v2/updates/update-by-offset': { offset: true, updateFormat: UPDATE_FORMAT },
   '/v2/events/events-by-contract-id': { contractId: true, eventFormat: EVENT_FORMAT },
 }
+
+// The reads that take Canton's `limit` and `stream_idle_timeout_ms` query
+// parameters. The dApp SDK sends them. The DecMan dApp does not forward
+// them, because the owner's wallet refuses a query. It cuts the answer to
+// `limit` items itself.
+const LIMIT_PATHS: ReadonlySet<string> = new Set(['/v2/state/active-contracts', '/v2/updates'])
+const QUERY_FIELDS: ReadonlySet<string> = new Set(['limit', 'stream_idle_timeout_ms'])
 
 // The paths that submit or prepare a transaction, which a dApp sends with
 // canton_prepareSignExecute instead.
@@ -173,6 +181,29 @@ function isOwnPartyPath(resource: string, party: string): boolean {
 }
 
 /**
+ * The `limit` of a read's query, or undefined without one. Throws for any
+ * other query, or for a query on a read that Canton gives no limit.
+ */
+function queryLimit(query: unknown, resource: string): number | undefined {
+  if (isEmpty(query)) return undefined
+  if (!isRecord(query) || !LIMIT_PATHS.has(resource) || Object.keys(query).some((name) => !QUERY_FIELDS.has(name))) {
+    throw new RpcError(
+      RPC_ERROR.unsupported,
+      'The DecMan dApp takes only the query parameters limit and stream_idle_timeout_ms, on the active contracts and updates reads.',
+    )
+  }
+  const { limit, stream_idle_timeout_ms: idle } = query
+  if (idle !== undefined && !(Number.isSafeInteger(idle) && (idle as number) >= 0)) {
+    throw new RpcError(RPC_ERROR.invalidParams, 'The query parameter stream_idle_timeout_ms must be a whole number.')
+  }
+  if (limit === undefined) return undefined
+  if (!(Number.isSafeInteger(limit) && (limit as number) > 0)) {
+    throw new RpcError(RPC_ERROR.invalidParams, 'The query parameter limit must be a positive whole number.')
+  }
+  return limit as number
+}
+
+/**
  * Checks the params of a `canton_ledgerApi` request from a dApp connected
  * as `party`. Returns the call to send, or throws the dApp's error.
  */
@@ -182,9 +213,10 @@ export function readLedgerRequest(params: unknown, party: string): LedgerRead {
   if (typeof resource !== 'string' || !resource.startsWith('/')) {
     throw new RpcError(RPC_ERROR.invalidParams, 'canton_ledgerApi needs a resource path that starts with /.')
   }
-  if (!isEmpty(query) || !isEmpty(path) || /[?#]/u.test(resource)) {
+  if (!isEmpty(path) || /[?#]/u.test(resource)) {
     throw new RpcError(RPC_ERROR.unsupported, 'The DecMan dApp does not forward query or path parameters.')
   }
+  const limit = queryLimit(query, resource)
   const method = typeof requestMethod === 'string' ? requestMethod.toUpperCase() : ''
   if (method === 'GET') {
     if (body !== undefined) throw new RpcError(RPC_ERROR.invalidParams, 'A GET request has no body.')
@@ -193,7 +225,7 @@ export function readLedgerRequest(params: unknown, party: string): LedgerRead {
     if (!isRecord(body)) throw new RpcError(RPC_ERROR.invalidParams, 'A POST request needs an object body.')
     checkFields(body, POST_BODIES[resource], '')
     checkPartyScope(body, party)
-    return { method, resource, body }
+    return limit === undefined ? { method, resource, body } : { method, resource, body, limit }
   }
   if (SUBMISSION_PATH.test(resource)) {
     throw refuse('A connected dApp may only read through canton_ledgerApi. Send transactions with canton_prepareSignExecute.')
