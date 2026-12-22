@@ -39,6 +39,9 @@ export const CHECK_MS = 5_000
 /** The most ledger reads that one connection may have on the owner's node at once. */
 export const MAX_READS_IN_FLIGHT = 4
 
+/** How long a ledger read waits for the owner's wallet, in milliseconds. */
+export const READ_TIMEOUT_MS = 30_000
+
 export type ConnectionProposal = {
   id: number
   dapp: PeerMetadata
@@ -84,6 +87,8 @@ export type Dependencies = {
   history: History
   /** This dApp's origin, which canton_status reports. */
   origin: string
+  /** How long a ledger read may wait for the owner's wallet. READ_TIMEOUT_MS when absent. */
+  readTimeoutMs?: number
 }
 
 const message = (error: unknown) => (error instanceof Error ? error.message : String(error))
@@ -483,9 +488,18 @@ export class WalletConnectController {
       )
     }
     this.reading.set(topic, running + 1)
+    let timer: ReturnType<typeof setTimeout> | undefined
+    // A wallet that never answers would hold the read's place for good.
+    const timeout = new Promise<never>((_, reject) => {
+      timer = setTimeout(() => {
+        this.set({ notice: "A connected dApp's read got no answer from your wallet in time." })
+        reject(new RpcError(RPC_ERROR.internal, "The owner's wallet did not answer in time. Try again later."))
+      }, this.deps.readTimeoutMs ?? READ_TIMEOUT_MS)
+    })
     try {
-      return await this.ledgerRead(params, party, chain)
+      return await Promise.race([this.ledgerRead(params, party, chain), timeout])
     } finally {
+      clearTimeout(timer)
       const left = (this.reading.get(topic) ?? 1) - 1
       if (left > 0) this.reading.set(topic, left)
       else this.reading.delete(topic)

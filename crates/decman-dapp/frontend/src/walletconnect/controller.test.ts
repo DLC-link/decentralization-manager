@@ -377,6 +377,30 @@ describe('reads', () => {
     expect(node.requests).toEqual([{ method: 'POST', path: '/v2/state/active-contracts', body }])
   })
 
+  test('answers -32603 to a read that the wallet does not answer in time, and frees its place', async () => {
+    let calls = 0
+    const route = vi.fn(async () => {
+      calls += 1
+      if (calls === 1) await new Promise(() => {})
+      return { offset: 7 }
+    })
+    await controller.stop()
+    controller = newController({ ownerNode: async () => route, readTimeoutMs: 50 })
+    await controller.start()
+    const topic = await connect()
+    const read = () => kit.request(topic, 'canton_ledgerApi', { requestMethod: 'get', resource: '/v2/state/ledger-end' })
+
+    const stuck = await read()
+    expect(kit.answerTo(stuck)).toEqual({
+      id: stuck,
+      jsonrpc: '2.0',
+      error: { code: -32603, message: "The owner's wallet did not answer in time. Try again later." },
+    })
+    expect(controller.getState().notice).toContain('no answer from your wallet in time')
+    const next = await read()
+    expect(kit.answerTo(next)).toMatchObject({ result: { offset: 7 } })
+  })
+
   test("reads the party's updates through the owner's wallet when the wallet co-owns the party", async () => {
     coOwnParty()
     const topic = await connect()
