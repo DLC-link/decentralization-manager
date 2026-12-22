@@ -27,8 +27,14 @@ function holding(n: number, instrumentId: InstrumentId, amount: string): TokenCo
   }
 }
 
-function offer(n: number, sender: string, receiver: string, instrumentId: InstrumentId): TokenContract {
-  const transfer = { sender, receiver, amount: '7.0', instrumentId, executeBefore: '2030-01-01T00:00:00Z' }
+function offer(
+  n: number,
+  sender: string,
+  receiver: string,
+  instrumentId: InstrumentId,
+  executeBefore = '2030-01-01T00:00:00Z',
+): TokenContract {
+  const transfer = { sender, receiver, amount: '7.0', instrumentId, executeBefore }
   return {
     contractId: cid(n),
     interfaceId: `${'55'.repeat(32)}:Splice.Api.Token.TransferInstructionV1:TransferInstruction`,
@@ -88,6 +94,27 @@ describe("a shared party's assets", { timeout: 20_000 }, () => {
       ['From the party', '7.0', 'Gold', 'issuer-b'],
     ])
     expect(rows.map((row) => row.cells[4].title)).toEqual([GOLD_A.admin, GOLD_B.admin, GOLD_B.admin])
+  })
+
+  test('an expired offer from the party says that it expired', async () => {
+    const { alice, bob } = await sharedParty()
+    const expired = new Date(Date.now() - 60_000).toISOString()
+    tab.network.ledger.tokens.push(
+      offer(1, tab.partyId, bob.partyId, AMULET, expired),
+      offer(2, tab.partyId, bob.partyId, GOLD_A),
+    )
+
+    render(<PartyAssets owner={alice} partyId={tab.partyId} />)
+
+    const table = (await screen.findByRole('heading', { name: 'Transfer offers' })).parentElement?.querySelector(
+      'table',
+    )
+    if (!table) throw new Error('The offers have no table.')
+    const rows = within(table).getAllByRole('row').slice(1) as HTMLTableRowElement[]
+    expect(rows.map((row) => [row.cells[3].textContent, row.cells[6].textContent])).toEqual([
+      ['Amulet', 'Expired'],
+      ['Gold', 'Waits for the receiver'],
+    ])
   })
 
   test('a holding that the node cannot read leaves a warning', async () => {

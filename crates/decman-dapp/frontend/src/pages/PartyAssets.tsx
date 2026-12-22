@@ -12,6 +12,7 @@ import {
   showAmount,
   type Balance,
   type InstrumentId,
+  type OutgoingOffer,
   type PartyAssets as Assets,
   type TransferOffer,
 } from '../tokenStandard'
@@ -130,7 +131,7 @@ function Offers({
   owner: Owner
   partyId: string
   incoming: TransferOffer[]
-  outgoing: TransferOffer[]
+  outgoing: OutgoingOffer[]
 }) {
   if (incoming.length === 0 && outgoing.length === 0) return null
   return (
@@ -179,7 +180,13 @@ function Offers({
               <td>{showAmount(offer.amount)}</td>
               <Instrument instrumentId={offer.instrumentId} />
               <td>{new Date(offer.executeBefore).toLocaleString()}</td>
-              <td className="muted">Waits for the receiver</td>
+              {offer.expired ? (
+                <td>
+                  <Badge tone="warn">Expired</Badge>
+                </td>
+              ) : (
+                <td className="muted">Waits for the receiver</td>
+              )}
             </tr>
           ))}
         </tbody>
