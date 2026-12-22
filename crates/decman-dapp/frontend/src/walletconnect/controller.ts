@@ -6,6 +6,7 @@ import {
   RPC_ERROR,
   RpcError,
   echo,
+  METHOD,
   SESSION_ERROR,
   UNKNOWN_DAPP,
   localAnswer,
@@ -419,7 +420,10 @@ export class WalletConnectController {
       await refuse(new RpcError(RPC_ERROR.unsupported, unsupportedReason(call.method)), true)
       return
     }
-    const answer = localAnswer(call.method, account.party, account.chain, this.deps.origin)
+    // The status says whether the owner's wallet is still on the connection's network.
+    const onNetwork =
+      call.method !== METHOD.status || (await this.deps.walletNetwork().catch(() => null)) === account.chain
+    const answer = localAnswer(call.method, account.party, account.chain, this.deps.origin, onNetwork)
     if (answer !== undefined) {
       await this.respond(topic, id, { result: answer })
       return

@@ -260,6 +260,20 @@ describe('connections', () => {
 })
 
 describe('reads', () => {
+  test("answers the status with the network not connected while the wallet is on another network", async () => {
+    const topic = await connect()
+    const status = () => kit.request(topic, 'canton_status', {})
+    const before = await status()
+    expect(kit.answerTo(before)).toMatchObject({ result: { connection: { isConnected: true, isNetworkConnected: true } } })
+
+    walletNetwork = 'canton:mainnet'
+    const after = await status()
+    expect(kit.answerTo(after)).toMatchObject({
+      result: { connection: { isConnected: true, isNetworkConnected: false }, network: { networkId: 'canton:devnet' } },
+    })
+    expect(kit.sessions()).toHaveLength(1)
+  })
+
   test('answers the account methods with the party, without a single public key', async () => {
     const topic = await connect()
     const id = await kit.request(topic, 'canton_getPrimaryAccount', {})
