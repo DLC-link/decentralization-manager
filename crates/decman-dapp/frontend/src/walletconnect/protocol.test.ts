@@ -163,6 +163,75 @@ describe('connection asks', () => {
   })
 })
 
+describe('untrusted proposals', () => {
+  test('read a malformed proposal without throwing, and keep only its strings', () => {
+    expect(readConnectionAsk({ canton: null }, undefined).refusal).toBe('The dApp asks for no Canton network.')
+    expect(readConnectionAsk('canton', [SDK_NAMESPACES]).refusal).toBe('The dApp asks for no Canton network.')
+    expect(readConnectionAsk({ canton: 'x', 'canton:devnet': 7 }, null).chains).toEqual([])
+    expect(readConnectionAsk({ canton: { chains: 'canton:devnet' } }, undefined).chains).toEqual([])
+    const ask = readConnectionAsk(undefined, {
+      canton: {
+        chains: [7, 'canton:devnet', null],
+        methods: [{}, 'canton_status', 5, ['canton_ledgerApi']],
+        events: [null, 'txChanged', { a: 1 }],
+      },
+    })
+    expect(ask).toMatchObject({
+      chains: ['canton:devnet'],
+      methods: ['canton_status'],
+      events: ['txChanged'],
+      unsupportedMethods: [],
+      refusal: null,
+    })
+  })
+
+  test('list only canton_ method names and event names of a sane length', () => {
+    const longest = `canton_${'a'.repeat(64)}`
+    const ask = readConnectionAsk(
+      {
+        canton: {
+          chains: ['canton:devnet'],
+          methods: ['canton_status', `${longest}a`, longest, 'canton_sign-message', 'canton_', 'canton_ledgerApi '],
+          events: ['txChanged', 'a'.repeat(65), 'status changed', ''],
+        },
+      },
+      undefined,
+    )
+    expect(ask.methods).toEqual(['canton_status', longest])
+    expect(ask.unsupportedMethods).toEqual([longest])
+    expect(ask.events).toEqual(['txChanged'])
+  })
+
+  test('cap the dApp text that a reason repeats', () => {
+    const method = `canton_${'x'.repeat(10_000)}`
+    expect(unsupportedReason(method)).toBe(`The DecMan dApp does not support ${method.slice(0, 100)}….`)
+    const ask = readConnectionAsk({ ...SDK_NAMESPACES, [`eip155${'x'.repeat(10_000)}`]: {} }, undefined)
+    expect(ask.refusal?.length).toBeLessThan(200)
+    expect(ask.refusal).toMatch(/^The dApp also requires eip155x+…\. The DecMan dApp offers only a Canton party\.$/u)
+  })
+
+  test('accept only a CAIP-2 chain id in the Canton namespace', () => {
+    const longest = `canton:${'a'.repeat(32)}`
+    const ask = readConnectionAsk(undefined, {
+      canton: {
+        chains: [
+          'canton:',
+          'canton:dev net',
+          'canton:testnet (no real funds)',
+          'canton:a:b',
+          `${longest}a`,
+          'canton:devnet',
+          'canton:my-net_1',
+          longest,
+        ],
+      },
+      'canton:': {},
+    })
+    expect(ask.chains).toEqual(['canton:devnet', 'canton:my-net_1', longest])
+    expect(readConnectionAsk({ 'canton:': {} }, undefined).refusal).toBe('The dApp asks for no Canton network.')
+  })
+})
+
 describe('methods', () => {
   test('sort reads, transactions and the rest', () => {
     expect(methodKind('canton_ledgerApi')).toBe('read')

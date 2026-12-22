@@ -84,12 +84,18 @@ export function methodKind(method: string): MethodKind {
   return 'unsupported'
 }
 
+/** The most characters of dApp text that the DecMan dApp repeats in a reason. */
+const MAX_ECHO_CHARS = 100
+
+/** dApp text, cut to a length that the history and the pages can hold. */
+const echo = (text: string) => (text.length > MAX_ECHO_CHARS ? `${text.slice(0, MAX_ECHO_CHARS)}…` : text)
+
 /** Why the dApp refuses a method that a session may still list. */
 export function unsupportedReason(method: string): string {
   if (method === METHOD.signMessage) {
     return 'A party with several owners has no single key, so the DecMan dApp cannot sign a message for it.'
   }
-  return `The DecMan dApp does not support ${method}.`
+  return `The DecMan dApp does not support ${echo(method)}.`
 }
 
 export const accountOf = (chain: string, party: string) => `${chain}:${encodeURIComponent(party)}`
@@ -105,7 +111,10 @@ export function partyOfAccount(account: string): string | null {
   }
 }
 
-/** One namespace of a session proposal, as WalletConnect sends it. */
+/**
+ * One namespace of a session proposal, as WalletConnect sends it. WalletKit
+ * does not check a proposal's shape, so the rules read each field as unknown.
+ */
 export type ProposedNamespace = { chains?: string[]; methods?: string[]; events?: string[] }
 
 /** What a dApp asks for in the Canton namespace, and why the DecMan dApp cannot give it, if it cannot. */
@@ -126,27 +135,46 @@ export type ConnectionAsk = {
 const isCanton = (key: string) => key === NAMESPACE || key.startsWith(`${NAMESPACE}:`)
 const unique = (values: string[]) => [...new Set(values)]
 
+const isRecord = (value: unknown): value is Record<string, unknown> =>
+  typeof value === 'object' && value !== null && !Array.isArray(value)
+
+/** The string entries of a list from a dApp. Anything else counts as no entry. */
+const strings = (value: unknown): string[] =>
+  Array.isArray(value) ? value.filter((entry): entry is string => typeof entry === 'string') : []
+
+/** A CAIP-2 chain id in the Canton namespace, such as `canton:devnet`. */
+const CANTON_CHAIN = /^canton:[-_a-zA-Z0-9]{1,32}$/u
+/** A Canton method name, as CIP-103 names them with a `canton_` prefix. */
+const CANTON_METHOD = /^canton_[A-Za-z]{1,64}$/u
+/** An event name, as CIP-103 names them. */
+const EVENT = /^[A-Za-z]{1,64}$/u
+
+const isCantonChain = (chain: string) => CANTON_CHAIN.test(chain)
+
 /** The Canton chains, methods and events of a session proposal's namespaces. */
-function cantonPart(namespaces: Record<string, ProposedNamespace> | undefined) {
-  const parts = Object.entries(namespaces ?? {}).filter(([key]) => isCanton(key))
+function cantonPart(namespaces: unknown) {
+  const parts = Object.entries(isRecord(namespaces) ? namespaces : {}).filter(
+    (part): part is [string, Record<string, unknown>] => isCanton(part[0]) && isRecord(part[1]),
+  )
   // A namespace key can name a chain itself, as in `canton:devnet`.
-  const chains = parts.flatMap(([key, ns]) => (key === NAMESPACE ? (ns.chains ?? []) : [key]))
+  const chains = parts.flatMap(([key, ns]) => (key === NAMESPACE ? strings(ns.chains) : [key]))
   return {
-    chains: unique(chains.filter((chain) => chain.startsWith(`${NAMESPACE}:`))),
-    methods: unique(parts.flatMap(([, ns]) => ns.methods ?? [])),
-    events: unique(parts.flatMap(([, ns]) => ns.events ?? [])),
+    chains: unique(chains.filter(isCantonChain)),
+    methods: unique(parts.flatMap(([, ns]) => strings(ns.methods)).filter((method) => CANTON_METHOD.test(method))),
+    events: unique(parts.flatMap(([, ns]) => strings(ns.events)).filter((event) => EVENT.test(event))),
   }
 }
+
+/** The namespace keys of a proposal that are not Canton's. */
+const otherNamespaces = (namespaces: unknown) =>
+  Object.keys(isRecord(namespaces) ? namespaces : {}).filter((key) => !isCanton(key))
 
 /**
  * Reads a session proposal. The DecMan dApp offers one party on one Canton
  * chain. It refuses a dApp that requires another namespace or several
  * Canton chains at once.
  */
-export function readConnectionAsk(
-  required: Record<string, ProposedNamespace> | undefined,
-  optional: Record<string, ProposedNamespace> | undefined,
-): ConnectionAsk {
+export function readConnectionAsk(required: unknown, optional: unknown): ConnectionAsk {
   const must = cantonPart(required)
   const may = cantonPart(optional)
   const chains = unique([...must.chains, ...may.chains])
@@ -159,20 +187,20 @@ export function readConnectionAsk(
     events: unique([...must.events, ...may.events]),
     unsupportedMethods: methods.filter((method) => methodKind(method) === 'unsupported'),
   }
-  const others = Object.keys(required ?? {}).filter((key) => !isCanton(key))
+  const others = otherNamespaces(required)
   let refusal: string | null = null
   if (others.length > 0) {
-    refusal = `The dApp also requires ${others.join(', ')}. The DecMan dApp offers only a Canton party.`
+    refusal = `The dApp also requires ${echo(others.join(', '))}. The DecMan dApp offers only a Canton party.`
   } else if (chains.length === 0) {
     refusal = 'The dApp asks for no Canton network.'
   } else if (must.chains.length > 1) {
-    refusal = `The dApp requires several Canton networks at once: ${must.chains.join(', ')}. A party lives on one.`
+    refusal = `The dApp requires several Canton networks at once: ${echo(must.chains.join(', '))}. A party lives on one.`
   }
   return { ...ask, refusal }
 }
 
 /** The chain that the approval screen offers first: the required one, else the first one asked for. */
-export function defaultChain(ask: ConnectionAsk, required: Record<string, ProposedNamespace> | undefined): string {
+export function defaultChain(ask: ConnectionAsk, required: unknown): string {
   return cantonPart(required).chains[0] ?? ask.chains[0]
 }
 
