@@ -11,6 +11,7 @@
 //   with the executed transaction.
 // The convention may change once Canton over WalletConnect is standardized.
 import { partyHint } from '../format'
+import type { PeerMetadata } from './walletKit'
 
 export const NAMESPACE = 'canton'
 
@@ -96,7 +97,7 @@ const MAX_ECHO_CHARS = 100
 const MAX_LISTED = 10
 
 /** dApp text, cut to a length that the history and the pages can hold. */
-const echo = (text: string) => (text.length > MAX_ECHO_CHARS ? `${text.slice(0, MAX_ECHO_CHARS)}…` : text)
+export const echo = (text: string) => (text.length > MAX_ECHO_CHARS ? `${text.slice(0, MAX_ECHO_CHARS)}…` : text)
 
 /** Why the dApp refuses a method that a session may still list. */
 export function unsupportedReason(method: string): string {
@@ -256,6 +257,40 @@ export function readConnectionAsk(required: unknown, optional: unknown, network:
     )
   }
   return { ...ask, refusal }
+}
+
+/** The most characters of each part of a dApp's metadata that the DecMan dApp keeps. */
+const MAX_METADATA = { name: 100, description: 300, url: 300, icon: 500 } as const
+/** The most icons of a dApp that the DecMan dApp keeps. */
+const MAX_ICONS = 3
+
+export const UNKNOWN_DAPP: PeerMetadata = { name: 'Unknown dApp', description: '', url: '', icons: [] }
+
+const cut = (value: unknown, max: number) => (typeof value === 'string' ? value.slice(0, max) : '')
+const isWebUrl = (value: string, schemes: string[]) => {
+  try {
+    return schemes.includes(new URL(value).protocol)
+  } catch {
+    return false
+  }
+}
+
+/**
+ * A dApp's metadata, as the pages and the history may hold it. WalletKit
+ * does not check its shape. Each text is cut to a fixed length, the URL
+ * must be http or https, and only a few https icons stay.
+ */
+export function peerMetadata(value: unknown): PeerMetadata {
+  if (!isRecord(value)) return UNKNOWN_DAPP
+  const url = cut(value.url, MAX_METADATA.url)
+  return {
+    name: cut(value.name, MAX_METADATA.name) || UNKNOWN_DAPP.name,
+    description: cut(value.description, MAX_METADATA.description),
+    url: isWebUrl(url, ['http:', 'https:']) ? url : '',
+    icons: strings(value.icons)
+      .filter((icon) => icon.length <= MAX_METADATA.icon && isWebUrl(icon, ['https:']))
+      .slice(0, MAX_ICONS),
+  }
 }
 
 /** The session namespaces that approve `ask` with `party` as the one account. */
