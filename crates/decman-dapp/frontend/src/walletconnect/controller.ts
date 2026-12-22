@@ -547,7 +547,7 @@ export class WalletConnectController {
     this.set({
       notice: `A connected dApp on ${chain} sent a request, but your wallet is on ${echo(network)}. The DecMan dApp refused it. Switch your wallet back to ${chain}, or connect the dApp again.`,
     })
-    throw new RpcError(RPC_ERROR.internal, "The owner's wallet is on another network now. Try again later.")
+    throw new RpcError(RPC_ERROR.chainDisconnected, "The owner's wallet is on another network now. Try again later.")
   }
 
   /** One check at a time. A check that is running is the answer to a second call. */

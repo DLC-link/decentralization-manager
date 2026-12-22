@@ -531,7 +531,7 @@ describe('reads', () => {
     expect(kit.answerTo(id)).toEqual({
       id,
       jsonrpc: '2.0',
-      error: { code: -32603, message: "The owner's wallet is on another network now. Try again later." },
+      error: { code: 4901, message: "The owner's wallet is on another network now. Try again later." },
     })
     expect(node.requests).toEqual([])
     expect(controller.getState().notice).toContain('your wallet is on canton:mainnet')
