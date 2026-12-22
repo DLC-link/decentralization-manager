@@ -3,6 +3,7 @@ import { TOPOLOGY_NOTE, hostStep, hostedByOwnNode, isComplete, proposalsOf, role
 import { useSnapshot, type Proposal } from '../proposalStore'
 import type { Owner } from '../session'
 import { Avatar, Badge, EmptyState, Hex, PartyId, Person, Section, Uid } from '../ui'
+import { PartyAssets } from './PartyAssets'
 import { PartyTransactions, requestsToSign } from './PartyTransactions'
 import { HOST_STEP } from './Proposals'
 
@@ -60,6 +61,7 @@ export function PartyDetail({ owner, partyId }: { owner: Owner; partyId: string 
   return (
     <>
       <Overview owner={owner} party={party} />
+      {hostedByOwnNode(party, owner) && <PartyAssets owner={owner} partyId={partyId} />}
       <PartyTransactions owner={owner} partyId={partyId} />
     </>
   )

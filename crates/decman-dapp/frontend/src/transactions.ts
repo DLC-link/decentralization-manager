@@ -119,8 +119,10 @@ export function transactionOutcome(requestId: string): TransactionOutcome {
 /**
  * Asks the owner's node to prepare `commands` as the party alone, with
  * scheme V3 and a max record time `TRANSACTION_LIFETIME_MS` from now.
- * `disclosedContracts` are contracts that the party cannot see, such as a
- * registry's, in the JSON Ledger API's shape.
+ * `runBefore` brings the max record time forward, for a transaction that
+ * the ledger refuses after that time. The request's deadline is the max
+ * record time. `disclosedContracts` are contracts that the party cannot
+ * see, such as a registry's, in the JSON Ledger API's shape.
  */
 export async function prepareAsParty(
   owner: Owner,
@@ -128,15 +130,17 @@ export async function prepareAsParty(
   commands: LedgerCommand[],
   disclosedContracts: RequestBody[] = [],
   now = new Date(),
+  runBefore?: Date,
 ): Promise<PreparedTransaction> {
   partyOf(owner, partyId)
   const { extension } = await ownerWallet(owner, { connect: true })
+  const lifetimeEnd = now.getTime() + TRANSACTION_LIFETIME_MS
   const request = prepareTransactionRequest({
     partyId,
     commandId: `decman-dapp-${crypto.randomUUID()}`,
     commands,
     disclosedContracts,
-    maxRecordTime: new Date(now.getTime() + TRANSACTION_LIFETIME_MS).toISOString(),
+    maxRecordTime: new Date(Math.min(lifetimeEnd, runBefore?.getTime() ?? lifetimeEnd)).toISOString(),
   })
   const answer = (await ledger.prepareSubmission(
     ledger.throughWallet(extension),
@@ -182,15 +186,42 @@ const hexOfBase64 = (text: string) =>
   Array.from(atob(text), (c) => c.charCodeAt(0).toString(16).padStart(2, '0')).join('')
 
 /**
+ * A request's summary and the proposer's note. The request keeps both in
+ * its one description: the summary on the first line, and the note after
+ * it.
+ */
+export type RequestText = { summary: string | null; note: string | null }
+
+/** The description that keeps `summary` on one line, and `note` after it. */
+function descriptionOf(summary: string | undefined, note: string | undefined): string | undefined {
+  const line = summary?.replace(/\s+/g, ' ').trim()
+  const text = note?.trim()
+  if (!text) return line
+  if (!line) throw new Error('A note needs a summary of the transaction to follow.')
+  return `${line}\n${text}`
+}
+
+/** The summary and the note of a request's description. */
+export function requestText(description: string | null): RequestText {
+  if (description === null) return { summary: null, note: null }
+  const end = description.indexOf('\n')
+  if (end < 0) return { summary: description, note: null }
+  return { summary: description.slice(0, end).trim(), note: description.slice(end + 1).trim() || null }
+}
+
+/**
  * Signs a prepared transaction of `partyId` as `owner` and creates the
- * request for the other owners. Returns the request id.
+ * request for the other owners. Returns the request id. The request shows
+ * `description` as its summary, and the proposer's `note` after it, so a
+ * note never takes the summary's place.
  */
 export async function proposeTransaction(
   owner: Owner,
   partyId: string,
   prepared: PreparedTransaction,
-  details: { description?: string; application?: Application } = {},
+  { description, note, application }: { description?: string; note?: string; application?: Application } = {},
 ): Promise<string> {
+  const details = { description: descriptionOf(description, note), application }
   const party = partyOf(owner, partyId)
   const signature = await transactionSignature(owner, prepared, hexOfBase64(prepared.preparedTransactionHash))
   const command = createTransactionProposalCommand({
