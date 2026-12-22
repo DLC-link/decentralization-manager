@@ -152,7 +152,7 @@ test("offers the party on the network of the owner's wallet, with no choice of n
 
 test('disables both answers while one is on its way', async () => {
   const proposal = await request()
-  let approve!: () => void
+  let approve: (() => void) | undefined
   const approveSession = kit.approveSession.bind(kit)
   vi.spyOn(kit, 'approveSession').mockImplementationOnce(async (...args) => {
     await new Promise<void>((resolve) => {
@@ -167,7 +167,9 @@ test('disables both answers while one is on its way', async () => {
 
   expect(approveButton().disabled).toBe(true)
   expect((screen.getByRole('button', { name: 'Reject' }) as HTMLButtonElement).disabled).toBe(true)
-  approve()
+  // The controller reads the wallet's network again before it hands the approval to WalletKit.
+  await waitFor(() => expect(approve).toBeDefined())
+  approve?.()
   await waitFor(() => expect(wc.controller.getState().connections).toHaveLength(1))
 })
 
