@@ -152,13 +152,17 @@ A shared party acts through a `SigningRequest` contract with a
 - A Canton Coin transfer also names its mining round, which closes after
   about 20 minutes on a localnet. Owners must sign before then.
 
-A party's page lists its open requests. Each card shows the description,
-the hash that every owner signs and each owner's signature. The buttons sign,
-reject, withdraw, run and close a request, as each owner's turn allows. Past
-its deadline a request only closes, even with enough signatures, because the
-node refuses the transaction after its max record time. The page also lists
-the transactions that this tab ran, with their update ids. The party's tile
-counts the requests that the owner has not signed yet.
+A party's page lists its open requests. Each card shows the request's
+summary as its title, the hash that every owner signs and each owner's
+signature. A proposer can add a note. The card shows the note after the
+summary, labelled as the proposer's note, because the dApp does not check it
+against the transaction. A note never takes the summary's place. The buttons
+sign, reject, withdraw, run and close a request, as each owner's turn
+allows. Past its deadline a request only closes, even with enough
+signatures, because the node refuses the transaction after its max record
+time. The page also lists the transactions that this tab ran, with their
+update ids. The party's tile counts the requests that the owner has not
+signed yet.
 
 ### Holdings and sends of a shared party
 
@@ -211,7 +215,8 @@ own holdings. Add a registry only from a URL that you trust.
 - `prepareAsParty(owner, partyId, commands, disclosedContracts)` prepares a
   transaction as the party.
 - `proposeTransaction(owner, partyId, prepared, details)` signs it as the
-  owner, creates the request and returns its request id.
+  owner, creates the request and returns its request id. `details` holds
+  the one-line summary, the proposer's note and the application.
 - `transactionOutcome(requestId)` says what became of the request: signing,
   ready, executed with its update id, expired, or gone.
 

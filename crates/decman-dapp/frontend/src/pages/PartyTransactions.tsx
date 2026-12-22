@@ -11,6 +11,7 @@ import {
   isPastDeadline,
   markExecuted,
   rejectTransaction,
+  requestText,
   signTransaction,
   transactionOutcome,
   verifiedSigners,
@@ -99,7 +100,7 @@ export function PartyTransactions({ owner, partyId }: { owner: Owner; partyId: s
             <tbody>
               {ran.map(([requestId, run]) => (
                 <tr key={requestId}>
-                  <td title={requestId}>{run.description ?? requestId}</td>
+                  <td title={requestId}>{requestText(run.description).summary ?? requestId}</td>
                   <td>
                     <Hex value={run.updateId} />
                   </td>
@@ -133,14 +134,20 @@ function RequestCard({ request, owner, hosted }: { request: TransactionRequest; 
   const open = request.completedBy === null && !isPastDeadline(request)
   const decided = hasSignedTransaction(request, owner) || request.rejections.includes(owner.partyId)
   const { plan } = request.party
+  const { summary, note } = requestText(request.description)
   return (
     <article className="card">
       <div className="card-head">
-        <h3>{request.description ?? 'No description'}</h3>
+        <h3>{summary ?? 'No description'}</h3>
         <span className="badges">
           <Badge tone={tone}>{label}</Badge>
         </span>
       </div>
+      {note !== null && (
+        <p className="detail">
+          <span className="muted">Note from the proposer, which the dApp does not check:</span> {note}
+        </p>
+      )}
       <div className="chips">
         <span className="chip" title={request.requester}>
           Proposed by {partyHint(request.requester)}

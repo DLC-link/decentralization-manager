@@ -36,6 +36,7 @@ import {
   prepareAsParty,
   proposeTransaction,
   rejectTransaction,
+  requestText,
   signTransaction,
   transactionOutcome,
   withdrawTransaction,
@@ -629,6 +630,31 @@ describe("a shared party's tokens", { timeout: 20_000 }, () => {
     await signTransaction(current(), bob)
     await executeTransaction(current(), bob)
     expect(network.executions.map((e) => e.commands)).toEqual([[command]])
+  })
+
+  test("the proposer's note follows the dApp's summary, and never takes its place", async () => {
+    const { alice, bob } = await sharedParty()
+    await addRegistry(REGISTRY.url, '')
+    network.ledger.tokens.push(holding(1, partyId, AMULET, '50.0'))
+    const summary = `Send 10.0 Amulet of DSO::1220d5d5d5d5…d5d5d5d5 to ${shortened(bob.partyId)}`
+
+    await sendFromParty(alice, partyId, {
+      instrumentId: AMULET,
+      receiver: bob.partyId,
+      amount: '10',
+      description: '  Pay the March invoice\nto the vendor  ',
+    })
+
+    expect(current().description).toBe(`${summary}\nPay the March invoice\nto the vendor`)
+    expect(requestText(current().description)).toEqual({ summary, note: 'Pay the March invoice\nto the vendor' })
+    // A summary keeps to one line, so that no part of it reads as a note.
+    const prepared = await prepareAsParty(alice, partyId, [TRANSFER])
+    await proposeTransaction(alice, partyId, prepared, { description: 'Pay\n10 CC', note: 'For March' })
+    const proposed = getSnapshot().transactions.find((t) => t.description?.startsWith('Pay'))
+    expect(requestText(proposed?.description ?? null)).toEqual({ summary: 'Pay 10 CC', note: 'For March' })
+    await expect(proposeTransaction(alice, partyId, prepared, { note: 'For March' })).rejects.toThrow(
+      'A note needs a summary of the transaction to follow.',
+    )
   })
 
   test('a send spends at most 100 holdings, the largest first', async () => {

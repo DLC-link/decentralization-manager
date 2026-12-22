@@ -78,6 +78,7 @@ export type PartyAssets = {
   offersRead: ReadGaps
 }
 
+/** A send. `description` is the proposer's note, which the request shows after the dApp's summary. */
 export type SendRequest = { instrumentId: InstrumentId; receiver: string; amount: string; description?: string }
 
 // Daml's Decimal has 10 digits after the point. Amounts stay exact as integers of that unit.
@@ -391,9 +392,8 @@ export async function sendFromParty(
     disclosed(factory.choiceContext, party.synchronizerId),
     now,
   )
-  const description =
-    send.description?.trim() || `Send ${transfer.amount} ${instrumentName(send.instrumentId)} to ${shortUid(receiver)}`
-  return proposeTransaction(owner, partyId, prepared, { description, application: APPLICATION })
+  const description = `Send ${transfer.amount} ${instrumentName(send.instrumentId)} to ${shortUid(receiver)}`
+  return proposeTransaction(owner, partyId, prepared, { description, note: send.description, application: APPLICATION })
 }
 
 /** Proposes that `partyId` accepts `offer`. Returns the request id. */

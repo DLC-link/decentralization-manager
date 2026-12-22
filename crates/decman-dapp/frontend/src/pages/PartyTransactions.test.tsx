@@ -87,7 +87,7 @@ async function logInTab(who: Who): Promise<Owner> {
  * Alice and Bob create a 2-of-2 party, and Alice proposes a transfer as the
  * party. Bob's account is selected and the tab shows what Bob sees.
  */
-async function proposedTransfer(): Promise<{ alice: Owner; bob: Owner }> {
+async function proposedTransfer(note?: string): Promise<{ alice: Owner; bob: Owner }> {
   const alice = await logInTab('alice')
   const bob = await logInTab('bob')
   const proposal: PartyProposal = {
@@ -112,7 +112,7 @@ async function proposedTransfer(): Promise<{ alice: Owner; bob: Owner }> {
   network.signing.set(partyId, { keys: [accounts.alice.publicKey, accounts.bob.publicKey], threshold: 2 })
   select('alice')
   const prepared = await prepareAsParty(alice, partyId, [TRANSFER])
-  await proposeTransaction(alice, partyId, prepared, { description: 'Pay 10 CC to the vendor' })
+  await proposeTransaction(alice, partyId, prepared, { description: 'Pay 10 CC to the vendor', note })
   await readAs('bob', bob)
   return { alice, bob }
 }
@@ -154,6 +154,25 @@ describe('the transaction request cards', { timeout: 20_000 }, () => {
 
     expect(screen.getByText('Signed 1 of 2')).toBeTruthy()
     expect(buttonNames()).toEqual(['Sign in your wallet', 'Reject'])
+  })
+
+  test("the card's title is the summary, and the proposer's note follows with its label", async () => {
+    const { bob } = await proposedTransfer('Pay the March invoice')
+
+    render(<PartyTransactions owner={bob} partyId={partyId} />)
+
+    expect(screen.getByRole('heading', { level: 3 }).textContent).toBe('Pay 10 CC to the vendor')
+    const note = screen.getByText(/^Note from the proposer/).closest('p')
+    expect(note?.textContent).toBe('Note from the proposer, which the dApp does not check: Pay the March invoice')
+  })
+
+  test('a request without a note shows no note', async () => {
+    const { bob } = await proposedTransfer()
+
+    render(<PartyTransactions owner={bob} partyId={partyId} />)
+
+    expect(screen.getByRole('heading', { level: 3 }).textContent).toBe('Pay 10 CC to the vendor')
+    expect(screen.queryByText(/^Note from the proposer/)).toBeNull()
   })
 
   test('the proposer, who signed, can only withdraw', async () => {
