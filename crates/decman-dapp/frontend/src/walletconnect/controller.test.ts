@@ -800,6 +800,22 @@ describe('transactions', () => {
     expect(history.list()[0]).toMatchObject({ status: 'executed', updateId: 'update-9', reported: 'answer' })
   })
 
+  test("reads no outcome while the wallet is on another network, and reads it once the wallet is back", async () => {
+    const topic = await connect()
+    const id = await kit.request(topic, 'canton_prepareSignExecute', { commandId: 'cmd-8', commands: [TRANSFER] })
+    await controller.approveTransaction(id)
+    proposer.outcomes.set('request-1', { status: 'executed', updateId: 'update-8', completionOffset: 8 })
+
+    walletNetwork = 'canton:mainnet'
+    await controller.poll()
+    expect(kit.answerTo(id)).toBeUndefined()
+    expect(history.list()[0]).toMatchObject({ status: 'proposed', commandId: 'cmd-8' })
+
+    walletNetwork = 'canton:devnet'
+    await controller.poll()
+    expect(kit.answerTo(id)).toMatchObject({ result: { status: 'executed', commandId: 'cmd-8' } })
+  })
+
   test('sends a txChanged event when the dApp stopped waiting before the owners finished', async () => {
     const topic = await connect()
     const id = await kit.request(topic, 'canton_prepareSignExecute', { commandId: 'cmd-2', commands: [TRANSFER] })

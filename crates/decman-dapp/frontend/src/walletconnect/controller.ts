@@ -857,8 +857,11 @@ export class WalletConnectController {
     if (proposals.length !== this.state.proposals.length) this.set({ proposals })
     this.refreshConnections()
     for (const entry of this.deps.history.answersDue()) await this.deliver(entry)
-    for (const entry of this.deps.history.proposed()) {
-      if (!entry.proposalId) continue
+    const proposed = this.deps.history.proposed()
+    // An outcome comes from the node of the owner's wallet, which serves only the wallet's network.
+    const network = proposed.length > 0 ? await this.deps.walletNetwork().catch(() => null) : null
+    for (const entry of proposed) {
+      if (!entry.proposalId || entry.chain !== network) continue
       // A failed read gets another try at the next check.
       const outcome = await this.deps.proposer.outcome(entry.proposalId).catch(() => null)
       if (outcome) await this.finish(entry, outcome)
