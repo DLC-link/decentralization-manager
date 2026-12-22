@@ -366,15 +366,18 @@ transaction ends only when you reject it or when its request expires.
 - Owners may need longer than the dApp waits. When the dApp has stopped
   waiting, it gets the outcome as a `txChanged` event instead, as long as
   the connection lasts. On approval it also gets a `pending` event.
+- The DecMan dApp reads an outcome through your wallet's node. So it reads
+  the outcome only while your wallet is on the proposal's network.
 - If the answer does not go out while WalletConnect still holds the request,
   the DecMan dApp sends it again at its next check, or after a reload. It
   never offers that transaction for your review again.
 - **dApp history** lists the connections, the refused requests and the
   transactions with their outcomes, and how the outcome went out. It keeps
-  nothing secret, in this browser's local storage, for you alone. Reads are
-  not listed. It keeps about 200 entries and drops the oldest settled ones
-  first. A transaction that waits for the owners, or whose answer is still
-  due, always stays, also when you clear the history.
+  nothing secret, in this browser's local storage, for you alone. Answered
+  reads are not listed. It keeps about 200 entries. It drops the oldest
+  refused requests first, then the oldest other settled entries. A
+  transaction that waits for the owners, or whose answer is still due, always
+  stays, also when you clear the history.
 
 ### Not standardized yet
 
