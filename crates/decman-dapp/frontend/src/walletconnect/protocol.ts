@@ -164,9 +164,14 @@ function cantonPart(namespaces: unknown) {
     (part): part is [string, Record<string, unknown>] => isCanton(part[0]) && isRecord(part[1]),
   )
   // A namespace key can name a chain itself, as in `canton:devnet`.
-  const chains = parts.flatMap(([key, ns]) => (key === NAMESPACE ? strings(ns.chains) : [key]))
+  const listed: unknown[] = parts.flatMap(([key, ns]) =>
+    key === NAMESPACE ? (Array.isArray(ns.chains) ? (ns.chains as unknown[]) : []) : [key],
+  )
+  const valid = (chain: unknown): chain is string => typeof chain === 'string' && isCantonChain(chain)
   return {
-    chains: unique(chains.filter(isCantonChain)),
+    chains: unique(listed.filter(valid)),
+    /** The listed chains that are not Canton chain ids, as text. */
+    invalidChains: unique(listed.filter((chain) => !valid(chain)).map((chain) => JSON.stringify(chain) ?? 'undefined')),
     methods: unique(parts.flatMap(([, ns]) => strings(ns.methods)).filter((method) => CANTON_METHOD.test(method))),
     events: unique(parts.flatMap(([, ns]) => strings(ns.events)).filter((event) => EVENT.test(event))),
   }
@@ -207,6 +212,12 @@ export function readConnectionAsk(required: unknown, optional: unknown, network:
     refusal = refuse(
       SESSION_ERROR.unsupportedNamespace,
       `The dApp also asks for ${echo(others.join(', '))}. The DecMan dApp offers only a Canton party.`,
+    )
+  } else if (must.invalidChains.length > 0) {
+    // WalletConnect accepts no session for a required chain that the party is not on.
+    refusal = refuse(
+      SESSION_ERROR.unsupportedChains,
+      `The dApp requires ${echo(must.invalidChains.join(', '))}, which is not a Canton network id.`,
     )
   } else if (chains.length === 0) {
     refusal = refuse(SESSION_ERROR.unsupportedChains, 'The dApp asks for no Canton network.')

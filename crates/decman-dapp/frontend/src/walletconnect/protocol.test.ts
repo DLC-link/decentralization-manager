@@ -126,7 +126,7 @@ describe('connection asks', () => {
   test('refuse with 5100 a dApp that asks for no Canton network', () => {
     for (const ask of [
       readConnectionAsk({}, { canton: { methods: ['canton_status'] } }, DEVNET),
-      readConnectionAsk({ canton: { chains: ['eip155:1'], methods: ['canton_status'] } }, undefined, DEVNET),
+      readConnectionAsk(undefined, { canton: { chains: ['eip155:1'], methods: ['canton_status'] } }, DEVNET),
     ]) {
       expect(ask.chains).toEqual([])
       expect(ask.refusal).toEqual({ error: SESSION_ERROR.unsupportedChains, reason: 'The dApp asks for no Canton network.' })
@@ -230,9 +230,30 @@ describe('untrusted proposals', () => {
       'canton:': {},
     }, DEVNET)
     expect(ask.chains).toEqual(['canton:devnet', 'canton:my-net_1', longest])
-    expect(readConnectionAsk({ 'canton:': {} }, undefined, DEVNET).refusal?.reason).toBe(
+    expect(readConnectionAsk(undefined, { 'canton:': {} }, DEVNET).refusal?.reason).toBe(
       'The dApp asks for no Canton network.',
     )
+  })
+
+  test('refuse with 5100 a dApp that requires a malformed Canton chain, even with a valid optional one', () => {
+    const optional = { canton: { chains: [MAINNET], methods: ['canton_status'] } }
+    const ask = readConnectionAsk({ canton: { chains: ['canton:devnet!'], methods: ['canton_status'] } }, optional, MAINNET)
+    expect(ask.refusal).toEqual({
+      error: { code: 5100, message: 'Unsupported chains.' },
+      reason: 'The dApp requires "canton:devnet!", which is not a Canton network id.',
+    })
+    expect(() => sessionNamespaces(ask, PARTY)).toThrow('which is not a Canton network id')
+
+    // The same holds for a chain in a namespace key, and for a chain that is not text.
+    expect(readConnectionAsk({ 'canton:': {} }, optional, MAINNET).refusal?.error.code).toBe(5100)
+    expect(readConnectionAsk({ canton: { chains: [MAINNET, 7] } }, optional, MAINNET).refusal?.reason).toBe(
+      'The dApp requires 7, which is not a Canton network id.',
+    )
+    expect(readConnectionAsk({ canton: { chains: ['eip155:1'] } }, undefined, MAINNET).refusal?.reason).toBe(
+      'The dApp requires "eip155:1", which is not a Canton network id.',
+    )
+    // A malformed optional chain is only dropped.
+    expect(readConnectionAsk(undefined, { canton: { chains: ['canton:devnet!', MAINNET] } }, MAINNET).refusal).toBeNull()
   })
 })
 
