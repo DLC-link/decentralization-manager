@@ -20,8 +20,12 @@ pub enum Error {
     InvalidOwnerKey { number: usize },
     #[error("Owner {number} has no participant.")]
     MissingParticipant { number: usize },
+    #[error("Owner {number} has no valid party id.")]
+    InvalidOwnerParty { number: usize },
     #[error("Two owners use the same key.")]
     DuplicateOwner,
+    #[error("Two owners use the same party.")]
+    DuplicateOwnerParty,
     #[error("The {kind} threshold must be between 1 and {max}. It is {got}.")]
     ThresholdOutOfRange {
         kind: &'static str,
@@ -44,6 +48,22 @@ pub enum Error {
     MissingOwnerSignature { namespace: String },
     #[error("The synchronizer id is empty.")]
     MissingSynchronizer,
+    #[error("Party {0} is not an owner of this proposal.")]
+    NotAnOwner(String),
+    #[error("The contract id is empty.")]
+    MissingContractId,
+    #[error("The update id is empty.")]
+    MissingUpdateId,
+    #[error("The prepared transaction cannot be read: {0}")]
+    InvalidPreparedTransaction(String),
+    #[error("The prepared transaction acts as {acting}, not as party {party} alone.")]
+    NotThePartysTransaction { party: String, acting: String },
+    #[error("The node used hashing scheme {0}. The dApp supports V2 and V3.")]
+    UnsupportedHashingScheme(String),
+    #[error("The transaction has {have} valid owner signatures. The party needs {need}.")]
+    SigningThresholdNotMet { have: usize, need: u32 },
+    #[error("The proposal on the ledger is refused: {0}.")]
+    InvalidProposalContract(String),
     #[error("The participant uses topology format {0}. The dApp supports formats 30 and 31.")]
     UnsupportedTopologyFormat(String),
     #[error("The participant's answer has no topology transactions to read the format from.")]

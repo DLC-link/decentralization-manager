@@ -3,29 +3,46 @@
 //! The dApp's TypeScript makes every network call and talks to the owners'
 //! wallets. This crate computes what must match the server and Canton: the
 //! party id that a set of owners derives, the topology transactions that
-//! create the party, the hash every owner signs, the signature checks, and
-//! the JSON Ledger API bodies. It does no I/O, so the native tests run the
-//! same code as the browser.
+//! create the party, the hash every owner signs, the signature checks, the
+//! JSON Ledger API bodies, and the signing request contract's commands and
+//! checks. It does no I/O, so the native tests run the same code as the
+//! browser.
 //!
 //! The functions marked `#[wasm_bindgen]` are the JavaScript surface. They
 //! take and return strings, and they turn errors into JavaScript exceptions.
 
+mod coordination;
 mod error;
 mod onboarding;
 mod party;
 mod signature;
+mod transaction;
 
 use serde::de::DeserializeOwned;
+use serde_json::Value;
 use wasm_bindgen::prelude::*;
 
+pub use coordination::{
+    NewProposal, PROPOSAL_TEMPLATE_ID, ProposalChoice, ProposalContract, ProposalSignature,
+    active_proposals_request, create_proposal_command, parse_proposal_contract,
+    proposal_choice_command,
+};
 pub use error::Error;
 pub use onboarding::{
     AllocateRefusal, AllocationRequests, Onboarding, OnboardingTransaction, OwnerSignature,
     allocate_refusal, allocation_requests, check_owner_signatures, generate_topology_request,
     onboarding_transactions, party_hosted_locally, topology_format, topology_format_of_generated,
 };
-pub use party::{MAX_OWNERS, PartyPlan, PartyProposal, PlannedOwner, ProposedOwner, plan_party};
+pub use party::{
+    MAX_OWNERS, PartyPlan, PartyProposal, PlannedOwner, ProposedOwner, is_party_id, plan_party,
+};
 pub use signature::{parse_public_key, verify_signature};
+pub use transaction::{
+    Application, HASHING_SCHEME_V3, NewTransactionProposal, PreparedSummary, PreparedTransaction,
+    TransactionProposal, TransactionToPrepare, create_transaction_proposal_command,
+    execute_transaction_request, parse_transaction_proposal, prepare_transaction_request,
+    read_prepared_transaction,
+};
 
 fn parse<T: DeserializeOwned>(json: &str) -> Result<T, Error> {
     Ok(serde_json::from_str(json)?)
@@ -130,6 +147,141 @@ pub fn party_hosted_locally_js(response_json: &str, party_id: &str) -> Result<bo
     Ok(party_hosted_locally(&parse(response_json)?, party_id))
 }
 
+/// Whether `party_id` has the shape of a Canton party id, as the party plan
+/// checks each owner's party.
+#[wasm_bindgen(js_name = isPartyId)]
+pub fn is_party_id_js(party_id: &str) -> bool {
+    is_party_id(party_id)
+}
+
+/// The command that creates a proposal contract, as JSON. Throws unless the
+/// initiator is an owner whose signature verifies.
+///
+/// # Errors
+///
+/// Throws when the JSON does not parse, the proposal fails a check, the
+/// initiator is not an owner, or the initiator's signature does not verify.
+#[wasm_bindgen(js_name = createProposalCommand)]
+pub fn create_proposal_command_js(new_proposal_json: &str) -> Result<String, JsError> {
+    let command = create_proposal_command(&parse(new_proposal_json)?)?;
+    Ok(serde_json::to_string(&command)?)
+}
+
+/// The command that exercises a choice on a proposal contract, as JSON.
+///
+/// # Errors
+///
+/// Throws when the JSON does not parse, the contract id is empty, or the
+/// choice's key or signature is malformed.
+#[wasm_bindgen(js_name = proposalChoiceCommand)]
+pub fn proposal_choice_command_js(contract_id: &str, choice_json: &str) -> Result<String, JsError> {
+    let command = proposal_choice_command(contract_id, &parse(choice_json)?)?;
+    Ok(serde_json::to_string(&command)?)
+}
+
+/// The active-contracts body that lists the proposals `party` sees at
+/// `offset`, as JSON.
+///
+/// # Errors
+///
+/// Throws only when the body does not serialize, which does not happen.
+#[wasm_bindgen(js_name = activeProposalsRequest)]
+pub fn active_proposals_request_js(party: &str, offset: i64) -> Result<String, JsError> {
+    let request = active_proposals_request(party, offset);
+    Ok(serde_json::to_string(&request)?)
+}
+
+/// A proposal contract read from its created event's arguments, as JSON.
+/// Throws unless its payload is the transactions that its parameters build.
+///
+/// # Errors
+///
+/// Throws when the arguments are not JSON, or the contract is not one that
+/// the dApp builds.
+#[wasm_bindgen(js_name = parseProposalContract)]
+pub fn parse_proposal_contract_js(create_argument_json: &str) -> Result<String, JsError> {
+    let contract = parse_proposal_contract(&parse::<Value>(create_argument_json)?)?;
+    Ok(serde_json::to_string(&contract)?)
+}
+
+/// What a prepared transaction's bytes say: its acting parties, its
+/// synchronizer and its time bounds, as JSON.
+///
+/// # Errors
+///
+/// Throws when the bytes are not base64 or not a prepared transaction with
+/// metadata.
+#[wasm_bindgen(js_name = readPreparedTransaction)]
+pub fn read_prepared_transaction_js(prepared_base64: &str) -> Result<String, JsError> {
+    let summary = read_prepared_transaction(prepared_base64)?;
+    Ok(serde_json::to_string(&summary)?)
+}
+
+/// The prepare body that runs commands as a shared party alone, as JSON.
+///
+/// # Errors
+///
+/// Throws when the JSON does not parse, or the party, the command id, the
+/// max record time or the commands are missing.
+#[wasm_bindgen(js_name = prepareTransactionRequest)]
+pub fn prepare_transaction_request_js(prepare_json: &str) -> Result<String, JsError> {
+    let request = prepare_transaction_request(&parse(prepare_json)?)?;
+    Ok(serde_json::to_string(&request)?)
+}
+
+/// The command that creates a transaction request, as JSON. Throws unless
+/// the transaction acts as the party alone and the requester's signature on
+/// its hash verifies.
+///
+/// # Errors
+///
+/// Throws when the JSON does not parse, the party fails its checks, the
+/// transaction does not act as the party alone, or the signature does not
+/// verify.
+#[wasm_bindgen(js_name = createTransactionProposalCommand)]
+pub fn create_transaction_proposal_command_js(new_json: &str) -> Result<String, JsError> {
+    let command = create_transaction_proposal_command(&parse(new_json)?)?;
+    Ok(serde_json::to_string(&command)?)
+}
+
+/// A transaction request read from its created event's arguments, for the
+/// party that `party_json` creates, as JSON.
+///
+/// # Errors
+///
+/// Throws when the JSON does not parse, or the request does not match the
+/// party or its own transaction.
+#[wasm_bindgen(js_name = parseTransactionProposal)]
+pub fn parse_transaction_proposal_js(
+    create_argument_json: &str,
+    party_json: &str,
+) -> Result<String, JsError> {
+    let proposal =
+        parse_transaction_proposal(&parse::<Value>(create_argument_json)?, &parse(party_json)?)?;
+    Ok(serde_json::to_string(&proposal)?)
+}
+
+/// The executeAndWait body for a transaction request, as JSON. Throws unless
+/// enough owner signatures verify.
+///
+/// # Errors
+///
+/// Throws when the JSON does not parse, the request fails its checks, the
+/// submission id is empty, or too few owner signatures verify.
+#[wasm_bindgen(js_name = executeTransactionRequest)]
+pub fn execute_transaction_request_js(
+    create_argument_json: &str,
+    party_json: &str,
+    submission_id: &str,
+) -> Result<String, JsError> {
+    let request = execute_transaction_request(
+        &parse::<Value>(create_argument_json)?,
+        &parse(party_json)?,
+        submission_id,
+    )?;
+    Ok(serde_json::to_string(&request)?)
+}
+
 /// The Canton namespace of a hex-encoded raw Ed25519 public key.
 ///
 /// # Errors
@@ -179,8 +331,8 @@ mod tests {
         json!({
             "partyHint": "treasury",
             "owners": [
-                { "publicKey": public_key(1), "participant": "participant-1::1220a1" },
-                { "publicKey": public_key(2), "participant": "participant-2::1220b2" },
+                { "partyId": "alice::1220a1", "publicKey": public_key(1), "participant": "participant-1::1220a1" },
+                { "partyId": "bob::1220b2", "publicKey": public_key(2), "participant": "participant-2::1220b2" },
             ],
             "signingThreshold": 2,
             "namespaceThreshold": 1,
@@ -227,7 +379,7 @@ mod tests {
         assert_eq!(plan["hosts"].as_array().map(Vec::len), Some(3));
         assert_eq!(
             keys(&plan["owners"][0]),
-            ["namespace", "participant", "publicKey"]
+            ["namespace", "participant", "partyId", "publicKey"]
         );
     }
 
@@ -289,6 +441,158 @@ mod tests {
             topology_version_of_generated_js(&answer.to_string()).ok(),
             Some(30)
         );
+    }
+
+    #[test]
+    fn a_proposal_contract_round_trips_through_the_frontends_json() {
+        let onboarding = parsed(onboarding_transactions_js(&proposal_json(), 31));
+        let combined_hash = onboarding["combinedHash"].as_str().expect("a string");
+        let message = hex::decode(combined_hash).expect("hex");
+        let signature = SigningKey::from_bytes(&[1; 32]).sign(&message);
+        let new = json!({
+            "proposal": serde_json::from_str::<Value>(&proposal_json()).expect("JSON"),
+            "topologyVersion": 31,
+            "synchronizerId": "global-domain::1220abcd",
+            "initiator": "alice::1220a1",
+            "signature": hex::encode(signature.to_bytes()),
+            "deadline": "2026-12-15T12:00:00.000Z",
+        });
+        let command = parsed(create_proposal_command_js(&new.to_string()));
+        let arguments = command["CreateCommand"]["createArguments"].to_string();
+        let contract = parsed(parse_proposal_contract_js(&arguments));
+        assert_eq!(
+            keys(&contract),
+            [
+                "completedBy",
+                "deadline",
+                "initiator",
+                "proposal",
+                "rejections",
+                "signatures",
+                "synchronizerId",
+                "topologyVersion"
+            ]
+        );
+        assert_eq!(
+            keys(&contract["signatures"][0]),
+            ["publicKey", "signature", "signer"]
+        );
+        assert!(plan_party_js(&contract["proposal"].to_string()).is_ok());
+
+        let choice = json!({
+            "choice": "sign",
+            "signer": "bob::1220b2",
+            "publicKey": public_key(2),
+            "signature": hex::encode([7_u8; 64]),
+        });
+        let sign = parsed(proposal_choice_command_js("00abcd", &choice.to_string()));
+        assert_eq!(sign["ExerciseCommand"]["choice"], "AddSignatures");
+        let choice = json!({ "choice": "withdraw", "actor": "alice::1220a1" });
+        let withdraw = parsed(proposal_choice_command_js("00abcd", &choice.to_string()));
+        assert_eq!(
+            withdraw["ExerciseCommand"]["choiceArgument"],
+            json!({ "actor": "alice::1220a1" })
+        );
+        let read = parsed(active_proposals_request_js("alice::1220a1", 7));
+        assert_eq!(read["activeAtOffset"], 7);
+    }
+
+    /// A transaction request through every JSON call the frontend makes.
+    #[test]
+    fn a_transaction_proposal_round_trips_through_the_frontends_json() {
+        use decman_lib::canton_proto_rs::com::daml::ledger::api::v2::interactive::{
+            Metadata, PreparedTransaction as Proto, metadata::SubmitterInfo,
+        };
+        use prost::Message;
+
+        let party: Value = serde_json::from_str(&proposal_json()).expect("JSON");
+        let plan = parsed(plan_party_js(&proposal_json()));
+        let prepared = Proto {
+            transaction: None,
+            metadata: Some(Metadata {
+                submitter_info: Some(SubmitterInfo {
+                    act_as: vec![plan["partyId"].as_str().expect("a party").to_owned()],
+                    command_id: "c-1".to_owned(),
+                }),
+                synchronizer_id: "global-domain::1220abcd".to_owned(),
+                preparation_time: 1_797_588_000_000_000,
+                ..Metadata::default()
+            }),
+        };
+        let bytes = STANDARD.encode(prepared.encode_to_vec());
+        let summary = parsed(read_prepared_transaction_js(&bytes));
+        assert_eq!(
+            keys(&summary),
+            [
+                "actingParties",
+                "commandId",
+                "maxLedgerEffectiveTime",
+                "maxRecordTime",
+                "preparationTime",
+                "synchronizerId"
+            ]
+        );
+        let prepare = json!({
+            "partyId": plan["partyId"],
+            "commandId": "c-1",
+            "commands": [{ "ExerciseCommand": {} }],
+            "disclosedContracts": [],
+            "maxRecordTime": "2026-12-18T11:00:00Z",
+        });
+        let body = parsed(prepare_transaction_request_js(&prepare.to_string()));
+        assert_eq!(body["actAs"], json!([plan["partyId"]]));
+
+        let hash = [9_u8; 32];
+        let new = json!({
+            "party": party,
+            "requester": "alice::1220a1",
+            "prepared": {
+                "preparedTransaction": bytes,
+                "preparedTransactionHash": STANDARD.encode(hash),
+                "hashingSchemeVersion": "HASHING_SCHEME_VERSION_V2",
+            },
+            "signature": hex::encode(SigningKey::from_bytes(&[1; 32]).sign(&hash).to_bytes()),
+            "description": "Pay",
+            "application": { "name": "Shop", "url": "https://shop.example" },
+        });
+        let command = parsed(create_transaction_proposal_command_js(&new.to_string()));
+        let arguments = command["CreateCommand"]["createArguments"].to_string();
+        let proposal = parsed(parse_transaction_proposal_js(
+            &arguments,
+            &party.to_string(),
+        ));
+        assert_eq!(
+            keys(&proposal),
+            [
+                "application",
+                "completedBy",
+                "deadline",
+                "description",
+                "hash",
+                "maxRecordTime",
+                "partyId",
+                "preparationTime",
+                "prepared",
+                "rejections",
+                "requestId",
+                "requester",
+                "signatures",
+                "signingThreshold",
+                "synchronizerId"
+            ]
+        );
+        assert_eq!(proposal["hash"], hex::encode(hash));
+        // Two of two owners must sign, so one signature is not enough.
+        let argument: Value = serde_json::from_str(&arguments).expect("JSON");
+        let party = serde_json::from_value(party).expect("a party");
+        assert!(matches!(
+            execute_transaction_request(&argument, &party, "s-1"),
+            Err(Error::SigningThresholdNotMet { have: 1, need: 2 })
+        ));
+        let executed =
+            json!({ "choice": "markExecuted", "actor": "alice::1220a1", "updateId": "1220ab" });
+        let mark = parsed(proposal_choice_command_js("00abcd", &executed.to_string()));
+        assert_eq!(mark["ExerciseCommand"]["choice"], "MarkExecuted");
     }
 
     #[test]

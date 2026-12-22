@@ -1,21 +1,26 @@
 import { useEffect, useState } from 'react'
 
-import { shortUid } from './format'
-import { hostOwnParties, isComplete, proposalsOf, verifiedOwners } from './onboarding'
-import { clearProposals, subscribeProposals, useProposals } from './proposalStore'
+import { partyHint, shortUid } from './format'
+import { backgroundPolls, hasSigned, isComplete, isExpired, proposalsOf } from './onboarding'
+import { clearProposals, useSnapshot } from './proposalStore'
+import { ConnectedDapps } from './pages/ConnectedDapps'
+import { DappHistory } from './pages/DappHistory'
+import { DappRequests } from './pages/DappRequests'
 import { NewParty } from './pages/NewParty'
 import { Login } from './pages/Login'
 import { Parties, PartyDetail } from './pages/Parties'
 import { Proposals } from './pages/Proposals'
 import { Settings } from './pages/Settings'
 import { SigningInfo } from './pages/SigningInfo'
+import { ThirdPartyNotices } from './notices'
 import { loadOwner, logOut, type Owner } from './session'
-import { clearCovalidators } from './settings'
+import { clearBrowserData } from './settings'
 import { Avatar, Icon, type IconName } from './ui'
+import { useWalletConnect, useWalletConnectState } from './walletconnect/useWalletConnect'
 
-// While the page is open, the tab checks this often whether its owner's node
-// has a part to take, or a host has taken it.
-const HOSTING_POLL_MS = 3_000
+// While the tab is visible, it checks this often whether the ledger moved,
+// whether its owner's node has a part to take, and whether a host took it.
+const HOSTING_POLL_MS = 5_000
 
 // The page lives in the URL hash, so a reload keeps it: #/signing-info,
 // #/new, #/proposals, #/parties, #/party/<party id> or #/settings.
@@ -34,41 +39,24 @@ function useHashRoute(): [string, (route: string) => void] {
 }
 
 /**
- * Runs the owner's part in every party that every owner has signed, now,
- * after each change to the proposals, and on a timer. Returns what keeps the
- * owner's node from its part.
+ * Reads the owner's proposals and runs the owner's part in every complete
+ * party, now and on a timer, while the tab is visible. Returns what keeps
+ * the tab from that.
  */
 function useOwnHosting(owner: Owner | null): string | null {
   const [notice, setNotice] = useState<string | null>(null)
   useEffect(() => {
     if (!owner) return
-    let stopped = false
-    let running = false
-    let again = false
-    const run = async () => {
-      if (running) {
-        again = true
-        return
-      }
-      running = true
-      try {
-        do {
-          again = false
-          const next = await hostOwnParties(owner)
-          if (!stopped) setNotice(next)
-        } while (again && !stopped)
-      } catch (error) {
-        if (!stopped) setNotice(error instanceof Error ? error.message : String(error))
-      } finally {
-        running = false
-      }
+    const polls = backgroundPolls(owner, setNotice)
+    const run = () => {
+      if (document.visibilityState === 'visible') polls.run()
     }
-    const unsubscribe = subscribeProposals(() => void run())
-    const timer = setInterval(() => void run(), HOSTING_POLL_MS)
-    void run()
+    document.addEventListener('visibilitychange', run)
+    const timer = setInterval(run, HOSTING_POLL_MS)
+    run()
     return () => {
-      stopped = true
-      unsubscribe()
+      polls.stop()
+      document.removeEventListener('visibilitychange', run)
       clearInterval(timer)
       setNotice(null)
     }
@@ -82,26 +70,34 @@ const TITLES: Record<string, string> = {
   proposals: 'Proposals',
   parties: 'Parties',
   settings: 'Settings',
+  dapps: 'Connected dApps',
+  requests: 'dApp requests',
+  history: 'dApp history',
 }
 
 export function App() {
   const [owner, setOwner] = useState(loadOwner)
   const notice = useOwnHosting(owner)
-  const proposals = useProposals()
+  const { proposals, possiblyTruncated } = useSnapshot()
   const [route, navigate] = useHashRoute()
-  if (!owner) return <Login onLoggedIn={setOwner} />
+  const wc = useWalletConnect(owner)
+  const wcState = useWalletConnectState(wc)
+  if (!owner) {
+    return (
+      <Login
+        onLoggedIn={(next) => {
+          // The new login starts with no proposals, and drops any late read of the previous one.
+          clearProposals()
+          setOwner(next)
+        }}
+      />
+    )
+  }
 
   const mine = proposalsOf(proposals, owner)
   const openParty = (partyId: string) => navigate(`party/${partyId}`)
-  const toSign = mine.filter((p) => {
-    if (p.status !== 'open' || isComplete(p)) return false
-    try {
-      return !verifiedOwners(p.plan, p.onboarding, p.signatures).has(owner.publicKey)
-    } catch {
-      return false
-    }
-  }).length
-  const parties = mine.filter((p) => p.status === 'open' && isComplete(p)).length
+  const toSign = mine.filter((p) => p.completedBy === null && !isExpired(p) && !hasSigned(p, owner)).length
+  const parties = mine.filter(isComplete).length
   const page = route.startsWith('party/') ? 'parties' : route
 
   const tabs: [string, string, IconName, number][] = [
@@ -109,6 +105,9 @@ export function App() {
     ['new', 'New party', 'plus', 0],
     ['proposals', 'Proposals', 'signature', toSign],
     ['parties', 'Parties', 'party', parties],
+    ['dapps', 'Connected dApps', 'wallet', wcState.proposals.length],
+    ['requests', 'dApp requests', 'check', wcState.transactions.length],
+    ['history', 'dApp history', 'clock', 0],
     ['settings', 'Settings', 'gear', 0],
   ]
 
@@ -136,28 +135,33 @@ export function App() {
           <button
             className="ghost"
             onClick={() => {
-              if (window.confirm('Delete every proposal and covalidator in this browser, for every tab?')) {
-                clearProposals()
-                clearCovalidators()
+              if (
+                window.confirm(
+                  'Delete the covalidators and registries saved in this browser, for every tab? The proposals are on the ledger and stay.',
+                )
+              ) {
+                clearBrowserData()
               }
             }}
           >
             Reset browser data
           </button>
+          <ThirdPartyNotices />
         </div>
       </aside>
       <div className="content">
         <header className="topbar">
           <h1>{route.startsWith('party/') ? 'Party' : (TITLES[route] ?? 'DecMan dApp')}</h1>
           <div className="owner">
-            <Avatar name={owner.name} />
-            <span>
-              {owner.name} <span className="muted">in {owner.providerName} on {shortUid(owner.participantId)}</span>
+            <Avatar name={partyHint(owner.partyId)} />
+            <span title={owner.partyId}>
+              {partyHint(owner.partyId)} <span className="muted">in {owner.providerName} on {shortUid(owner.participantId)}</span>
             </span>
             <button
               className="ghost"
               onClick={() => {
                 logOut()
+                clearProposals()
                 setOwner(null)
               }}
             >
@@ -167,17 +171,26 @@ export function App() {
         </header>
         <div className="page">
           <p className="banner">
-            This tab acts only as the owner you logged in as, through your wallet. Proposals and signatures stay in this
-            browser and reach its other tabs only, until a coordination contract on the ledger carries them. The
-            covalidator approval buttons stand in for each covalidator's DecMan.
+            This tab acts only as the owner you logged in as, through your wallet. Proposals and signatures are
+            contracts on the ledger, so every owner sees them. What each host did stays in this tab. The covalidator
+            approval buttons stand in for each covalidator's DecMan.
           </p>
           {notice && <p className="warning">{notice}</p>}
+          {possiblyTruncated && (
+            <p className="warning">
+              Your node returned the most proposals that it returns at once. Some proposals may be missing. Close the
+              expired ones to make room.
+            </p>
+          )}
           {route === 'signing-info' && <SigningInfo owner={owner} />}
           {route === 'new' && <NewParty owner={owner} onCreated={() => navigate('proposals')} />}
           {route === 'proposals' && <Proposals owner={owner} onOpenParty={openParty} />}
           {route === 'parties' && <Parties owner={owner} onOpenParty={openParty} />}
           {route.startsWith('party/') && <PartyDetail owner={owner} partyId={route.slice('party/'.length)} />}
           {route === 'settings' && <Settings />}
+          {route === 'dapps' && <ConnectedDapps owner={owner} wc={wc} />}
+          {route === 'requests' && <DappRequests wc={wc} />}
+          {route === 'history' && <DappHistory wc={wc} />}
         </div>
       </div>
     </div>
