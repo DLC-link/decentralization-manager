@@ -38,7 +38,7 @@ describe('ledger reads', () => {
     expect(() => readLedgerRequest(contracts({ filtersByParty: { [PARTY]: {}, [OTHER]: {} } }), PARTY)).toThrow(OTHER)
     expect(() => readLedgerRequest(contracts({ filtersForAnyParty: {} }), PARTY)).toThrow('any party')
     expect(() => readLedgerRequest(contracts({}), PARTY)).toThrow('names no party')
-    const body = { contractId: '00ab', requestingParties: [OTHER] }
+    const body = { contractId: '00ab', eventFormat: { filtersByParty: { [OTHER]: {} } } }
     expect(() =>
       readLedgerRequest({ requestMethod: 'post', resource: '/v2/events/events-by-contract-id', body }, PARTY),
     ).toThrow(OTHER)
@@ -87,7 +87,7 @@ describe('ledger reads', () => {
       '/v2/updates/update-by-offset',
       { offset: 3, updateFormat: { includeReassignments: { filtersByParty: { [PARTY]: {} } } } },
     ],
-    ['/v2/events/events-by-contract-id', { contractId: '00ab', requestingParties: [PARTY] }],
+    ['/v2/events/events-by-contract-id', { contractId: '00ab', eventFormat: { filtersByParty: { [PARTY]: {} } } }],
   ])('forward POST %s with the same body when it names the party alone', (resource, body) => {
     const read = readLedgerRequest({ requestMethod: 'post', resource, body }, PARTY)
     expect(read).toEqual({ method: 'POST', resource, body })
@@ -103,18 +103,29 @@ describe('ledger reads', () => {
         includeReassignments: { filtersByParty: { [OTHER]: {} } },
       },
     }
+    const scoped = { eventFormat: { filtersByParty: { [PARTY]: {} } } }
+    const topology = (parties: unknown[]) => ({
+      offset: 3,
+      updateFormat: {
+        includeTransactions: scoped,
+        includeTopologyEvents: { includeParticipantAuthorizationEvents: { parties } },
+      },
+    })
     for (const read of [
       post('/v2/updates', nested),
-      post('/v2/updates', { beginExclusive: 0, filter: { filtersByParty: { [OTHER]: {} } } }),
-      post('/v2/events/events-by-contract-id', { contractId: '00ab', requestingParties: [PARTY], readAs: [OTHER] }),
-      post('/v2/state/active-contracts', { eventFormat: { filtersByParty: { [PARTY]: {} } }, actAs: [OTHER] }),
-      post('/v2/state/active-contracts', { eventFormat: { filtersByParty: { [PARTY]: {} } }, party: OTHER }),
+      post('/v2/updates/update-by-id', {
+        updateId: 'abc',
+        updateFormat: { includeTransactionsAndReassignments: { eventFormat: { filtersByParty: { [OTHER]: {} } } } },
+      }),
+      post('/v2/updates/update-by-offset', topology([PARTY, OTHER])),
+      post('/v2/events/events-by-contract-id', { contractId: '00ab', eventFormat: { filtersByParty: { [OTHER]: {} } } }),
+      post('/v2/state/active-contracts', { eventFormat: { filtersByParty: { [PARTY]: {}, [OTHER]: {} } } }),
     ]) {
       const error = errorOf(read)
       expect(error.code).toBe(RPC_ERROR.unauthorized)
       expect(error.message).toContain(OTHER)
     }
-    const odd = errorOf(post('/v2/events/events-by-contract-id', { contractId: '00ab', requestingParties: [{ p: 1 }] }))
+    const odd = errorOf(post('/v2/updates/update-by-offset', topology([{ p: 1 }])))
     expect(odd).toMatchObject({ code: RPC_ERROR.unauthorized, message: expect.stringContaining('{"p":1}') })
   })
 
@@ -143,18 +154,45 @@ describe('ledger reads', () => {
     for (const params of [
       { requestMethod: 'post', resource: '/v2/version', body: scoped },
       { requestMethod: 'get', resource: '/v2/state/active-contracts' },
-      { requestMethod: 'post', resource: '/v2/interactive-submission/prepare', body: { actAs: [PARTY] } },
       { requestMethod: 'post', resource: '/v2/parties', body: { partyIdHint: 'x' } },
       { requestMethod: 'get', resource: '/v2/users' },
       { requestMethod: 'get', resource: '/v2/packages/abc' },
       { requestMethod: 'get', resource: '/v2/version/../users' },
       { requestMethod: 'put', resource: '/v2/version' },
       { resource: '/v2/version' },
+      { requestMethod: 'post', resource: '/v2/interactive-submission/preferred-packages', body: scoped },
+      { requestMethod: 'post', resource: '/v2/updates/update-by-hash', body: scoped },
+      { requestMethod: 'post', resource: '/v2/state/active-contracts-page', body: scoped },
     ]) {
       const error = errorOf(() => readLedgerRequest(params, PARTY))
       expect(error.code).toBe(RPC_ERROR.unauthorized)
-      expect(error.message).toContain('canton_prepareSignExecute')
+      expect(error.message).toMatch(/ is not a read that the DecMan dApp forwards\.$/u)
+      expect(error.message).not.toContain('canton_prepareSignExecute')
     }
+  })
+
+  test('send a dApp that posts a transaction to canton_prepareSignExecute, with 4100', () => {
+    for (const resource of [
+      '/v2/commands/submit-and-wait',
+      '/v2/commands/async/submit',
+      '/v2/interactive-submission/prepare',
+      '/v2/interactive-submission/execute',
+      '/v2/interactive-submission/executeAndWait',
+    ]) {
+      const error = errorOf(() => readLedgerRequest({ requestMethod: 'post', resource, body: { actAs: [PARTY] } }, PARTY))
+      expect(error).toMatchObject({
+        code: RPC_ERROR.unauthorized,
+        message: 'A connected dApp may only read through canton_ledgerApi. Send transactions with canton_prepareSignExecute.',
+      })
+    }
+  })
+
+  test('cap the dApp text that a refusal repeats', () => {
+    const resource = `/v2/${'x'.repeat(10_000)}`
+    expect(errorOf(() => readLedgerRequest({ requestMethod: 'get', resource }, PARTY)).message.length).toBeLessThan(200)
+    const many = Object.fromEntries(Array.from({ length: 500 }, (_, i) => [`${OTHER}${i}`, {}]))
+    const read = { requestMethod: 'post', resource: '/v2/state/active-contracts', body: { eventFormat: { filtersByParty: many } } }
+    expect(errorOf(() => readLedgerRequest(read, PARTY)).message.length).toBeLessThan(200)
   })
 
   test.each(['/v2/updates/flats', '/v2/updates/trees'])(
@@ -265,11 +303,6 @@ describe('ledger reads', () => {
       reassignments({ filtersByParty: {}, filtersForAnyParty: null }),
     ],
     [
-      'an empty older filter',
-      '/v2/state/active-contracts',
-      { eventFormat: { filtersByParty: { [PARTY]: {} } }, filter: { filtersByParty: {} } },
-    ],
-    [
       'an empty event format of transactions',
       '/v2/updates',
       {
@@ -282,5 +315,134 @@ describe('ledger reads', () => {
   ])('refuse %s with 4100', (_case, resource, body) => {
     const error = errorOf(() => readLedgerRequest({ requestMethod: 'post', resource, body }, PARTY))
     expect(error).toMatchObject({ code: RPC_ERROR.unauthorized, message: expect.stringContaining('names no party') })
+  })
+})
+
+describe('documented fields', () => {
+  const filters = {
+    cumulative: [
+      { identifierFilter: { Empty: {} } },
+      { identifierFilter: { WildcardFilter: { value: { includeCreatedEventBlob: true } } } },
+      {
+        identifierFilter: {
+          InterfaceFilter: { value: { interfaceId: '#pkg:M:I', includeInterfaceView: true, includeCreatedEventBlob: false } },
+        },
+      },
+      { identifierFilter: { TemplateFilter: { value: { templateId: '#pkg:M:T', includeCreatedEventBlob: true } } } },
+    ],
+  }
+  const eventFormat = { filtersByParty: { [PARTY]: filters }, filtersForAnyParty: null, verbose: true }
+  const updateFormat = {
+    includeTransactions: { eventFormat, transactionShape: 'TRANSACTION_SHAPE_ACS_DELTA' },
+    includeReassignments: eventFormat,
+    includeTopologyEvents: { includeParticipantAuthorizationEvents: { parties: [PARTY] } },
+    includeTransactionsAndReassignments: { eventFormat, transactionShape: 'TRANSACTION_SHAPE_LEDGER_EFFECTS' },
+  }
+  const FULL: [string, Record<string, unknown>][] = [
+    [
+      '/v2/state/active-contracts',
+      { activeAtOffset: 5, eventFormat, streamContinuationToken: 'abc', includeIncompleteReassignments: true },
+    ],
+    ['/v2/updates', { beginExclusive: 0, endInclusive: 9, updateFormat, descendingOrder: true }],
+    ['/v2/updates/update-by-id', { updateId: 'abc', updateFormat }],
+    ['/v2/updates/update-by-offset', { offset: 3, updateFormat }],
+    ['/v2/events/events-by-contract-id', { contractId: '00ab', eventFormat }],
+  ]
+  const post = (resource: string, body: unknown) => ({ requestMethod: 'post', resource, body })
+
+  test.each(FULL)('forward POST %s with every field that Canton documents for it', (resource, body) => {
+    expect(readLedgerRequest(post(resource, body), PARTY)).toEqual({ method: 'POST', resource, body })
+  })
+
+  const withField = (at: string[], name: string) => {
+    // A JSON copy, so that the formats that FULL shares become separate objects.
+    const body = JSON.parse(JSON.stringify(FULL[1][1])) as Record<string, unknown>
+    let part: Record<string, unknown> = body
+    for (const key of at) part = part[key] as Record<string, unknown>
+    part[name] = {}
+    return body
+  }
+  test.each<[string, string[], string, string]>([
+    ['at the top', [], 'limit', 'limit'],
+    ['the older filter', [], 'filter', 'filter'],
+    ['the older verbose flag', [], 'verbose', 'verbose'],
+    ['in the update format', ['updateFormat'], 'includeEverything', 'updateFormat.includeEverything'],
+    [
+      'in a transaction format',
+      ['updateFormat', 'includeTransactions'],
+      'requestingParties',
+      'updateFormat.includeTransactions.requestingParties',
+    ],
+    [
+      'in an event format',
+      ['updateFormat', 'includeTransactions', 'eventFormat'],
+      'filtersForEveryParty',
+      'updateFormat.includeTransactions.eventFormat.filtersForEveryParty',
+    ],
+    [
+      'in a topology format',
+      ['updateFormat', 'includeTopologyEvents', 'includeParticipantAuthorizationEvents'],
+      'allParties',
+      'updateFormat.includeTopologyEvents.includeParticipantAuthorizationEvents.allParties',
+    ],
+    [
+      "in a party's filters",
+      ['updateFormat', 'includeReassignments', 'filtersByParty', PARTY],
+      'partyFilter',
+      `updateFormat.includeReassignments.filtersByParty.${PARTY}.partyFilter`,
+    ],
+  ])('refuse with 4100 a field that Canton does not document, %s', (_case, at, name, place) => {
+    const error = errorOf(() => readLedgerRequest(post('/v2/updates', withField(at, name)), PARTY))
+    expect(error).toMatchObject({
+      code: RPC_ERROR.unauthorized,
+      // A refusal repeats at most 100 characters of the dApp's text.
+      message: `The DecMan dApp does not forward a read with the field ${place.length > 100 ? `${place.slice(0, 100)}…` : place}.`,
+    })
+  })
+
+  test('refuse with 4100 the older party fields and an unknown identifier filter', () => {
+    const scoped = { eventFormat: { filtersByParty: { [PARTY]: {} } } }
+    for (const [resource, body] of [
+      ['/v2/events/events-by-contract-id', { contractId: '00ab', requestingParties: [PARTY] }],
+      ['/v2/state/active-contracts', { ...scoped, actAs: [PARTY] }],
+      ['/v2/state/active-contracts', { ...scoped, readAs: [PARTY] }],
+      ['/v2/state/active-contracts', { ...scoped, party: PARTY }],
+      [
+        '/v2/state/active-contracts',
+        { eventFormat: { filtersByParty: { [PARTY]: { cumulative: [{ identifierFilter: { PartyFilter: {} } }] } } } },
+      ],
+      [
+        '/v2/state/active-contracts',
+        { eventFormat: { filtersByParty: { [PARTY]: { cumulative: [{ identifierFilter: { Empty: { all: true } } }] } } } },
+      ],
+    ] as const) {
+      const error = errorOf(() => readLedgerRequest(post(resource, body), PARTY))
+      expect(error).toMatchObject({ code: RPC_ERROR.unauthorized, message: expect.stringContaining('does not forward a read with the field') })
+    }
+  })
+
+  test('refuse with 4100 a field named after an object built-in', () => {
+    const scoped = { filtersByParty: { [PARTY]: {} } }
+    for (const body of [
+      JSON.parse(`{"eventFormat":${JSON.stringify(scoped)},"__proto__":{"filtersForAnyParty":{}}}`),
+      { eventFormat: scoped, constructor: {} },
+      { eventFormat: { ...scoped, toString: 'x' } },
+    ]) {
+      const error = errorOf(() => readLedgerRequest(post('/v2/state/active-contracts', body), PARTY))
+      expect(error.code).toBe(RPC_ERROR.unauthorized)
+    }
+  })
+
+  test('refuse with -32602 a format of the wrong shape', () => {
+    const wrong = [
+      { eventFormat: 'all' },
+      { eventFormat: { filtersByParty: { [PARTY]: { cumulative: {} } } } },
+      { eventFormat: { filtersByParty: [PARTY] } },
+    ]
+    for (const body of wrong) {
+      expect(errorOf(() => readLedgerRequest(post('/v2/state/active-contracts', body), PARTY)).code).toBe(
+        RPC_ERROR.invalidParams,
+      )
+    }
   })
 })

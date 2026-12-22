@@ -15,13 +15,60 @@ const GET_PATHS: ReadonlySet<string> = new Set([
   '/v2/packages',
 ])
 
-const POST_PATHS: ReadonlySet<string> = new Set([
-  '/v2/state/active-contracts',
-  '/v2/updates',
-  '/v2/updates/update-by-id',
-  '/v2/updates/update-by-offset',
-  '/v2/events/events-by-contract-id',
-])
+// The fields that Canton's JSON Ledger API documents for each read body. The
+// gate refuses any other field, so a field that a later Canton adds cannot
+// widen a read unseen. `true` marks a field whose value names no party.
+class MapOf {
+  readonly of: Fields
+  constructor(of: Fields) {
+    this.of = of
+  }
+}
+class ListOf {
+  readonly of: Fields
+  constructor(of: Fields) {
+    this.of = of
+  }
+}
+type Field = true | Fields | MapOf | ListOf
+type Fields = { readonly [name: string]: Field }
+
+const FILTERS: Fields = {
+  cumulative: new ListOf({
+    identifierFilter: {
+      Empty: {},
+      WildcardFilter: { value: { includeCreatedEventBlob: true } },
+      InterfaceFilter: { value: { interfaceId: true, includeInterfaceView: true, includeCreatedEventBlob: true } },
+      TemplateFilter: { value: { templateId: true, includeCreatedEventBlob: true } },
+    },
+  }),
+}
+// The map's keys are parties. checkPartyScope checks them.
+const EVENT_FORMAT: Fields = { filtersByParty: new MapOf(FILTERS), filtersForAnyParty: FILTERS, verbose: true }
+const TRANSACTION_FORMAT: Fields = { eventFormat: EVENT_FORMAT, transactionShape: true }
+const UPDATE_FORMAT: Fields = {
+  includeTransactions: TRANSACTION_FORMAT,
+  includeReassignments: EVENT_FORMAT,
+  includeTopologyEvents: { includeParticipantAuthorizationEvents: { parties: true } },
+  includeTransactionsAndReassignments: TRANSACTION_FORMAT,
+}
+
+const POST_BODIES: Readonly<Record<string, Fields>> = {
+  '/v2/state/active-contracts': {
+    activeAtOffset: true,
+    eventFormat: EVENT_FORMAT,
+    streamContinuationToken: true,
+    includeIncompleteReassignments: true,
+  },
+  '/v2/updates': { beginExclusive: true, endInclusive: true, updateFormat: UPDATE_FORMAT, descendingOrder: true },
+  '/v2/updates/update-by-id': { updateId: true, updateFormat: UPDATE_FORMAT },
+  '/v2/updates/update-by-offset': { offset: true, updateFormat: UPDATE_FORMAT },
+  '/v2/events/events-by-contract-id': { contractId: true, eventFormat: EVENT_FORMAT },
+}
+
+// The paths that submit or prepare a transaction, which a dApp sends with
+// canton_prepareSignExecute instead.
+const SUBMISSION_PATH = /^\/v2\/(commands|interactive-submission\/(prepare|execute))/u
 
 // The fields of a read request that name parties.
 const PARTY_LISTS = new Set(['requestingParties', 'actAs', 'readAs', 'parties'])
@@ -36,6 +83,30 @@ const isRecord = (value: unknown): value is Record<string, unknown> =>
 const isEmpty = (value: unknown) => value === undefined || (isRecord(value) && Object.keys(value).length === 0)
 
 const refuse = (message: string) => new RpcError(RPC_ERROR.unauthorized, message)
+
+/** The most characters of dApp text that a refusal repeats. */
+const MAX_ECHO_CHARS = 100
+
+/** dApp text, cut to a length that the dApp history can hold. */
+const short = (text: string) => (text.length > MAX_ECHO_CHARS ? `${text.slice(0, MAX_ECHO_CHARS)}…` : text)
+
+/** Throws unless `value` holds only the fields that `field` documents. `at` names its place in the body. */
+function checkFields(value: unknown, field: Field, at: string): void {
+  // Canton reads a null field as a missing one.
+  if (field === true || value === null || value === undefined) return
+  if (field instanceof ListOf) {
+    if (!Array.isArray(value)) throw new RpcError(RPC_ERROR.invalidParams, `${short(at)} must be a list.`)
+    value.forEach((item, index) => checkFields(item, field.of, `${at}[${index}]`))
+    return
+  }
+  if (!isRecord(value)) throw new RpcError(RPC_ERROR.invalidParams, `${short(at)} must be an object.`)
+  for (const [name, item] of Object.entries(value)) {
+    const place = at ? `${at}.${name}` : name
+    if (field instanceof MapOf) checkFields(item, field.of, place)
+    else if (Object.hasOwn(field, name)) checkFields(item, field[name], place)
+    else throw refuse(`The DecMan dApp does not forward a read with the field ${short(place)}.`)
+  }
+}
 
 /** What a request body reads: the parties it names, and the parts that name no party. */
 type Scope = {
@@ -91,7 +162,7 @@ function checkPartyScope(body: object, party: string): void {
   if (found.size === 0) throw refuse('The read names no party. Name the connected party in its filter.')
   const others = [...found].filter((p) => p !== party)
   if (others.length > 0)
-    throw refuse(`A connected dApp can read only as the connected party, not as ${others.join(', ')}.`)
+    throw refuse(`A connected dApp can read only as the connected party, not as ${short(others.join(', '))}.`)
 }
 
 /** Whether `resource` is `/v2/parties/<party>`, the party's own entry. */
@@ -122,12 +193,14 @@ export function readLedgerRequest(params: unknown, party: string): LedgerRead {
   if (method === 'GET') {
     if (body !== undefined) throw new RpcError(RPC_ERROR.invalidParams, 'A GET request has no body.')
     if (GET_PATHS.has(resource) || isOwnPartyPath(resource, party)) return { method, resource }
-  } else if (method === 'POST' && POST_PATHS.has(resource)) {
+  } else if (method === 'POST' && Object.hasOwn(POST_BODIES, resource)) {
     if (!isRecord(body)) throw new RpcError(RPC_ERROR.invalidParams, 'A POST request needs an object body.')
+    checkFields(body, POST_BODIES[resource], '')
     checkPartyScope(body, party)
     return { method, resource, body }
   }
-  throw refuse(
-    `A connected dApp may only read through canton_ledgerApi, and ${method || 'this method'} ${resource} is not a read that the DecMan dApp forwards. Send transactions with canton_prepareSignExecute.`,
-  )
+  if (SUBMISSION_PATH.test(resource)) {
+    throw refuse('A connected dApp may only read through canton_ledgerApi. Send transactions with canton_prepareSignExecute.')
+  }
+  throw refuse(`${method || 'This method'} ${short(resource)} is not a read that the DecMan dApp forwards.`)
 }
