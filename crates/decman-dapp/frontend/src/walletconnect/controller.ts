@@ -469,8 +469,9 @@ export class WalletConnectController {
         await this.respond(topic, id, { result: answer })
       } catch (error) {
         const answer = error instanceof RpcError ? error : new RpcError(RPC_ERROR.internal, message(error))
-        // A read refused as another party, for every party or as a write
-        // shows the owner what the dApp tried. A dApp that behaves never gets 4100.
+        // The history records every read answered with 4100: a read that the
+        // gate refused, and a read that the owner's wallet refused, which a
+        // dApp that behaves can also get.
         await refuse(answer, answer.code === RPC_ERROR.unauthorized)
       }
       return
