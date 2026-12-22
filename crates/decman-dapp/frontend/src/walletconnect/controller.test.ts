@@ -84,16 +84,26 @@ describe('connections', () => {
     expect(history.list()[0]).toMatchObject({ status: 'connected', party: PARTY, dapp: DAPP })
   })
 
-  test('refuses a dApp that also asks for another namespace, and says why', async () => {
+  test('refuses a dApp that requires another namespace, and says why', async () => {
+    const id = await kit.propose({ ...SDK_NAMESPACES, eip155: { chains: ['eip155:1'], methods: ['eth_sendTransaction'] } })
+
+    expect(kit.rejectedProposals).toEqual([{ id, reason: { code: 5104, message: 'Unsupported namespace key.' } }])
+    expect(controller.getState().proposals).toEqual([])
+    expect(controller.getState().notice).toContain('requires eip155 as well')
+    expect(history.list()[0]).toMatchObject({ status: 'connection refused' })
+  })
+
+  test('approves only the Canton part of a dApp that lists another namespace as optional', async () => {
     const id = await kit.propose(
       {},
       { optionalNamespaces: { ...SDK_NAMESPACES, eip155: { chains: ['eip155:1'], methods: ['eth_sendTransaction'] } } },
     )
+    expect(controller.getState().proposals).toMatchObject([{ id, ask: { ignoredNamespaces: ['eip155'] } }])
 
-    expect(kit.rejectedProposals).toEqual([{ id, reason: { code: 5104, message: 'Unsupported namespace key.' } }])
-    expect(controller.getState().proposals).toEqual([])
-    expect(controller.getState().notice).toContain('also asks for eip155')
-    expect(history.list()[0]).toMatchObject({ status: 'connection refused' })
+    await controller.approveConnection(id, PARTY)
+
+    expect(Object.keys(kit.approved[0].namespaces)).toEqual(['canton'])
+    expect(kit.rejectedProposals).toEqual([])
   })
 
   test("refuses with 5100 a dApp that does not ask for the wallet's network, and says why", async () => {
