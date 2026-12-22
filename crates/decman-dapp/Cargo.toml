@@ -11,17 +11,16 @@ crate-type = ["cdylib", "rlib"]
 
 [dependencies]
 base64 = { workspace = true }
+chrono = { workspace = true }
 common = { workspace = true }
 decman-lib = { workspace = true }
 ed25519-dalek = { workspace = true }
 hex = { workspace = true }
+prost = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 thiserror = { workspace = true }
 wasm-bindgen = { workspace = true }
-
-[dev-dependencies]
-prost = { workspace = true }
 
 [package.metadata.wasm-pack.profile.release]
 # wasm-opt downloads binaryen on the first build. The module is small, so the

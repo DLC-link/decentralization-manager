@@ -1,7 +1,8 @@
 //! Digital Asset's `SigningRequest` contract, through which the owners of a
 //! new party agree on the ledger: the commands that create a `CreateParty`
 //! request and exercise its choices, the read that lists the requests, and
-//! the check that turns a request back into a proposal.
+//! the check that turns a request back into a proposal. The `transaction`
+//! module uses the same contract for a party's transactions.
 //!
 //! The values follow the JSON Ledger API v2 encoding: a variant is
 //! `{"tag": ..., "value": ...}`, an enum is its constructor's name, a Daml
@@ -84,6 +85,12 @@ pub enum ProposalChoice {
     Close {
         signer: String,
     },
+    /// Records that a `SubmitTransaction` request's transaction ran, and
+    /// archives the request.
+    MarkExecuted {
+        actor: String,
+        update_id: String,
+    },
 }
 
 /// A proposal contract that the browser rebuilt from its parameters.
@@ -118,27 +125,27 @@ pub struct ProposalSignature {
 /// The template's arguments.
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
-struct RequestArguments {
-    requester: String,
-    request_id: String,
-    signers: Vec<Signer>,
-    supervisor: Option<String>,
-    party_id: String,
-    synchronizer_id: String,
-    description: Option<String>,
-    payload: Variant,
-    completion_rule: ThresholdRule,
-    deadline: String,
-    signatures: Vec<SignatureEntry>,
-    rejected_keys: Vec<String>,
-    completed_by: Option<String>,
+pub(crate) struct RequestArguments {
+    pub(crate) requester: String,
+    pub(crate) request_id: String,
+    pub(crate) signers: Vec<Signer>,
+    pub(crate) supervisor: Option<String>,
+    pub(crate) party_id: String,
+    pub(crate) synchronizer_id: String,
+    pub(crate) description: Option<String>,
+    pub(crate) payload: Variant,
+    pub(crate) completion_rule: ThresholdRule,
+    pub(crate) deadline: String,
+    pub(crate) signatures: Vec<SignatureEntry>,
+    pub(crate) rejected_keys: Vec<String>,
+    pub(crate) completed_by: Option<String>,
 }
 
 /// A Daml variant: its constructor and the constructor's argument.
 #[derive(Debug, Serialize, Deserialize)]
-struct Variant {
-    tag: String,
-    value: Value,
+pub(crate) struct Variant {
+    pub(crate) tag: String,
+    pub(crate) value: Value,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
@@ -153,7 +160,7 @@ struct PublicKey {
 
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
-struct Signer {
+pub(crate) struct Signer {
     key: PublicKey,
     party: Option<String>,
     participant_id: Option<String>,
@@ -162,7 +169,7 @@ struct Signer {
 
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
-struct Signature {
+pub(crate) struct Signature {
     format: String,
     /// The signature, base64-encoded.
     bytes: String,
@@ -173,16 +180,16 @@ struct Signature {
 
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
-struct SignatureEntry {
-    signature: Signature,
-    added_by: String,
+pub(crate) struct SignatureEntry {
+    pub(crate) signature: Signature,
+    pub(crate) added_by: String,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
-struct ThresholdRule {
-    threshold: String,
-    required_keys: Vec<String>,
+pub(crate) struct ThresholdRule {
+    pub(crate) threshold: String,
+    pub(crate) required_keys: Vec<String>,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -299,6 +306,15 @@ pub fn proposal_choice_command(contract_id: &str, choice: &ProposalChoice) -> Re
         ProposalChoice::Reject { signer } => ("Reject", json!({ "actor": signer })),
         ProposalChoice::Withdraw { actor } => ("Withdraw", json!({ "actor": actor })),
         ProposalChoice::Close { signer } => ("Close", json!({ "actor": signer })),
+        ProposalChoice::MarkExecuted { actor, update_id } => {
+            if update_id.trim().is_empty() {
+                return Err(Error::MissingUpdateId);
+            }
+            (
+                "MarkExecuted",
+                json!({ "actor": actor, "updateId": update_id.trim(), "additionalSignatures": [] }),
+            )
+        }
     };
     Ok(json!({
         "ExerciseCommand": {
@@ -373,6 +389,53 @@ pub fn parse_proposal_contract(create_argument: &Value) -> Result<ProposalContra
     if plan.party_id != arguments.party_id {
         return Err(invalid("its owners create another party than its party id"));
     }
+    check_signers(&arguments, &plan)?;
+    let mut hosting = payload.hosting.clone();
+    let mut expected = hosting_of(&plan);
+    hosting.sort();
+    expected.sort();
+    if hosting != expected {
+        return Err(invalid(
+            "its hosts are not the owners' participants and the covalidators, each confirming",
+        ));
+    }
+    let rule = &arguments.completion_rule;
+    let every_owner = usize::try_from(threshold(&rule.threshold)?).ok() == Some(plan.owners.len());
+    if !every_owner || !rule.required_keys.is_empty() {
+        return Err(invalid("it does not need every owner's signature"));
+    }
+    check_requester(&arguments, &plan)?;
+    let topology_version = TOPOLOGY_VERSIONS
+        .into_iter()
+        .find(|version| {
+            topology_format(*version).is_ok_and(|format| {
+                let onboarding = onboarding_transactions(&plan, format);
+                topology_payload(&onboarding).is_ok_and(|(transactions, multi_hash)| {
+                    transactions == payload.topology_transactions
+                        && multi_hash == payload.multi_hash
+                })
+            })
+        })
+        .ok_or_else(|| {
+            invalid("its payload is not the transactions that its parameters describe")
+        })?;
+    let signatures = owner_signatures(&arguments, &plan)?;
+    let rejections = owner_rejections(&arguments, &plan)?;
+    Ok(ProposalContract {
+        initiator: arguments.requester,
+        proposal,
+        synchronizer_id: arguments.synchronizer_id,
+        topology_version,
+        deadline: arguments.deadline,
+        signatures,
+        rejections,
+        completed_by: arguments.completed_by,
+    })
+}
+
+/// Refuses a request whose signers are not exactly the owners of `plan`,
+/// each with their key, party and participant, in any order.
+pub(crate) fn check_signers(arguments: &RequestArguments, plan: &PartyPlan) -> Result<(), Error> {
     let identity = |signer: &Signer| {
         (
             signer.key.clone(),
@@ -389,56 +452,38 @@ pub fn parse_proposal_contract(create_argument: &Value) -> Result<ProposalContra
     signers.sort();
     expected.sort();
     if signers != expected {
-        return Err(invalid(
-            "its signers are not the owners' keys, parties and participants",
+        return Err(Error::InvalidProposalContract(
+            "its signers are not the owners' keys, parties and participants".to_owned(),
         ));
     }
-    let mut hosting = payload.hosting.clone();
-    let mut expected = hosting_of(&plan);
-    hosting.sort();
-    expected.sort();
-    if hosting != expected {
-        return Err(invalid(
-            "its hosts are not the owners' participants and the covalidators, each confirming",
-        ));
-    }
-    let rule = &arguments.completion_rule;
-    let every_owner = usize::try_from(threshold(&rule.threshold)?).ok() == Some(plan.owners.len());
-    if !every_owner || !rule.required_keys.is_empty() {
-        return Err(invalid("it does not need every owner's signature"));
-    }
-    if !plan
+    Ok(())
+}
+
+pub(crate) fn check_requester(arguments: &RequestArguments, plan: &PartyPlan) -> Result<(), Error> {
+    if plan
         .owners
         .iter()
         .any(|owner| owner.party_id == arguments.requester)
     {
-        return Err(Error::NotAnOwner(arguments.requester));
+        Ok(())
+    } else {
+        Err(Error::NotAnOwner(arguments.requester.clone()))
     }
-    let topology_version = TOPOLOGY_VERSIONS
-        .into_iter()
-        .find(|version| {
-            topology_format(*version).is_ok_and(|format| {
-                let onboarding = onboarding_transactions(&plan, format);
-                topology_payload(&onboarding).is_ok_and(|(transactions, multi_hash)| {
-                    transactions == payload.topology_transactions
-                        && multi_hash == payload.multi_hash
-                })
-            })
-        })
-        .ok_or_else(|| {
-            invalid("its payload is not the transactions that its parameters describe")
-        })?;
-    let owner_with_key = |fingerprint: &str| {
-        plan.owners
-            .iter()
-            .find(|owner| owner.namespace == fingerprint)
-    };
-    let signatures = arguments
+}
+
+/// The request's signatures, each named by its owner's party. Refuses a
+/// signature by a key that is not an owner's, or one that is not Ed25519.
+pub(crate) fn owner_signatures(
+    arguments: &RequestArguments,
+    plan: &PartyPlan,
+) -> Result<Vec<ProposalSignature>, Error> {
+    let invalid = |reason: &str| Error::InvalidProposalContract(reason.to_owned());
+    arguments
         .signatures
         .iter()
         .map(|entry| {
             let signature = &entry.signature;
-            let owner = owner_with_key(&signature.signed_by)
+            let owner = owner_with_key(plan, &signature.signed_by)
                 .ok_or_else(|| invalid("a signature names a key that is not an owner's"))?;
             if signature.format != SIGNATURE_FORMAT
                 || signature.signing_algorithm_spec != SIGNING_ALGORITHM
@@ -454,30 +499,37 @@ pub fn parse_proposal_contract(create_argument: &Value) -> Result<ProposalContra
                 signature: hex::encode(bytes),
             })
         })
-        .collect::<Result<_, Error>>()?;
-    let rejections = arguments
+        .collect()
+}
+
+/// The parties of the owners who rejected the request.
+pub(crate) fn owner_rejections(
+    arguments: &RequestArguments,
+    plan: &PartyPlan,
+) -> Result<Vec<String>, Error> {
+    arguments
         .rejected_keys
         .iter()
         .map(|key| {
-            owner_with_key(key)
+            owner_with_key(plan, key)
                 .map(|owner| owner.party_id.clone())
-                .ok_or_else(|| invalid("a rejection names a key that is not an owner's"))
+                .ok_or_else(|| {
+                    Error::InvalidProposalContract(
+                        "a rejection names a key that is not an owner's".to_owned(),
+                    )
+                })
         })
-        .collect::<Result<_, Error>>()?;
-    Ok(ProposalContract {
-        initiator: arguments.requester,
-        proposal,
-        synchronizer_id: arguments.synchronizer_id,
-        topology_version,
-        deadline: arguments.deadline,
-        signatures,
-        rejections,
-        completed_by: arguments.completed_by,
-    })
+        .collect()
+}
+
+fn owner_with_key<'a>(plan: &'a PartyPlan, fingerprint: &str) -> Option<&'a PlannedOwner> {
+    plan.owners
+        .iter()
+        .find(|owner| owner.namespace == fingerprint)
 }
 
 /// The request's signer for `owner`: the owner's key, party and participant.
-fn signer_of(owner: &PlannedOwner) -> Signer {
+pub(crate) fn signer_of(owner: &PlannedOwner) -> Signer {
     let spki = topology::party_signing_key(owner.key.as_bytes()).public_key;
     Signer {
         key: PublicKey {
@@ -573,7 +625,7 @@ fn topology_payload(onboarding: &Onboarding) -> Result<(Vec<TopologyTransaction>
 
 /// A hex-encoded Ed25519 signature by the key with `fingerprint`, as the
 /// contract keeps it.
-fn signature_of(fingerprint: &str, signature_hex: &str) -> Result<Signature, Error> {
+pub(crate) fn signature_of(fingerprint: &str, signature_hex: &str) -> Result<Signature, Error> {
     let bytes = hex::decode(signature_hex.trim())
         .ok()
         .filter(|bytes| bytes.len() == ED25519_SIGNATURE_LENGTH)
@@ -586,7 +638,7 @@ fn signature_of(fingerprint: &str, signature_hex: &str) -> Result<Signature, Err
     })
 }
 
-fn threshold(text: &str) -> Result<u32, Error> {
+pub(crate) fn threshold(text: &str) -> Result<u32, Error> {
     text.parse()
         .map_err(|_| Error::InvalidProposalContract(format!("{text} is not a threshold")))
 }
@@ -944,6 +996,11 @@ mod tests {
                 "Close",
                 json!({ "actor": signer }),
             ),
+            (
+                json!({ "choice": "markExecuted", "actor": signer, "updateId": " 1220ab " }),
+                "MarkExecuted",
+                json!({ "actor": signer, "updateId": "1220ab", "additionalSignatures": [] }),
+            ),
         ];
         for (sent, name, argument) in cases {
             let choice = ProposalChoice::deserialize(&sent).expect("a choice");
@@ -962,6 +1019,14 @@ mod tests {
         assert!(matches!(
             proposal_choice_command(" ", &withdraw),
             Err(Error::MissingContractId)
+        ));
+        let executed = ProposalChoice::MarkExecuted {
+            actor: signer.to_owned(),
+            update_id: " ".to_owned(),
+        };
+        assert!(matches!(
+            proposal_choice_command("00abcd", &executed),
+            Err(Error::MissingUpdateId)
         ));
         let sign = |public_key: &str, signature: &str| ProposalChoice::Sign {
             signer: signer.to_owned(),

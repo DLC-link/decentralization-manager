@@ -2,31 +2,78 @@
 // answers the window events and messages the way a CIP-103 wallet
 // extension's content script does. It signs with real Ed25519 keys from
 // WebCrypto, and sends ledgerApi calls to the fake participant of its node.
-import { LedgerRefusal, type FakeParticipant } from './fakeParticipants'
+import { LedgerRefusal, standInHash, type FakeParticipant } from './fakeParticipants'
 
 export const ORIGIN = 'http://localhost:5182'
 
 const REQUEST_FRAME = 'SPLICE_WALLET_REQUEST'
 const RESPONSE_FRAME = 'SPLICE_WALLET_RESPONSE'
 const TOPOLOGY_MESSAGE_TYPE = 'canton-topology-transactions'
+const PREPARED_MESSAGE_TYPE = 'canton-prepared-transaction'
 const LEDGER_API_METHODS = ['get', 'post']
+// The reads that the wallet's gateway allows for a shared party
+// (bitsafe-canton-wallet#49).
+const SHARED_PARTY_READS = new Set([
+  '/v2/state/active-contracts',
+  '/v2/updates',
+  '/v2/updates/update-by-id',
+  '/v2/updates/update-by-offset',
+  '/v2/events/events-by-contract-id',
+])
+
+type Format = { filtersByParty?: object } | undefined
+type ReadBody = {
+  eventFormat?: Format
+  updateFormat?: {
+    includeTransactions?: { eventFormat?: Format }
+    includeReassignments?: Format
+    includeTransactionsAndReassignments?: { eventFormat?: Format }
+  }
+}
+
+/** The parties whose filters a read body holds. */
+function partiesOf(body: ReadBody | undefined): string[] {
+  const update = body?.updateFormat
+  const formats = [
+    body?.eventFormat,
+    update?.includeTransactions?.eventFormat,
+    update?.includeReassignments,
+    update?.includeTransactionsAndReassignments?.eventFormat,
+  ]
+  return [...new Set(formats.flatMap((format) => Object.keys(format?.filtersByParty ?? {})))]
+}
 
 // Canton's hash purposes for one topology transaction and for a set of them.
 const TOPOLOGY_TRANSACTION_PURPOSE = 11
 const MULTI_TOPOLOGY_TRANSACTION_PURPOSE = 55
 
 /** The parts of a browser window that the wallet protocol uses. */
-export class FakeWindow extends EventTarget {
-  readonly location = { origin: ORIGIN }
+export type MessageWindow = EventTarget & {
+  readonly location: { readonly origin: string }
+  postMessage(data: unknown, targetOrigin: string): void
+}
 
-  /** Delivers a copy of `data` later, like a browser, and only to this window's origin. */
-  postMessage(data: unknown, targetOrigin: string): void {
-    if (targetOrigin !== '*' && targetOrigin !== this.location.origin) return
-    const copy = structuredClone(data)
-    setTimeout(() => {
-      this.dispatchEvent(Object.assign(new Event('message'), { data: copy, origin: this.location.origin, source: this }))
-    }, 0)
-  }
+/** Delivers a copy of `data` later, like a browser, and only to this window's origin. */
+function postMessageLikeABrowser(this: MessageWindow, data: unknown, targetOrigin: string): void {
+  if (targetOrigin !== '*' && targetOrigin !== this.location.origin) return
+  const copy = structuredClone(data)
+  setTimeout(() => {
+    this.dispatchEvent(Object.assign(new Event('message'), { data: copy, origin: this.location.origin, source: this }))
+  }, 0)
+}
+
+export class FakeWindow extends EventTarget implements MessageWindow {
+  readonly location = { origin: ORIGIN }
+  readonly postMessage = postMessageLikeABrowser
+}
+
+/**
+ * Makes jsdom's window deliver messages as a browser does. jsdom's own
+ * postMessage sets neither the origin nor the source, which the wallet
+ * protocol checks.
+ */
+export function deliverMessagesLikeABrowser(win: Window): void {
+  Object.defineProperty(win, 'postMessage', { configurable: true, value: postMessageLikeABrowser })
 }
 
 export type FakeAccount = { keys: CryptoKeyPair; publicKey: Uint8Array<ArrayBuffer>; partyId: string }
@@ -72,7 +119,11 @@ async function multiTransactionHash(transactions: Uint8Array[]): Promise<Uint8Ar
   const sorted = [...new Map(hashes.map((h) => [hex(h), h])).entries()]
     .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
     .map(([, hash]) => hash)
-  return sha256(be32(MULTI_TOPOLOGY_TRANSACTION_PURPOSE), be32(sorted.length), ...sorted.flatMap((h) => [be32(h.length), h]))
+  return sha256(
+    be32(MULTI_TOPOLOGY_TRANSACTION_PURPOSE),
+    be32(sorted.length),
+    ...sorted.flatMap((h) => [be32(h.length), h]),
+  )
 }
 
 class RpcError extends Error {
@@ -97,9 +148,13 @@ export class FakeWalletExtension {
   /** The node that the wallet's gateway reaches for ledgerApi. */
   node: FakeParticipant | null = null
   connected = false
-  supportedMessageTypes = [TOPOLOGY_MESSAGE_TYPE]
+  supportedMessageTypes = [TOPOLOGY_MESSAGE_TYPE, PREPARED_MESSAGE_TYPE]
+  /** The wallet's network, as getActiveNetwork answers it. */
+  networkId = 'canton:localnet'
   /** The methods that the user refuses in the wallet window. */
   readonly refuse = new Set<string>()
+  /** The error that the wallet answers to each method, in place of its work. */
+  readonly failWith: Record<string, { code: number; message: string; data?: unknown }> = {}
   /** How long the wallet takes to answer each method. */
   readonly delayMs: Record<string, number> = {}
   /** Every request, in the order the extension received them. */
@@ -113,32 +168,52 @@ export class FakeWalletExtension {
   executeAnswer: unknown
   /** Holds the answer to a request, after the wallet handled it, until the promise settles. */
   beforeAnswer: ((method: string, params: unknown) => Promise<void> | undefined) | null = null
-  private readonly win: FakeWindow
+  /** The most contracts that the gateway returns for one active-contracts read. Null returns them all. */
+  activeContractsLimit: number | null = null
+  private readonly win: MessageWindow
+  private readonly listening = new AbortController()
 
-  constructor(win: FakeWindow, id: string, name: string, account: FakeAccount) {
+  constructor(win: MessageWindow, id: string, name: string, account: FakeAccount) {
     this.win = win
     this.id = id
     this.name = name
     this.account = account
-    win.addEventListener('canton:requestProvider', () => {
-      win.dispatchEvent(new CustomEvent('canton:announceProvider', { detail: { id, name, target: id } }))
-    })
-    win.addEventListener('message', (event) => {
-      const { data, origin, source } = event as MessageEvent
-      if (source !== win || origin !== win.location.origin) return
-      const frame = data as Frame
-      // Only requests addressed to this extension.
-      if (frame?.target !== id || frame.type !== REQUEST_FRAME) return
-      const { id: requestId, method, params } = frame.request ?? {}
-      if ((typeof requestId !== 'string' && typeof requestId !== 'number') || typeof method !== 'string') return
-      this.requests.push(params === undefined ? { method } : { method, params })
-      void this.answer(requestId, method, params)
-    })
+    const { signal } = this.listening
+    win.addEventListener(
+      'canton:requestProvider',
+      () => {
+        win.dispatchEvent(new CustomEvent('canton:announceProvider', { detail: { id, name, target: id } }))
+      },
+      { signal },
+    )
+    win.addEventListener(
+      'message',
+      (event) => {
+        const { data, origin, source } = event as MessageEvent
+        if (source !== win || origin !== win.location.origin) return
+        const frame = data as Frame
+        // Only requests addressed to this extension.
+        if (frame?.target !== id || frame.type !== REQUEST_FRAME) return
+        const { id: requestId, method, params } = frame.request ?? {}
+        if ((typeof requestId !== 'string' && typeof requestId !== 'number') || typeof method !== 'string') return
+        this.requests.push(params === undefined ? { method } : { method, params })
+        void this.answer(requestId, method, params)
+      },
+      { signal },
+    )
+  }
+
+  /** Takes the extension out of the window, as when the user turns it off. */
+  remove(): void {
+    this.listening.abort()
   }
 
   /** Sends an event, which is a request frame without an id. */
   emit(method: string, params: unknown): void {
-    this.win.postMessage({ type: REQUEST_FRAME, request: { jsonrpc: '2.0', method, params }, target: this.id }, ORIGIN)
+    this.win.postMessage(
+      { type: REQUEST_FRAME, request: { jsonrpc: '2.0', method, params }, target: this.id },
+      this.win.location.origin,
+    )
   }
 
   private async answer(id: string | number, method: string, params: unknown): Promise<void> {
@@ -155,11 +230,13 @@ export class FakeWalletExtension {
     await this.beforeAnswer?.(method, params)
     await new Promise((resolve) => setTimeout(resolve, this.delayMs[method] ?? 0))
     this.answered.push(method)
-    this.win.postMessage({ type: RESPONSE_FRAME, response }, ORIGIN)
+    this.win.postMessage({ type: RESPONSE_FRAME, response }, this.win.location.origin)
   }
 
   private async handle(method: string, params: unknown): Promise<unknown> {
     if (this.refuse.has(method)) throw new RpcError(4001, 'Refused.')
+    const failure = this.failWith[method]
+    if (failure) throw new RpcError(failure.code, failure.message, failure.data)
     switch (method) {
       case 'status':
         return {
@@ -169,15 +246,20 @@ export class FakeWalletExtension {
       case 'connect':
         this.connected = true
         return { isConnected: true }
+      case 'getActiveNetwork':
+        return { networkId: this.networkId }
       case 'getPrimaryAccount':
         this.checkConnected()
         return { partyId: this.account.partyId, publicKey: toBase64(this.account.publicKey) }
       case 'signMessage':
         this.checkConnected()
+        if ((params as { messageType?: unknown } | undefined)?.messageType === PREPARED_MESSAGE_TYPE) {
+          return { signature: toBase64(await this.signPrepared(params)) }
+        }
         return { signature: toBase64(await this.signTopology(params)) }
       case 'ledgerApi':
         this.checkConnected()
-        return this.ledgerApi(params)
+        return await this.ledgerApi(params)
       case 'prepareExecuteAndWait':
         this.checkConnected()
         return this.execute(params)
@@ -216,8 +298,45 @@ export class FakeWalletExtension {
     return { tx: { status: 'executed', commandId, payload } }
   }
 
+  /**
+   * Whether the account's key signs for `party`, as the gateway checks it: a
+   * party other than the account's own, outside the key's namespace, whose
+   * topology lists the key, and which the wallet's node hosts.
+   */
+  private coOwns(party: unknown): boolean {
+    const namespace = (id: string) => id.split('::')[1]
+    return (
+      typeof party === 'string' &&
+      party !== this.account.partyId &&
+      namespace(party) !== namespace(this.account.partyId) &&
+      !!this.node?.network.listsKey(party, hex(this.account.publicKey)) &&
+      !!this.node.network.hosting.get(party)?.includes(this.node.participantId)
+    )
+  }
+
+  /** The gateway's rule for a shared party's prepare and execute: each acts as one co-owned party. */
+  private checkSubmission(resource: string, body: unknown): void {
+    const forbidden = () => new RpcError(4100, 'The wallet does not allow this ledger read.')
+    const b = (body ?? {}) as Record<string, unknown>
+    if (resource === '/v2/interactive-submission/prepare') {
+      if (!Array.isArray(b.actAs) || b.actAs.length !== 1 || !this.coOwns(b.actAs[0])) throw forbidden()
+    }
+    if (resource === '/v2/interactive-submission/executeAndWait') {
+      const signatures = (b.partySignatures as { signatures?: { party?: unknown }[] } | undefined)?.signatures
+      const acting = this.node?.network.prepared.get(String(b.preparedTransaction))?.party
+      if (
+        !Array.isArray(signatures) ||
+        signatures.length !== 1 ||
+        signatures[0].party !== acting ||
+        !this.coOwns(acting)
+      ) {
+        throw forbidden()
+      }
+    }
+  }
+
   /** Checks the params as the wallet does, and passes the call to the node. */
-  private ledgerApi(params: unknown): unknown {
+  private async ledgerApi(params: unknown): Promise<unknown> {
     const p = (params ?? {}) as Record<string, unknown>
     const { requestMethod, resource, body } = p
     if (typeof requestMethod !== 'string' || typeof resource !== 'string') throw new RpcError(-32602, 'Bad params.')
@@ -228,20 +347,49 @@ export class FakeWalletExtension {
       throw new RpcError(-32602, 'The body is not an object.')
     }
     if (!LEDGER_API_METHODS.includes(requestMethod)) throw new RpcError(4100, 'The wallet does not allow this ledger read.')
-    // The gateway reads contracts only for the wallet's own party.
-    const filters = (body as { eventFormat?: { filtersByParty?: object } } | undefined)?.eventFormat?.filtersByParty
-    if (filters && Object.keys(filters).some((party) => party !== this.account.partyId)) {
-      throw new RpcError(4100, 'The wallet does not allow this ledger read.')
-    }
+    this.checkSubmission(resource, body)
+    // The gateway reads for the wallet's own party. A contracts, updates or
+    // events read may instead name one shared party that the wallet co-owns.
+    const parties = partiesOf(body as ReadBody | undefined)
+    const own = parties.every((party) => party === this.account.partyId)
+    const shared = SHARED_PARTY_READS.has(resource) && parties.length === 1 && this.coOwns(parties[0])
+    if (!own && !shared) throw new RpcError(4100, 'The wallet does not allow this ledger read.')
     if (!this.node) throw new RpcError(-32603, 'Something went wrong in the wallet.')
     try {
-      return this.node.handle(requestMethod.toUpperCase(), resource, body)
+      const answer = await this.node.handle(requestMethod.toUpperCase(), resource, body)
+      const limit = this.activeContractsLimit
+      if (resource === '/v2/state/active-contracts' && Array.isArray(answer) && limit !== null) {
+        return answer.slice(0, limit)
+      }
+      return answer
     } catch (e) {
       if (!(e instanceof LedgerRefusal)) throw e
       // The wallet keeps the participant's answer as the error's data.
       if (e.status >= 400 && e.status < 500) throw new RpcError(-32602, 'The ledger refused the read.', e.answer)
       throw new RpcError(-32603, 'Something went wrong in the wallet.', e.answer)
     }
+  }
+
+  /**
+   * Signs a shared party's prepared transaction, as the wallet's W2 signing
+   * does. The wallet computes the hash from the bytes and never takes one
+   * from the site. It refuses a transaction of the account's own party.
+   */
+  private async signPrepared(params: unknown): Promise<Uint8Array> {
+    const p = (params ?? {}) as Record<string, unknown>
+    if (!this.supportedMessageTypes.includes(PREPARED_MESSAGE_TYPE))
+      throw new RpcError(4200, 'Message type not supported.')
+    const allowed = ['message', 'messageType', 'hashingSchemeVersion']
+    if (Object.keys(p).some((key) => !allowed.includes(key)) || typeof p.message !== 'string') {
+      throw new RpcError(-32602, 'Bad params.')
+    }
+    const acting = this.node?.network.prepared.get(p.message)?.party
+    if (acting === this.account.partyId) throw new RpcError(-32602, 'The transaction acts as your own party.')
+    const hash = await standInHash(fromBase64(p.message))
+    const { privateKey } = (this.signingAccount ?? this.account).keys
+    const signature = new Uint8Array(await crypto.subtle.sign({ name: 'Ed25519' }, privateKey, hash))
+    this.signatures.push(signature)
+    return signature
   }
 
   private async signTopology(params: unknown): Promise<Uint8Array> {

@@ -2,7 +2,10 @@
 // Ledger API calls that the dApp makes, as Canton does. A party becomes local
 // on its hosts once every host has consented and an owner's participant has
 // received the owners' signatures. The participants share one ledger of
-// SigningRequest contracts, which keeps the template's rules.
+// SigningRequest contracts, which keeps the template's rules. A shared party
+// runs a prepared transaction once enough of its keys have signed.
+import { publicKeyNamespace } from '../checks'
+import { toHex } from '../format'
 
 /** A participant's error answer: the HTTP status and the JSON body. */
 export class LedgerRefusal extends Error {
@@ -43,7 +46,14 @@ type CreatePartyPayload = {
   topologyTransactions: { transaction: string; hash: string }[]
   multiHash: string
 }
-type SubmitTransactionPayload = { preparedTransaction: string; preparedTransactionHash: string }
+type SubmitTransactionPayload = {
+  preparedTransaction: string
+  preparedTransactionHash: string
+  hashingSchemeVersion: string
+  preparationTime: string
+  maxRecordTime: string | null
+  application: { name: string; url: string | null } | null
+}
 
 export type RequestArguments = {
   requester: string
@@ -53,7 +63,8 @@ export type RequestArguments = {
   partyId: string
   synchronizerId: string
   description: string | null
-  payload: { tag: 'CreateParty'; value: CreatePartyPayload } | { tag: 'SubmitTransaction'; value: SubmitTransactionPayload }
+  payload:
+    { tag: 'CreateParty'; value: CreatePartyPayload } | { tag: 'SubmitTransaction'; value: SubmitTransactionPayload }
   completionRule: ThresholdRule
   deadline: string
   signatures: SignatureEntry[]
@@ -139,7 +150,10 @@ function invariantViolations(r: RequestArguments): string[] {
     ],
     [r.supervisor !== r.requester, 'The supervisor cannot be the requester.'],
     [parties.every((p) => r.supervisor !== p), 'The supervisor cannot be a signer.'],
-    [r.rejectedKeys.every((k) => (signerWithKey(r, k)?.party ?? null) !== null), 'Only signers with a party can reject.'],
+    [
+      r.rejectedKeys.every((k) => (signerWithKey(r, k)?.party ?? null) !== null),
+      'Only signers with a party can reject.',
+    ],
     [unique(r.rejectedKeys), 'A signer rejects at most once.'],
     [r.rejectedKeys.every((k) => !signed.includes(k)), 'A signer cannot both sign and reject.'],
     [
@@ -150,7 +164,9 @@ function invariantViolations(r: RequestArguments): string[] {
       completionConsistent,
       'completedBy must be set exactly when the threshold is met, to a party that added a signature.',
     ],
-    ...(r.payload.tag === 'CreateParty' ? createPartyChecks(r, r.payload.value) : []),
+    ...(r.payload.tag === 'CreateParty'
+      ? createPartyChecks(r, r.payload.value)
+      : submitTransactionChecks(r, r.payload.value)),
   ]
   return checks.filter(([ok]) => !ok).map(([, message]) => message)
 }
@@ -161,7 +177,9 @@ function createPartyChecks(r: RequestArguments, p: CreatePartyPayload): [boolean
   const [hint, namespace] = parts
   const validPartyId =
     parts.length === 2 && hint === p.partyHint && hint !== '' && namespace !== '' && !namespace.includes(':')
-  const ownerParticipants = sorted([...new Set(r.signers.flatMap((s) => (s.participantId === null ? [] : [s.participantId])))])
+  const ownerParticipants = sorted([
+    ...new Set(r.signers.flatMap((s) => (s.participantId === null ? [] : [s.participantId]))),
+  ])
   const hostIds = p.hosting.map((h) => h.participantId)
   const ownerHosts = p.hosting.filter((h) => h.role === 'OwnerParticipant').map((h) => h.participantId)
   const confirming = p.hosting.filter((h) => h.permission === 'Confirmation').length
@@ -174,7 +192,10 @@ function createPartyChecks(r: RequestArguments, p: CreatePartyPayload): [boolean
       validPartyId,
       'The party id must be the party hint, `::` and a namespace, with no other `::` and no `:` in the namespace.',
     ],
-    [inRange(1, n, Number(p.namespaceThreshold)), 'The namespace threshold must be between 1 and the number of owners.'],
+    [
+      inRange(1, n, Number(p.namespaceThreshold)),
+      'The namespace threshold must be between 1 and the number of owners.',
+    ],
     [inRange(1, n, Number(p.signingThreshold)), 'The signing threshold must be between 1 and the number of owners.'],
     [
       inRange(1, confirming, Number(p.participantThreshold)),
@@ -196,6 +217,24 @@ function createPartyChecks(r: RequestArguments, p: CreatePartyPayload): [boolean
   ]
 }
 
+function submitTransactionChecks(r: RequestArguments, p: SubmitTransactionPayload): [boolean, string][] {
+  const deadline = Date.parse(r.deadline)
+  return [
+    [p.preparedTransaction !== '', 'The prepared transaction must not be empty.'],
+    [p.preparedTransactionHash !== '', 'The prepared transaction hash must not be empty.'],
+    [p.hashingSchemeVersion !== '', 'The hashing scheme version must not be empty.'],
+    [deadline > Date.parse(p.preparationTime), 'The deadline must be after the preparation time.'],
+    [
+      p.maxRecordTime === null || deadline <= Date.parse(p.maxRecordTime),
+      'The deadline must not be after the maximum record time.',
+    ],
+    [
+      p.application === null || (p.application.name !== '' && p.application.url !== ''),
+      'The requesting application needs a name, and a URL, if given, must not be empty.',
+    ],
+  ]
+}
+
 /** The rules for signatures about to be recorded, as `requireNewSignatures` checks them. */
 function requireNewSignatures(r: RequestArguments, signatures: Signature[]): void {
   const keys = signatures.map((s) => s.signedBy)
@@ -205,8 +244,14 @@ function requireNewSignatures(r: RequestArguments, signatures: Signature[]): voi
     keys.every((k) => signerWithKey(r, k)),
     "The signature was not made with a signer's key.",
   )
-  ensure(keys.every((k) => !signedKeys(r).includes(k)), 'The signer has already signed.')
-  ensure(keys.every((k) => !r.rejectedKeys.includes(k)), 'The signer has already rejected.')
+  ensure(
+    keys.every((k) => !signedKeys(r).includes(k)),
+    'The signer has already signed.',
+  )
+  ensure(
+    keys.every((k) => !r.rejectedKeys.includes(k)),
+    'The signer has already rejected.',
+  )
 }
 
 /**
@@ -216,6 +261,8 @@ function requireNewSignatures(r: RequestArguments, signatures: Signature[]): voi
 export class FakeLedger {
   offset = 0
   readonly contracts: { contractId: string; createdAt: string; argument: RequestArguments }[] = []
+  /** Holdings and transfer offers. Only interface filters select them. */
+  readonly tokens: TokenContract[] = []
   private created = 0
 
   /** Runs one command as `party` and moves the ledger end. */
@@ -340,9 +387,92 @@ export class FakeLedger {
   }
 }
 
+const toBase64 = (bytes: Uint8Array) => btoa(String.fromCharCode(...bytes))
+const fromBase64 = (text: string) => Uint8Array.from(atob(text), (c) => c.charCodeAt(0))
+
+function varint(value: bigint): number[] {
+  const bytes: number[] = []
+  let rest = value
+  while (rest >= 0x80n) {
+    bytes.push(Number(rest & 0x7fn) | 0x80)
+    rest >>= 7n
+  }
+  return [...bytes, Number(rest)]
+}
+
+const fieldOf = (number: number, bytes: ArrayLike<number>) => [
+  ...varint(BigInt((number << 3) | 2)),
+  ...varint(BigInt(bytes.length)),
+  ...Array.from(bytes),
+]
+const varintField = (number: number, value: bigint) => [...varint(BigInt(number << 3)), ...varint(value)]
+const utf8 = (text: string) => new TextEncoder().encode(text)
+const micros = (time: Date) => BigInt(time.getTime()) * 1000n
+
+/** A `PreparedTransaction` protobuf with only the metadata that the dApp reads. */
+export function preparedTransactionBytes(m: {
+  actAs: string[]
+  commandId: string
+  synchronizerId: string
+  preparationTime: Date
+  maxRecordTime?: Date
+}): Uint8Array<ArrayBuffer> {
+  const submitter = [...m.actAs.flatMap((party) => fieldOf(1, utf8(party))), ...fieldOf(2, utf8(m.commandId))]
+  const metadata = [
+    ...fieldOf(2, submitter),
+    ...fieldOf(3, utf8(m.synchronizerId)),
+    ...varintField(6, micros(m.preparationTime)),
+    ...(m.maxRecordTime ? varintField(11, micros(m.maxRecordTime)) : []),
+  ]
+  return Uint8Array.from(fieldOf(2, metadata))
+}
+
+/** Stands in for Canton's transaction hash. The fake wallet computes the same from the bytes. */
+export async function standInHash(bytes: Uint8Array<ArrayBuffer>): Promise<Uint8Array<ArrayBuffer>> {
+  return new Uint8Array(await crypto.subtle.digest('SHA-256', bytes))
+}
+
+async function verifies(publicKey: Uint8Array<ArrayBuffer>, message: Uint8Array<ArrayBuffer>, signature: string) {
+  const key = await crypto.subtle.importKey('raw', publicKey, { name: 'Ed25519' }, false, ['verify'])
+  return crypto.subtle.verify({ name: 'Ed25519' }, key, fromBase64(signature), message)
+}
+
+/** A transaction that a participant prepared, by its base64 bytes. */
+type Prepared = { party: string; hash: Uint8Array<ArrayBuffer>; commands: unknown[]; disclosedContracts: unknown[] }
+
+/**
+ * A contract that implements a Token Standard interface, as a registry
+ * creates it. The node names the interface after its package id.
+ */
+export type TokenContract = {
+  contractId: string
+  interfaceId: string
+  view: unknown
+  stakeholders: string[]
+  /** Why the node cannot compute the view, if it cannot. */
+  viewError?: string
+  /** The step of a move between synchronizers that the contract waits in, if it moves. */
+  moving?: 'unassigned' | 'assigned'
+}
+
 export class FakeNetwork {
   readonly synchronizerId = `global-domain::1220${'ab'.repeat(32)}`
   readonly ledger = new FakeLedger()
+  /** Each shared party's signing keys, raw, and how many must sign, as its topology lists them. */
+  readonly signing = new Map<string, { keys: Uint8Array<ArrayBuffer>[]; threshold: number }>()
+  /** The participants that host each shared party, as its topology lists them. */
+  readonly hosting = new Map<string, string[]>()
+  readonly prepared = new Map<string, Prepared>()
+  /** The transactions that ran, in order, with the key fingerprints that signed. */
+  readonly executions: {
+    preparedTransaction: string
+    party: string
+    commands: unknown[]
+    signedBy: string[]
+    updateId: string
+  }[] = []
+  /** Makes the next prepares return another hash than the transaction's, like a faulty node. */
+  wrongHash = false
   topologyFormat = 31
   private party: { partyId: string; hosts: string[] } | null = null
   private readonly consents = new Set<string>()
@@ -357,6 +487,11 @@ export class FakeNetwork {
 
   get partyId(): string {
     return this.party?.partyId ?? ''
+  }
+
+  /** Whether `partyId`'s topology lists the key as one of its signing keys. */
+  listsKey(partyId: string, publicKeyHex: string): boolean {
+    return this.signing.get(partyId)?.keys.some((key) => toHex(key) === publicKeyHex) ?? false
   }
 
   consent(participantId: string, signed: boolean): void {
@@ -376,6 +511,12 @@ export class FakeNetwork {
   }
 }
 
+/**
+ * What goes wrong with an execute answer after the ledger committed the
+ * transaction: a gateway loses the answer, or the answer has no update id.
+ */
+export type ExecuteFault = 'answer lost' | 'no update id'
+
 export class FakeParticipant {
   readonly network: FakeNetwork
   readonly participantId: string
@@ -383,6 +524,8 @@ export class FakeParticipant {
   readonly requests: { method: string; path: string; body?: unknown }[] = []
   /** Error answers for the next allocations, used up in order. */
   readonly allocateRefusals: LedgerRefusal[] = []
+  /** Faults for the next executions that run, used up in order. */
+  readonly executeFaults: ExecuteFault[] = []
 
   constructor(network: FakeNetwork, participantId: string) {
     this.network = network
@@ -406,14 +549,131 @@ export class FakeParticipant {
     }
     if (method === 'GET' && path === '/v2/state/ledger-end') return { offset: this.network.ledger.offset }
     if (method === 'POST' && path === '/v2/state/active-contracts') {
-      const filters = (body as { eventFormat: { filtersByParty: object } }).eventFormat.filtersByParty
-      return Object.keys(filters).flatMap((party) => this.network.ledger.activeContracts(party))
+      type Filter = { identifierFilter?: { InterfaceFilter?: { value: { interfaceId: string } } } }
+      const filters = (body as { eventFormat: { filtersByParty: Record<string, { cumulative?: Filter[] }> } })
+        .eventFormat.filtersByParty
+      return Object.entries(filters).flatMap(([party, filter]) => {
+        const interfaces = (filter.cumulative ?? []).flatMap((f) => f.identifierFilter?.InterfaceFilter?.value ?? [])
+        if (interfaces.length === 0) return this.network.ledger.activeContracts(party)
+        return this.tokensOf(
+          party,
+          interfaces.map((i) => i.interfaceId),
+        )
+      })
     }
+    if (method === 'POST' && path === '/v2/updates') return []
+    if (method === 'POST' && path === '/v2/interactive-submission/prepare') return this.prepare(body)
+    if (method === 'POST' && path === '/v2/interactive-submission/executeAndWait') return this.execute(body)
     if (method === 'GET' && path.startsWith('/v2/parties/')) {
       const party = decodeURIComponent(path.slice('/v2/parties/'.length))
       return { partyDetails: this.network.isLocal(this.participantId, party) ? [{ party, isLocal: true }] : [] }
     }
     throw new LedgerRefusal(404, { code: 'NOT_FOUND', cause: `No route for ${method} ${path}.` })
+  }
+
+  /** The token contracts that `party` sees through `interfaceIds`, which name packages by name. */
+  private tokensOf(party: string, interfaceIds: string[]): unknown[] {
+    const named = (id: string) => id.split(':').slice(-2).join(':')
+    return this.network.ledger.tokens
+      .filter((t) => t.stakeholders.includes(party) && interfaceIds.some((id) => named(id) === named(t.interfaceId)))
+      .map(({ contractId, interfaceId, view, viewError, moving }) => {
+        const createdEvent = {
+          contractId,
+          interfaceViews: [
+            viewError === undefined
+              ? { interfaceId, viewStatus: { code: 0, message: '', details: [] }, viewValue: view }
+              : { interfaceId, viewStatus: { code: 13, message: viewError, details: [] } },
+          ],
+        }
+        const source = this.network.synchronizerId
+        const target = `other-domain::1220${'0b'.repeat(32)}`
+        const reassignment = { source, target, reassignmentId: '1', submitter: party, reassignmentCounter: 1 }
+        const contractEntry =
+          moving === 'unassigned'
+            ? { JsIncompleteUnassigned: { createdEvent, unassignedEvent: { ...reassignment, contractId } } }
+            : moving === 'assigned'
+              ? { JsIncompleteAssigned: { assignedEvent: { ...reassignment, createdEvent } } }
+              : { JsActiveContract: { createdEvent, synchronizerId: source, reassignmentCounter: 0 } }
+        return { workflowId: '', contractEntry }
+      })
+  }
+
+  private async prepare(body: unknown): Promise<unknown> {
+    const b = body as {
+      actAs: string[]
+      commandId: string
+      commands: unknown[]
+      disclosedContracts?: unknown[]
+      maxRecordTime?: string
+      hashingSchemeVersion?: string
+    }
+    const [party] = b.actAs
+    if (b.actAs.length !== 1 || !this.network.signing.has(party)) {
+      throw new LedgerRefusal(400, {
+        code: 'INVALID_ARGUMENT',
+        cause: `${b.actAs.join(', ')} is not a party that this fake runs.`,
+      })
+    }
+    const bytes = preparedTransactionBytes({
+      actAs: b.actAs,
+      commandId: b.commandId,
+      synchronizerId: this.network.synchronizerId,
+      preparationTime: new Date(),
+      maxRecordTime: b.maxRecordTime === undefined ? undefined : new Date(b.maxRecordTime),
+    })
+    const hash = await standInHash(bytes)
+    const preparedTransaction = toBase64(bytes)
+    this.network.prepared.set(preparedTransaction, {
+      party,
+      hash,
+      commands: b.commands,
+      disclosedContracts: b.disclosedContracts ?? [],
+    })
+    return {
+      preparedTransaction,
+      preparedTransactionHash: toBase64(this.network.wrongHash ? new Uint8Array(32).fill(7) : hash),
+      hashingSchemeVersion: b.hashingSchemeVersion ?? 'HASHING_SCHEME_VERSION_V2',
+      hashingDetails: null,
+      costEstimation: null,
+    }
+  }
+
+  /** Runs a prepared transaction once enough of its party's keys signed its hash. */
+  private async execute(body: unknown): Promise<unknown> {
+    type PartySignatures = { party: string; signatures: { signature: string; signedBy: string }[] }
+    const b = body as { preparedTransaction: string; partySignatures: { signatures: PartySignatures[] } }
+    const refuse = (cause: string) => new LedgerRefusal(400, { code: 'FAILED_TO_EXECUTE_TRANSACTION', cause })
+    const prepared = this.network.prepared.get(b.preparedTransaction)
+    if (!prepared) throw refuse('The participant did not prepare this transaction.')
+    if (this.network.executions.some((e) => e.preparedTransaction === b.preparedTransaction)) {
+      throw refuse('The transaction already ran, so its input contracts are gone.')
+    }
+    const party = this.network.signing.get(prepared.party)
+    const given = b.partySignatures.signatures.find((s) => s.party === prepared.party)?.signatures ?? []
+    const signedBy: string[] = []
+    for (const s of given) {
+      const key = party?.keys.find((k) => publicKeyNamespace(toHex(k)) === s.signedBy)
+      if (key && !signedBy.includes(s.signedBy) && (await verifies(key, prepared.hash, s.signature)))
+        signedBy.push(s.signedBy)
+    }
+    if (!party || signedBy.length < party.threshold) {
+      throw refuse(
+        `Received ${signedBy.length} valid signatures, but expected at least ${party?.threshold} for ${prepared.party}.`,
+      )
+    }
+    this.network.ledger.offset += 1
+    const updateId = `update-${this.network.ledger.offset}`
+    this.network.executions.push({
+      preparedTransaction: b.preparedTransaction,
+      party: prepared.party,
+      commands: prepared.commands,
+      signedBy,
+      updateId,
+    })
+    const fault = this.executeFaults.shift()
+    if (fault === 'answer lost') throw new LedgerRefusal(504, { code: 'GATEWAY_TIMEOUT', cause: 'No answer in time.' })
+    if (fault === 'no update id') return { completionOffset: this.network.ledger.offset }
+    return { updateId, completionOffset: this.network.ledger.offset }
   }
 }
 
@@ -425,7 +685,7 @@ export function fakeFetch(participants: Record<string, FakeParticipant>): typeof
     if (!base) throw new TypeError(`fetch failed: nothing answers at ${url}`)
     const body = typeof init?.body === 'string' ? (JSON.parse(init.body) as unknown) : undefined
     try {
-      const answer = participants[base].handle(init?.method ?? 'GET', url.slice(base.length), body)
+      const answer = await participants[base].handle(init?.method ?? 'GET', url.slice(base.length), body)
       return new Response(JSON.stringify(answer), { status: 200 })
     } catch (e) {
       if (!(e instanceof LedgerRefusal)) throw e
