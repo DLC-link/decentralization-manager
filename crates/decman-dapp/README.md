@@ -3,6 +3,8 @@
 `decman-dapp` is the browser-only DecMan dApp. Owners use it to create a party
 that several owners control, and to run that party's transactions.
 
+The [dApp guides](../../docs/dapp/README.md) cover self-hosting, development, operation and package vetting.
+
 ## How it works
 
 Each owner logs in with a CIP-103 wallet extension. The wallet holds the
