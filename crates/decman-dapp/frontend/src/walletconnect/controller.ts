@@ -36,6 +36,9 @@ import type {
 /** How often, while the tab is visible, the dApp drops expired requests and reads the connections again. */
 export const CHECK_MS = 5_000
 
+/** The most ledger reads that one connection may have on the owner's node at once. */
+export const MAX_READS_IN_FLIGHT = 4
+
 export type ConnectionProposal = {
   id: number
   dapp: PeerMetadata
@@ -135,6 +138,8 @@ export class WalletConnectController {
   private stopped = false
   /** WalletConnect may deliver a request twice. Each is handled once. */
   private readonly handled = new Set<string>()
+  /** The ledger reads that each connection, by topic, has running. */
+  private readonly reading = new Map<string, number>()
   private state: WalletConnectState = {
     status: 'starting',
     error: null,
@@ -463,7 +468,7 @@ export class WalletConnectController {
           call.method !== METHOD.status || (await this.deps.walletNetwork().catch(() => null)) === account.chain
         const answer =
           localAnswer(call.method, account.party, account.chain, this.deps.origin, onNetwork) ??
-          (await this.ledgerRead(call.params, account.party))
+          (await this.limitedRead(topic, call.params, account.party))
         checkAnswerSize(answer)
         await this.respond(topic, id, { result: answer })
       } catch (error) {
@@ -475,6 +480,25 @@ export class WalletConnectController {
       return
     }
     await refuse(new RpcError(RPC_ERROR.unsupported, 'The DecMan dApp does not take transactions yet.'), true)
+  }
+
+  /** A ledger read, unless the connection already has MAX_READS_IN_FLIGHT running. */
+  private async limitedRead(topic: string, params: unknown, party: string): Promise<unknown> {
+    const running = this.reading.get(topic) ?? 0
+    if (running >= MAX_READS_IN_FLIGHT) {
+      throw new RpcError(
+        RPC_ERROR.internal,
+        `The connection has ${MAX_READS_IN_FLIGHT} reads running. Wait for an answer, then try again.`,
+      )
+    }
+    this.reading.set(topic, running + 1)
+    try {
+      return await this.ledgerRead(params, party)
+    } finally {
+      const left = (this.reading.get(topic) ?? 1) - 1
+      if (left > 0) this.reading.set(topic, left)
+      else this.reading.delete(topic)
+    }
   }
 
   private async ledgerRead(params: unknown, party: string): Promise<unknown> {

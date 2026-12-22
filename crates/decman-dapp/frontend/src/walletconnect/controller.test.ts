@@ -10,7 +10,7 @@ import { FakeNetwork, FakeParticipant, type RequestArguments } from '../test/fak
 import { FakeWalletExtension, FakeWindow, memoryStorage, newAccount } from '../test/fakeWalletExtension'
 import { FakeWalletKit } from '../test/fakeWalletKit'
 import { findWalletExtension } from '../walletExtension'
-import { WalletConnectController } from './controller'
+import { MAX_READS_IN_FLIGHT, WalletConnectController } from './controller'
 import { History } from './history'
 import { accountOf } from './protocol'
 
@@ -459,6 +459,35 @@ describe('reads', () => {
         detail: `A connected dApp can read only as the connected party, not as ${OTHER}.`,
       }),
     ])
+  })
+
+  test('answers -32603 to a read beyond the reads that a connection may have running', async () => {
+    let release!: () => void
+    const released = new Promise<void>((resolve) => {
+      release = resolve
+    })
+    const route = vi.fn(async () => {
+      await released
+      return { offset: 7 }
+    })
+    await controller.stop()
+    controller = newController({ ownerNode: async () => route })
+    await controller.start()
+    const topic = await connect()
+    const read = () => kit.request(topic, 'canton_ledgerApi', { requestMethod: 'get', resource: '/v2/state/ledger-end' })
+
+    const running = Array.from({ length: MAX_READS_IN_FLIGHT }, read)
+    const extra = await read()
+    expect(kit.answerTo(extra)).toMatchObject({ error: { code: -32603, message: expect.stringContaining('4 reads running') } })
+    // Answers that need no ledger still come at once.
+    const status = await kit.request(topic, 'canton_status', {})
+    expect(kit.answerTo(status)).toMatchObject({ result: { connection: { isConnected: true } } })
+
+    release()
+    for (const id of await Promise.all(running)) expect(kit.answerTo(id)).toMatchObject({ result: { offset: 7 } })
+    expect(route).toHaveBeenCalledTimes(MAX_READS_IN_FLIGHT)
+    const after = await read()
+    expect(kit.answerTo(after)).toMatchObject({ result: { offset: 7 } })
   })
 
   test('refuses a request on another chain than the connection', async () => {
