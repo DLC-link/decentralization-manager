@@ -150,6 +150,29 @@ test("offers the party on the network of the owner's wallet, with no choice of n
   expect(kit.approved[0].namespaces.canton.accounts).toEqual([accountOf('canton:mainnet', TREASURY)])
 })
 
+test('names the namespaces that the dApp lists as optional and does not get', async () => {
+  const proposal = await request({}, {
+    optionalNamespaces: {
+      ...SDK_NAMESPACES,
+      eip155: { chains: ['eip155:1'], methods: ['eth_sendTransaction'], events: ['chainChanged'] },
+    },
+  })
+  render(<ConnectionReview proposal={proposal} parties={[TREASURY]} wc={wc} />)
+
+  expect(screen.getByText(/also lists eip155 as optional/u).textContent).toContain('no account there')
+  fireEvent.click(approveButton())
+
+  await waitFor(() => expect(kit.approved).toHaveLength(1))
+  expect(Object.keys(kit.approved[0].namespaces)).toEqual(['canton'])
+})
+
+test('names no left-out namespace for a dApp that asks only for Canton', async () => {
+  const proposal = await request()
+  render(<ConnectionReview proposal={proposal} parties={[TREASURY]} wc={wc} />)
+
+  expect(screen.queryByText(/as optional/u)).toBeNull()
+})
+
 test('disables both answers while one is on its way', async () => {
   const proposal = await request()
   let approve: (() => void) | undefined

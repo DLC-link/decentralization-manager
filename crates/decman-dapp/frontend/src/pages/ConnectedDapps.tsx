@@ -166,6 +166,12 @@ export function ConnectionReview({
           </span>
         ))}
       </div>
+      {ask.ignoredNamespaces.length > 0 && (
+        <p className="hint">
+          The dApp also lists {ask.ignoredNamespaces.join(', ')} as optional. The DecMan dApp offers only the Canton
+          party, so the dApp gets no account there.
+        </p>
+      )}
       <p className="hint">Expires {new Date(proposal.expiresAt).toLocaleTimeString()}.</p>
       <div className="actions">
         <button
