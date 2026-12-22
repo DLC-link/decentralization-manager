@@ -103,10 +103,11 @@ function checkFields(value: unknown, field: Field, at: string): void {
   }
   if (!isRecord(value)) throw new RpcError(RPC_ERROR.invalidParams, `${short(at)} must be an object.`)
   for (const [name, item] of Object.entries(value)) {
-    const place = at ? `${at}.${name}` : name
+    // A map's keys are party ids. The place names them as <party>, so that the field's name stays readable.
+    const place = `${at ? `${at}.` : ''}${field instanceof MapOf ? '<party>' : name}`
     if (field instanceof MapOf) checkFields(item, field.of, place)
     else if (Object.hasOwn(field, name)) checkFields(item, field[name], place)
-    else throw refuse(`The DecMan dApp does not forward a read with the field ${short(place)}.`)
+    else throw refuse(`The DecMan dApp does not forward a read with the field ${short(name)}, at ${short(place)}.`)
   }
 }
 

@@ -437,15 +437,16 @@ describe('documented fields', () => {
       "in a party's filters",
       ['updateFormat', 'includeReassignments', 'filtersByParty', PARTY],
       'partyFilter',
-      `updateFormat.includeReassignments.filtersByParty.${PARTY}.partyFilter`,
+      'updateFormat.includeReassignments.filtersByParty.<party>.partyFilter',
     ],
   ])('refuse with 4100 a field that Canton does not document, %s', (_case, at, name, place) => {
     const error = errorOf(() => readLedgerRequest(post('/v2/updates', withField(at, name)), PARTY))
     expect(error).toMatchObject({
       code: RPC_ERROR.unauthorized,
-      // A refusal repeats at most 100 characters of the dApp's text.
-      message: `The DecMan dApp does not forward a read with the field ${place.length > 100 ? `${place.slice(0, 100)}…` : place}.`,
+      // The place names a party as <party>, so the field's name stays in the first 100 characters.
+      message: `The DecMan dApp does not forward a read with the field ${name}, at ${place}.`,
     })
+    expect(error.message).not.toContain(PARTY)
   })
 
   test('refuse with 4100 two documented fields that the owner\'s wallet does not take', () => {
