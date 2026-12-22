@@ -96,7 +96,7 @@ const MAX_ECHO_CHARS = 100
 const MAX_LISTED = 10
 
 /** dApp text, cut to a length that the history and the pages can hold. */
-const echo = (text: string) => (text.length > MAX_ECHO_CHARS ? `${text.slice(0, MAX_ECHO_CHARS)}…` : text)
+export const echo = (text: string) => (text.length > MAX_ECHO_CHARS ? `${text.slice(0, MAX_ECHO_CHARS)}…` : text)
 
 /** Why the dApp refuses a method that a session may still list. */
 export function unsupportedReason(method: string): string {

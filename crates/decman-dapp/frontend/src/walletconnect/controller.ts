@@ -5,6 +5,7 @@ import type { History } from './history'
 import {
   RPC_ERROR,
   RpcError,
+  echo,
   SESSION_ERROR,
   localAnswer,
   methodKind,
@@ -284,12 +285,30 @@ export class WalletConnectController {
     else this.dropProposal(id)
   }
 
-  /** Offers `party` to the dApp, on the network of the owner's wallet. */
+  /**
+   * Offers `party` to the dApp, on the network of the owner's wallet. The
+   * wallet may have moved to another network since the request arrived.
+   * Then the request is refused with 5100, because the owner's node no
+   * longer serves the network that the request offers.
+   */
   async approveConnection(id: number, party: string): Promise<void> {
     const kit = this.requireKit()
-    const { ask } = this.beginAnswer(id)
+    const { ask, dapp } = this.beginAnswer(id)
     const namespaces = sessionNamespaces(ask, party)
     this.markAnswering(id, true)
+    let network: string
+    try {
+      network = await this.deps.walletNetwork()
+    } catch (error) {
+      this.markAnswering(id, false)
+      throw new Error(`The DecMan dApp could not read the network of the owner's wallet. ${message(error)}`)
+    }
+    if (network !== ask.chain) {
+      const reason = `The owner's wallet moved from ${ask.chain} to ${echo(network)} after the request arrived. Pair again from the dApp.`
+      this.dropProposal(id)
+      await this.refuseProposal(id, dapp, { reason, error: SESSION_ERROR.unsupportedChains })
+      throw new Error(reason)
+    }
     let session: Session
     try {
       session = await kit.approveSession(id, namespaces)

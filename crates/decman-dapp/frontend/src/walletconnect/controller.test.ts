@@ -15,12 +15,14 @@ const OWNER = `alice::1220${'a1'.repeat(32)}`
 let kit: FakeWalletKit
 let history: History
 let controller: WalletConnectController
+/** The network that the owner's wallet is on now. */
+let walletNetwork: string
 
 function newController(deps: Partial<ConstructorParameters<typeof WalletConnectController>[0]> = {}) {
   return new WalletConnectController({
     startWalletKit: async () => kit,
     lockTab: async () => () => {},
-    walletNetwork: async () => 'canton:devnet',
+    walletNetwork: async () => walletNetwork,
     history,
     origin: 'https://decman.example',
     ...deps,
@@ -31,6 +33,7 @@ beforeEach(async () => {
   vi.stubGlobal('localStorage', memoryStorage())
   kit = new FakeWalletKit()
   history = new History(OWNER)
+  walletNetwork = 'canton:devnet'
   controller = newController()
   await controller.start()
 })
@@ -105,6 +108,45 @@ describe('connections', () => {
     const reason = "The dApp asks for canton:devnet. The party is on canton:mainnet, the network of the owner's wallet."
     expect(controller.getState().notice).toBe(`The DecMan dApp refused ${DAPP.name}. ${reason}`)
     expect(history.list()[0]).toMatchObject({ status: 'connection refused', detail: reason })
+  })
+
+  test('refuses the request with 5100 when the wallet moves to another network before the approval', async () => {
+    const id = await kit.propose({}, { optionalNamespaces: SDK_NAMESPACES })
+    walletNetwork = 'canton:mainnet'
+
+    await expect(controller.approveConnection(id, PARTY)).rejects.toThrow(
+      "The owner's wallet moved from canton:devnet to canton:mainnet after the request arrived.",
+    )
+
+    expect(kit.approved).toEqual([])
+    expect(kit.rejectedProposals).toEqual([{ id, reason: { code: 5100, message: 'Unsupported chains.' } }])
+    expect(controller.getState().proposals).toEqual([])
+    expect(controller.getState().notice).toContain('moved from canton:devnet to canton:mainnet')
+    expect(history.list()[0]).toMatchObject({ status: 'connection refused' })
+  })
+
+  test("keeps the request when the wallet's network cannot be read at the approval", async () => {
+    const id = await kit.propose({}, { optionalNamespaces: SDK_NAMESPACES })
+    await controller.stop()
+    let reads = 0
+    controller = newController({
+      walletNetwork: async () => {
+        reads += 1
+        if (reads === 2) throw new Error('The wallet is locked.')
+        return walletNetwork
+      },
+    })
+    await controller.start()
+    const [proposal] = controller.getState().proposals
+    expect(proposal).toMatchObject({ id, answering: false })
+
+    await expect(controller.approveConnection(id, PARTY)).rejects.toThrow('The wallet is locked.')
+    expect(kit.approved).toEqual([])
+    expect(kit.rejectedProposals).toEqual([])
+    expect(controller.getState().proposals).toMatchObject([{ id, answering: false }])
+
+    await controller.approveConnection(id, PARTY)
+    expect(kit.approved).toHaveLength(1)
   })
 
   test("refuses a dApp with 5100 when the wallet's network cannot be read", async () => {
