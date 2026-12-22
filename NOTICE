@@ -4,3 +4,12 @@ Copyright 2026 BitSafe Finance
 Licensed under the Apache License, Version 2.0 (the "License");
 you may not use this software except in compliance with the License.
 A copy of the License is provided in the LICENSE file in this repository.
+
+The DecMan dApp (crates/decman-dapp) uses Reown WalletKit and
+@walletconnect/core for its WalletConnect support. They come under the
+WalletConnect Community License, not under the Apache License.
+Portions © 2025 Reown, Inc. All Rights Reserved.
+A copy of the WalletConnect Community License is in
+crates/decman-dapp/frontend/public/third-party/walletconnect-community-license.txt.
+The built dApp serves it at third-party/walletconnect-community-license.txt,
+and its sidebar links it under "Third-party notices".
