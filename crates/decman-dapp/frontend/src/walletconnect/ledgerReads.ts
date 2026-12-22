@@ -70,12 +70,8 @@ const POST_BODIES: Readonly<Record<string, Fields>> = {
 // canton_prepareSignExecute instead.
 const SUBMISSION_PATH = /^\/v2\/(commands|interactive-submission\/(prepare|execute))/u
 
-// The fields of a read request that name parties.
-const PARTY_LISTS = new Set(['requestingParties', 'actAs', 'readAs', 'parties'])
-
-// The fields of a read request that hold an event format. `filter` is the
-// older name of the same format.
-const EVENT_FORMATS = new Set(['eventFormat', 'includeReassignments', 'filter'])
+// The fields of a read request that hold an event format.
+const EVENT_FORMATS = new Set(['eventFormat', 'includeReassignments'])
 
 const isRecord = (value: unknown): value is Record<string, unknown> =>
   typeof value === 'object' && value !== null && !Array.isArray(value)
@@ -142,10 +138,10 @@ function collectScope(value: unknown, scope: Scope): void {
     if (key === 'includeParticipantAuthorizationEvents' && forEveryParty(field)) scope.anyParty = true
     if (EVENT_FORMATS.has(key) && isRecord(field) && !hasFilters(field)) scope.unnamedFormat = true
     if (key === 'filtersByParty' && isRecord(field)) Object.keys(field).forEach((party) => scope.parties.add(party))
-    if (PARTY_LISTS.has(key) && Array.isArray(field)) {
+    // The parties of a participant authorization format.
+    if (key === 'parties' && Array.isArray(field)) {
       field.forEach((party) => scope.parties.add(typeof party === 'string' ? party : JSON.stringify(party)))
     }
-    if (key === 'party' && typeof field === 'string') scope.parties.add(field)
     collectScope(field, scope)
   }
 }
