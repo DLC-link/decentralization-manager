@@ -92,15 +92,16 @@ function Registries() {
           <input value={url} onChange={(e) => setUrl(e.target.value)} />
         </label>
         <label>
-          Token (optional, the localnet token by default)
+          Token, for test networks only (optional, the localnet token by default)
           <input type="password" value={token} onChange={(e) => setToken(e.target.value)} autoComplete="off" />
         </label>
         <button onClick={() => run(() => addRegistry(url, token))}>Add registry</button>
       </div>
       <p className="hint">
         The dApp reads the instrument admin from the registry when you add it. A registry's server must allow calls from
-        this site, unless it is on the same site. The browser stores the token as plain text, so never use a production
-        token.
+        this site, unless it is on the same site. The token is for test networks, where a validator's scan proxy serves
+        the registry. The browser stores the token as plain text. Never paste a validator's credential on a real
+        network.
       </p>
       <ErrorText error={error} />
     </Section>
