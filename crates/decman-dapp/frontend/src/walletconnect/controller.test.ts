@@ -480,6 +480,40 @@ describe('reads', () => {
     expect(JSON.stringify(history.list())).not.toContain('SECRET')
   })
 
+  test('refuses a read after the wallet moves to another network, and keeps the connection', async () => {
+    const topic = await connect()
+    walletNetwork = 'canton:mainnet'
+    const id = await kit.request(topic, 'canton_ledgerApi', { requestMethod: 'get', resource: '/v2/state/ledger-end' })
+
+    expect(kit.answerTo(id)).toEqual({
+      id,
+      jsonrpc: '2.0',
+      error: { code: -32603, message: "The owner's wallet is on another network now. Try again later." },
+    })
+    expect(node.requests).toEqual([])
+    expect(controller.getState().notice).toContain('your wallet is on canton:mainnet')
+    expect(kit.sessions()).toHaveLength(1)
+
+    // Once the wallet is back on the connection's network, reads work again.
+    walletNetwork = 'canton:devnet'
+    const again = await kit.request(topic, 'canton_ledgerApi', { requestMethod: 'get', resource: '/v2/state/ledger-end' })
+    expect(kit.answerTo(again)).toMatchObject({ result: { offset: 0 } })
+  })
+
+  test("answers a fixed text when the wallet's network cannot be read before a read", async () => {
+    const topic = await connect()
+    await controller.stop()
+    controller = newController({ walletNetwork: () => Promise.reject(new Error('Test Wallet is locked.')) })
+    await controller.start()
+    const id = await kit.request(topic, 'canton_ledgerApi', { requestMethod: 'get', resource: '/v2/state/ledger-end' })
+
+    expect(kit.answerTo(id)).toMatchObject({
+      error: { code: -32603, message: "The owner's wallet cannot read the ledger now. Try again later." },
+    })
+    expect(node.requests).toEqual([])
+    expect(controller.getState().notice).toContain('Test Wallet is locked.')
+  })
+
   test("refuses a read as another party, and the owner's node never sees it", async () => {
     const topic = await connect()
     const id = await kit.request(topic, 'canton_ledgerApi', {

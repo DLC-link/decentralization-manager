@@ -459,7 +459,7 @@ export class WalletConnectController {
           call.method !== METHOD.status || (await this.deps.walletNetwork().catch(() => null)) === account.chain
         const answer =
           localAnswer(call.method, account.party, account.chain, this.deps.origin, onNetwork) ??
-          (await this.limitedRead(topic, call.params, account.party))
+          (await this.limitedRead(topic, call.params, account.party, account.chain))
         checkAnswerSize(answer)
         await this.respond(topic, id, { result: answer })
       } catch (error) {
@@ -474,7 +474,7 @@ export class WalletConnectController {
   }
 
   /** A ledger read, unless the connection already has MAX_READS_IN_FLIGHT running. */
-  private async limitedRead(topic: string, params: unknown, party: string): Promise<unknown> {
+  private async limitedRead(topic: string, params: unknown, party: string, chain: string): Promise<unknown> {
     const running = this.reading.get(topic) ?? 0
     if (running >= MAX_READS_IN_FLIGHT) {
       throw new RpcError(
@@ -484,7 +484,7 @@ export class WalletConnectController {
     }
     this.reading.set(topic, running + 1)
     try {
-      return await this.ledgerRead(params, party)
+      return await this.ledgerRead(params, party, chain)
     } finally {
       const left = (this.reading.get(topic) ?? 1) - 1
       if (left > 0) this.reading.set(topic, left)
@@ -492,8 +492,9 @@ export class WalletConnectController {
     }
   }
 
-  private async ledgerRead(params: unknown, party: string): Promise<unknown> {
+  private async ledgerRead(params: unknown, party: string, chain: string): Promise<unknown> {
     const read = readLedgerRequest(params, party)
+    await this.requireWalletNetwork(chain)
     let node: Route
     try {
       node = await this.deps.ownerNode()
@@ -509,6 +510,27 @@ export class WalletConnectController {
       if (!refusedByNode) this.set({ notice: `A connected dApp's read failed in the owner's wallet. ${message(error)}` })
       throw readFailure(error)
     }
+  }
+
+  /**
+   * Refuses a request on a connection whose network is no longer the network
+   * of the owner's wallet. The wallet's node serves only the wallet's
+   * current network, so the request would reach the wrong ledger. The
+   * connection stays: the owner may switch the wallet back.
+   */
+  private async requireWalletNetwork(chain: string): Promise<void> {
+    let network: string
+    try {
+      network = await this.deps.walletNetwork()
+    } catch (error) {
+      this.set({ notice: `The DecMan dApp could not read the network of the owner's wallet. ${message(error)}` })
+      throw new RpcError(RPC_ERROR.internal, "The owner's wallet cannot read the ledger now. Try again later.")
+    }
+    if (network === chain) return
+    this.set({
+      notice: `A connected dApp on ${chain} sent a request, but your wallet is on ${echo(network)}. The DecMan dApp refused it. Switch your wallet back to ${chain}, or connect the dApp again.`,
+    })
+    throw new RpcError(RPC_ERROR.internal, "The owner's wallet is on another network now. Try again later.")
   }
 
   /** One check at a time. A check that is running is the answer to a second call. */
