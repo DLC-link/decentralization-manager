@@ -145,6 +145,14 @@ export async function walletStatus(
   }
 }
 
+/** The wallet's network, as a CAIP-2 chain id such as `canton:devnet`. */
+export async function activeNetwork(extension: WalletExtension): Promise<string> {
+  const network = await walletRequest(extension, 'getActiveNetwork')
+  const networkId = isRecord(network) ? network.networkId : undefined
+  if (!nonEmpty(networkId)) throw new Error('The wallet sent no network id.')
+  return networkId
+}
+
 /** The party of the account selected in the wallet, and its raw Ed25519 public key as hex. */
 export async function primaryAccount(extension: WalletExtension): Promise<{ partyId: string; publicKey: string }> {
   const account = await walletRequest(extension, 'getPrimaryAccount')

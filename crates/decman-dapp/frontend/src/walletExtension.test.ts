@@ -8,6 +8,7 @@ import { FakeWalletExtension, FakeWindow, ORIGIN, newAccount } from './test/fake
 import {
   WALLET_ERROR,
   WalletExtensionError,
+  activeNetwork,
   connectWallet,
   discoverWalletExtensions,
   findWalletExtension,
@@ -123,6 +124,20 @@ describe('requests', () => {
       partyId: fake.account.partyId,
       publicKey: toHex(fake.account.publicKey),
     })
+  })
+
+  test("reads the wallet's network id", async () => {
+    const { fake, extension } = await connected()
+    fake.networkId = 'canton:devnet'
+
+    expect(await activeNetwork(extension)).toBe('canton:devnet')
+  })
+
+  test.each([undefined, '', 7])('refuses a network id of %s', async (networkId) => {
+    const { fake, extension } = await connected()
+    ;(fake as { networkId: unknown }).networkId = networkId
+
+    await expect(activeNetwork(extension)).rejects.toThrow('The wallet sent no network id.')
   })
 
   test('sends the transactions with the message type and returns the signature as hex', async () => {

@@ -86,6 +86,18 @@ test('drops settled entries when a proposal settles past the limit, and keeps th
   expect(new History('alice::1220aa').list()).toHaveLength(HISTORY_LIMIT)
 })
 
+test('keeps an outcome whose answer is due, past the limit and when the owner clears the history', () => {
+  const history = new History('alice::1220aa')
+  const due = history.add(entry('proposed', 'due'))
+  history.update(due.id, { status: 'executed', answerDue: true })
+  for (let i = 0; i < HISTORY_LIMIT; i += 1) history.add(entry('refused', `refused ${i}`))
+  expect(history.answersDue().map((e) => e.summary)).toEqual(['due'])
+
+  history.clear()
+
+  expect(history.list().map((e) => e.summary)).toEqual(['due'])
+})
+
 test('clears everything but the proposals that wait for the owners', () => {
   const history = new History('alice::1220aa')
   history.add(entry('proposed', 'waiting'))

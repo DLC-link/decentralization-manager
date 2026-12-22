@@ -84,7 +84,7 @@ export function selectAccountText(owner: Owner): string {
  * another tab may have changed it. Without `connect`, a wallet that is no
  * longer connected stays so, and the user sees no prompt.
  */
-async function ownerWallet(
+export async function ownerWallet(
   owner: Owner,
   { connect }: { connect: boolean },
 ): Promise<{ extension: WalletExtension; supportedMessageTypes: string[] }> {

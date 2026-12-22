@@ -152,6 +152,18 @@ export class FakeWalletKit implements WalletKitPort {
     return id
   }
 
+  /** The relay delivers request `id` again, as it may. */
+  async redeliver(id: number): Promise<void> {
+    const request = this.pending.find((r) => r.id === id)
+    if (request) await this.fire('session_request', request)
+  }
+
+  /** The request's time runs out, as WalletKit's expirer finds. */
+  async expireRequest(id: number): Promise<void> {
+    this.pending = this.pending.filter((r) => r.id !== id)
+    await this.fire('session_request_expire', { id })
+  }
+
   /** The dApp ends the session. */
   async dappDisconnects(topic: string): Promise<void> {
     this.sessionsByTopic.delete(topic)

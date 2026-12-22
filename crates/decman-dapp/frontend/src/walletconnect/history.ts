@@ -1,7 +1,8 @@
 // What happened to the connections and requests of connected dApps, kept in
 // localStorage per owner. An entry holds names, ids and outcomes, and nothing
 // secret. A transaction that waits for the owners stays here too, so a reload
-// keeps following it.
+// keeps following it. So does an outcome that the dApp has not received yet.
+import type { TransactionOutcome } from './transactions'
 
 export type HistoryStatus =
   | 'connected'
@@ -38,6 +39,10 @@ export type HistoryEntry = {
   proposalId?: string
   updateId?: string
   reported?: Reported
+  /** For a settled transaction: its outcome, so the request can be answered again. */
+  outcome?: TransactionOutcome
+  /** Whether WalletKit still holds the request, and the dApp has not received the answer. */
+  answerDue?: boolean
 }
 
 /**
@@ -45,8 +50,8 @@ export type HistoryEntry = {
  * oldest refused requests go first, then the oldest other settled entries,
  * also when a proposal settles. So a dApp's refused calls cannot push out the
  * owner's other records. A proposal that waits for the owners always stays,
- * because the dApp still needs its outcome. So the history grows past the
- * bound while more proposals wait.
+ * because the dApp still needs its outcome. An outcome whose answer is due
+ * stays too. So the history grows past the bound while more proposals wait.
  */
 export const HISTORY_LIMIT = 200
 
@@ -56,14 +61,14 @@ const MAX_TEXT = { name: 100, url: 300, summary: 200, detail: 500 } as const
 const cut = (text: string, max: number) => (text.length > max ? `${text.slice(0, max)}…` : text)
 
 /** Whether an entry stays, whatever the bound and whatever the owner clears. */
-const mustKeep = (entry: HistoryEntry) => entry.status === 'proposed'
+const mustKeep = (entry: HistoryEntry) => entry.status === 'proposed' || entry.answerDue === true
 
 /** Drops the oldest entries that may go, until the bound holds or only those that must stay are left. */
 function trim(entries: HistoryEntry[]): HistoryEntry[] {
   let excess = entries.length - HISTORY_LIMIT
   if (excess <= 0) return entries
   const kept = [...entries]
-  for (const mayGo of [(e: HistoryEntry) => e.status === 'refused', (e: HistoryEntry) => !mustKeep(e)]) {
+  for (const mayGo of [(e: HistoryEntry) => e.status === 'refused' && !mustKeep(e), (e: HistoryEntry) => !mustKeep(e)]) {
     for (let i = kept.length - 1; i >= 0 && excess > 0; i -= 1) {
       if (mayGo(kept[i])) {
         kept.splice(i, 1)
@@ -136,6 +141,16 @@ export class History {
   /** The transactions whose proposals wait for the owners. */
   proposed(): HistoryEntry[] {
     return this.entries.filter((e) => e.status === 'proposed')
+  }
+
+  /** The transaction that the owner proposed for request `requestId` on `topic`, if any. */
+  forRequest(topic: string, requestId: number): HistoryEntry | undefined {
+    return this.entries.find((e) => e.topic === topic && e.requestId === requestId)
+  }
+
+  /** The settled transactions whose requests still wait for the answer. */
+  answersDue(): HistoryEntry[] {
+    return this.entries.filter((e) => e.answerDue === true)
   }
 
   clear(): void {
