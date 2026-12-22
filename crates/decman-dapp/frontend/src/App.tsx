@@ -14,7 +14,7 @@ import { Settings } from './pages/Settings'
 import { SigningInfo } from './pages/SigningInfo'
 import { ThirdPartyNotices } from './notices'
 import { loadOwner, logOut, type Owner } from './session'
-import { clearCovalidators } from './settings'
+import { clearBrowserData } from './settings'
 import { Avatar, Icon, type IconName } from './ui'
 import { useWalletConnect, useWalletConnectState } from './walletconnect/useWalletConnect'
 
@@ -137,10 +137,10 @@ export function App() {
             onClick={() => {
               if (
                 window.confirm(
-                  'Delete the covalidators saved in this browser, for every tab? The proposals are on the ledger and stay.',
+                  'Delete the covalidators and registries saved in this browser, for every tab? The proposals are on the ledger and stay.',
                 )
               ) {
-                clearCovalidators()
+                clearBrowserData()
               }
             }}
           >

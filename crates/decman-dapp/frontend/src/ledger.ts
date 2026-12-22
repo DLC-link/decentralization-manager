@@ -182,3 +182,27 @@ export async function activeContracts(
   if (!Array.isArray(response)) throw new Error('The participant did not return a list of active contracts.')
   return { contracts: response, possiblyTruncated: response.length >= ACTIVE_CONTRACTS_LIMIT }
 }
+
+/** Prepares a transaction. The node returns its bytes and the hash to sign. */
+export function prepareSubmission(route: Route, request: object): Promise<unknown> {
+  return route('POST', '/v2/interactive-submission/prepare', request)
+}
+
+/** Runs a prepared transaction with its signatures, and waits until the ledger has it. */
+export async function executeAndWait(
+  route: Route,
+  request: object,
+): Promise<{ updateId: string; completionOffset: number }> {
+  const response = (await route('POST', '/v2/interactive-submission/executeAndWait', request)) as {
+    updateId?: unknown
+    completionOffset?: unknown
+  }
+  if (
+    typeof response.updateId !== 'string' ||
+    response.updateId === '' ||
+    typeof response.completionOffset !== 'number'
+  ) {
+    throw new Error('The participant did not confirm that the ledger executed the transaction.')
+  }
+  return { updateId: response.updateId, completionOffset: response.completionOffset }
+}

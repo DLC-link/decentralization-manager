@@ -101,7 +101,17 @@ function contractOf(party: string, contractId: string) {
     partyId: party,
     synchronizerId: node.network.synchronizerId,
     description: null,
-    payload: { tag: 'SubmitTransaction', value: { preparedTransaction: '', preparedTransactionHash: '' } },
+    payload: {
+      tag: 'SubmitTransaction',
+      value: {
+        preparedTransaction: '',
+        preparedTransactionHash: '',
+        hashingSchemeVersion: 'HASHING_SCHEME_VERSION_V3',
+        preparationTime: '2026-01-01T00:00:00Z',
+        maxRecordTime: null,
+        application: null,
+      },
+    },
     completionRule: { threshold: '1', requiredKeys: [] },
     deadline: '2030-01-01T00:00:00Z',
     signatures: [],
