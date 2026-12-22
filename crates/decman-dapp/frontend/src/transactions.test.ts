@@ -442,11 +442,20 @@ const ACCEPT_CONTEXT = { values: { 'expire-lock': { tag: 'AV_Bool', value: true 
 
 const cid = (n: number) => `00${n.toString(16).padStart(66, '0')}`
 
-function holding(n: number, owner: string, instrumentId: object, amount: string, locked = false): TokenContract {
+/** A holding. `locked` true gives it a lock with no expiry, and an object sets the lock's expiry. */
+function holding(
+  n: number,
+  owner: string,
+  instrumentId: object,
+  amount: string,
+  locked: boolean | { expiresAt: string | null } = false,
+): TokenContract {
+  const expiry = locked === true ? {} : locked
+  const lock = expiry && { holders: [DSO], expiresAt: null, expiresAfter: null, context: null, ...expiry }
   return {
     contractId: cid(n),
     interfaceId: `${'71'.repeat(32)}:Splice.Api.Token.HoldingV1:Holding`,
-    view: { owner, instrumentId, amount, lock: locked ? { holders: [DSO] } : null, meta: { values: {} } },
+    view: { owner, instrumentId, amount, lock: lock || null, meta: { values: {} } },
     stakeholders: [owner],
   }
 }
@@ -673,6 +682,40 @@ describe("a shared party's tokens", { timeout: 20_000 }, () => {
     const [command] = prepared.commands as { ExerciseCommand: { choiceArgument: { transfer: Transfer } } }[]
     expect(command.ExerciseCommand.choiceArgument.transfer.amount).toBe('100.0')
     expect(command.ExerciseCommand.choiceArgument.transfer.inputHoldingCids).toEqual([cid(1), cid(2)])
+  })
+
+  test('a holding whose lock has expired counts as unlocked, and a send spends it', async () => {
+    const { alice, bob } = await sharedParty()
+    await addRegistry(REGISTRY.url, '')
+    const now = new Date()
+    const at = (ms: number) => new Date(now.getTime() + ms).toISOString()
+    network.ledger.tokens.push(
+      holding(1, partyId, AMULET, '30.0', { expiresAt: at(-2 * 60_000) }),
+      // The ledger's clock may lag the browser's, so a lock that expired a moment ago still holds.
+      holding(2, partyId, AMULET, '20.0', { expiresAt: at(-1_000) }),
+      holding(3, partyId, AMULET, '40.0', { expiresAt: at(60 * 60_000) }),
+      holding(4, partyId, AMULET, '50.0', { expiresAt: null }),
+    )
+    const send = (amount: string) =>
+      sendFromParty(alice, partyId, { instrumentId: AMULET, receiver: bob.partyId, amount }, now)
+
+    const assets = await assetsOf(alice, partyId, now)
+
+    expect(assets.holdings.map((h) => [h.contractId, h.locked])).toEqual([
+      [cid(1), false],
+      [cid(2), true],
+      [cid(3), true],
+      [cid(4), true],
+    ])
+    expect(assets.balances).toEqual([{ instrumentId: AMULET, unlocked: '30.0', locked: '110.0', holdings: 4 }])
+    await expect(send('31')).rejects.toThrow(
+      'The unlocked Amulet that one transfer can spend adds up to 30.0, less than 31.0.',
+    )
+    await send('30')
+    const [factoryCall] = registry.calls.filter((c) => c.path.endsWith('/transfer-factory'))
+    const { transfer } = (factoryCall.body as { choiceArguments: { transfer: { inputHoldingCids: string[] } } })
+      .choiceArguments
+    expect(transfer.inputHoldingCids).toEqual([cid(1)])
   })
 
   test('a capped read is not proof that the party lacks the amount', async () => {

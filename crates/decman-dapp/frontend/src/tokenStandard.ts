@@ -21,8 +21,12 @@ export const TRANSFER_FACTORY_INTERFACE_ID =
 /** The application that the requests name. */
 const APPLICATION = { name: 'DecMan dApp', url: null }
 
-/** Canton Coin's factory refuses a request time that is not in the past. This absorbs clock drift. */
-const REQUESTED_AT_SKEW_MS = 60_000
+/**
+ * How far the browser's clock may run ahead of the ledger's. Canton Coin's
+ * factory refuses a request time that is not in the past, and it unlocks a
+ * holding only once the ledger time reaches the lock's expiry.
+ */
+const CLOCK_SKEW_MS = 60_000
 
 /** The most holdings that one transfer spends. */
 const MAX_INPUT_HOLDINGS = 100
@@ -32,7 +36,10 @@ const OFFER_VALIDITY_MS = 24 * 60 * 60 * 1000
 
 export type InstrumentId = { admin: string; id: string }
 
-/** One holding that the party owns. Amounts are decimal strings, never numbers. */
+/**
+ * One holding that the party owns. Amounts are decimal strings, never
+ * numbers. `locked` is true while the holding's lock holds.
+ */
 export type Holding = { contractId: string; instrumentId: InstrumentId; amount: string; locked: boolean }
 
 /** A transfer that waits for its receiver to accept it. */
@@ -165,11 +172,22 @@ function viewsOf(contracts: unknown[], interfaceId: string): { views: ContractVi
   return { views, failed, moving }
 }
 
-function holdingOf(partyId: string, { contractId, view }: ContractView) {
+/**
+ * Whether a holding's lock still holds at `now`. The token standard's lock
+ * expires at its `expiresAt`, inclusive. A lock without one holds: the dApp
+ * does not read `expiresAfter`, which counts from the holding's creation.
+ */
+function isLocked(lock: unknown, now: Date): boolean {
+  if (lock === null || lock === undefined) return false
+  const expiresAt = Date.parse(text(isRecord(lock) ? lock.expiresAt : null) ?? '')
+  return !(expiresAt <= now.getTime() - CLOCK_SKEW_MS)
+}
+
+function holdingOf(partyId: string, { contractId, view }: ContractView, now: Date) {
   const instrumentId = instrumentOf(view.instrumentId)
   const amount = text(view.amount)
   if (view.owner !== partyId || !instrumentId || !amount || parseAmount(amount) === null) return []
-  return [{ contractId, instrumentId, amount, locked: view.lock !== null && view.lock !== undefined }]
+  return [{ contractId, instrumentId, amount, locked: isLocked(view.lock, now) }]
 }
 
 function offerOf({ contractId, view }: ContractView): TransferOffer[] {
@@ -219,14 +237,14 @@ async function readViews(
  * wallet. Each list has its own read at the same offset, so that the
  * gateway's limit on one read cannot let offers hide holdings.
  */
-export async function assetsOf(owner: Owner, partyId: string): Promise<PartyAssets> {
+export async function assetsOf(owner: Owner, partyId: string, now = new Date()): Promise<PartyAssets> {
   partyOf(owner, partyId)
   const { extension } = await ownerWallet(owner, { connect: false })
   const route = ledger.throughWallet(extension)
   const offset = await ledger.ledgerEnd(route)
   const holdingsRead = await readViews(route, partyId, offset, HOLDING_INTERFACE_ID)
   const offersRead = await readViews(route, partyId, offset, TRANSFER_INSTRUCTION_INTERFACE_ID)
-  const holdings = holdingsRead.views.flatMap((v) => holdingOf(partyId, v))
+  const holdings = holdingsRead.views.flatMap((v) => holdingOf(partyId, v, now))
   const offers = offersRead.views.flatMap(offerOf)
   return {
     holdings,
@@ -308,7 +326,7 @@ export async function sendFromParty(
   if (!PARTY_ID.test(receiver)) throw new Error("Enter the receiver's full party id: a name, :: and the namespace.")
   if (receiver === partyId) throw new Error('The party cannot send to itself.')
   const registry = registryFor(send.instrumentId)
-  const assets = await assetsOf(owner, partyId)
+  const assets = await assetsOf(owner, partyId, now)
   const size = (h: Holding) => parseAmount(h.amount) ?? 0n
   const inputs = assets.holdings
     .filter((h) => !h.locked && sameInstrument(h.instrumentId, send.instrumentId))
@@ -335,7 +353,7 @@ export async function sendFromParty(
     receiver,
     amount: formatAmount(units),
     instrumentId: send.instrumentId,
-    requestedAt: new Date(now.getTime() - REQUESTED_AT_SKEW_MS).toISOString(),
+    requestedAt: new Date(now.getTime() - CLOCK_SKEW_MS).toISOString(),
     executeBefore: new Date(now.getTime() + TRANSACTION_LIFETIME_MS + OFFER_VALIDITY_MS).toISOString(),
     inputHoldingCids,
     meta: { values: {} },
