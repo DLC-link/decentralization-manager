@@ -4,6 +4,8 @@ import { partyHint, shortUid } from './format'
 import { backgroundPolls, hasSigned, isComplete, isExpired, proposalsOf } from './onboarding'
 import { clearProposals, useSnapshot } from './proposalStore'
 import { ConnectedDapps } from './pages/ConnectedDapps'
+import { DappHistory } from './pages/DappHistory'
+import { DappRequests } from './pages/DappRequests'
 import { NewParty } from './pages/NewParty'
 import { Login } from './pages/Login'
 import { Parties, PartyDetail } from './pages/Parties'
@@ -69,6 +71,8 @@ const TITLES: Record<string, string> = {
   parties: 'Parties',
   settings: 'Settings',
   dapps: 'Connected dApps',
+  requests: 'dApp requests',
+  history: 'dApp history',
 }
 
 export function App() {
@@ -102,6 +106,8 @@ export function App() {
     ['proposals', 'Proposals', 'signature', toSign],
     ['parties', 'Parties', 'party', parties],
     ['dapps', 'Connected dApps', 'wallet', wcState.proposals.length],
+    ['requests', 'dApp requests', 'check', wcState.transactions.length],
+    ['history', 'dApp history', 'clock', 0],
     ['settings', 'Settings', 'gear', 0],
   ]
 
@@ -183,6 +189,8 @@ export function App() {
           {route.startsWith('party/') && <PartyDetail owner={owner} partyId={route.slice('party/'.length)} />}
           {route === 'settings' && <Settings />}
           {route === 'dapps' && <ConnectedDapps owner={owner} wc={wc} />}
+          {route === 'requests' && <DappRequests wc={wc} />}
+          {route === 'history' && <DappHistory wc={wc} />}
         </div>
       </div>
     </div>

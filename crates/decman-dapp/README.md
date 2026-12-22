@@ -248,9 +248,11 @@ transaction path is wired in, the DecMan dApp holds each transaction until
 the owners have signed it. It then tells the dApp the outcome.
 
 **This build cannot propose a dApp's transactions to the owners yet.** No
-transaction that a connected dApp asks for runs. The connection review says
-so. `proposerFor` in `frontend/src/walletconnect/proposerAdapter.ts` is where
-the transaction path plugs in.
+transaction that a connected dApp asks for runs. The connection review and
+the **dApp requests** page say so. On that page, **Propose to the owners**
+stays off, and you can only reject a transaction. `proposerFor` in
+`frontend/src/walletconnect/proposerAdapter.ts` is where the transaction path
+plugs in.
 
 ### Set the project id
 
@@ -342,7 +344,40 @@ A dApp can ask for fewer items with `limit`. Issue #766, a run with a real
 dApp, checks whether this matters.
 
 A transaction acts as the connected party only. The DecMan dApp refuses an
-`actAs` or `readAs` that names another party.
+`actAs` or `readAs` that names another party. Then it waits on **dApp
+requests** for your review. The page shows each command, its template, choice
+and arguments, and how long the dApp waits. **Reject** tells the dApp that
+you rejected it. Once the transaction path is wired in, **Propose to the
+owners** turns the transaction into a proposal that the owners sign. In this
+build, that button stays off and the page says why.
+
+### Outcomes and expiry
+
+The outcomes below need the transaction path. In this build, a dApp's
+transaction ends only when you reject it or when its request expires.
+
+- Once the ledger runs the transaction, the dApp gets the executed
+  transaction with its update id. If an owner rejects the proposal, its
+  proposer withdraws it or its deadline passes, the dApp gets error 4001 with
+  the reason. A failed execution gives error -32603.
+- A WalletConnect request expires 15 minutes after the dApp sends it, unless
+  the dApp sets another time. A request that expires before your review is
+  dropped, and nothing is proposed.
+- Owners may need longer than the dApp waits. When the dApp has stopped
+  waiting, it gets the outcome as a `txChanged` event instead, as long as
+  the connection lasts. On approval it also gets a `pending` event.
+- The DecMan dApp reads an outcome through your wallet's node. So it reads
+  the outcome only while your wallet is on the proposal's network.
+- If the answer does not go out while WalletConnect still holds the request,
+  the DecMan dApp sends it again at its next check, or after a reload. It
+  never offers that transaction for your review again.
+- **dApp history** lists the connections, the refused requests and the
+  transactions with their outcomes, and how the outcome went out. It keeps
+  nothing secret, in this browser's local storage, for you alone. Answered
+  reads are not listed. It keeps about 200 entries. It drops the oldest
+  refused requests first, then the oldest other settled entries. A
+  transaction that waits for the owners, or whose answer is still due, always
+  stays, also when you clear the history.
 
 ### Not standardized yet
 
