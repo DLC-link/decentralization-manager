@@ -366,6 +366,33 @@ describe('reads', () => {
     expect(node.requests).toEqual([{ method: 'POST', path: '/v2/state/active-contracts', body }])
   })
 
+  test('answers -32603 when the read is too large for the relay', async () => {
+    node.network.signing.set(PARTY, { keys: [wallet.account.publicKey], threshold: 1 })
+    for (let i = 0; i < 200; i++) node.network.ledger.contracts.push(contractOf(PARTY, `00${i.toString(16)}`))
+    const topic = await connect()
+    const id = await kit.request(topic, 'canton_ledgerApi', {
+      requestMethod: 'post',
+      resource: '/v2/state/active-contracts',
+      body: { eventFormat: { filtersByParty: { [PARTY]: {} } }, activeAtOffset: 0 },
+    })
+
+    expect(node.requests).toHaveLength(1)
+    expect(kit.answerTo(id)).toMatchObject({
+      error: { code: -32603, message: expect.stringContaining('more than WalletConnect carries') },
+    })
+  })
+
+  test("answers -32603 with the wallet's reason when the owner's wallet is not connected", async () => {
+    const topic = await connect()
+    wallet.connected = false
+    const id = await kit.request(topic, 'canton_ledgerApi', { requestMethod: 'get', resource: '/v2/state/ledger-end' })
+
+    expect(kit.answerTo(id)).toMatchObject({
+      error: { code: -32603, message: expect.stringContaining('Not connected') },
+    })
+    expect(node.requests).toEqual([])
+  })
+
   test("refuses a read as another party, and the owner's node never sees it", async () => {
     const topic = await connect()
     const id = await kit.request(topic, 'canton_ledgerApi', {
@@ -391,6 +418,90 @@ describe('reads', () => {
 
     expect(kit.answerTo(id)).toMatchObject({ error: { code: 4200, message: expect.stringContaining('no single key') } })
     expect(history.list()[0]).toMatchObject({ status: 'refused', method: 'canton_signMessage' })
+  })
+})
+
+// Gate A: tests written by the independent test auditor from the PR body and
+// the design doc. The owner's ledger user can see and do far more than the
+// party. A dApp may only read, and only as the party.
+describe('Gate A: requirement checks', () => {
+  const ask = (topic: string, params: object) => kit.request(topic, 'canton_ledgerApi', params)
+
+  test('a dApp cannot write or manage the node through canton_ledgerApi', async () => {
+    const topic = await connect()
+    const writes = [
+      { requestMethod: 'post', resource: '/v2/commands/submit-and-wait', body: { commands: { actAs: [PARTY] } } },
+      { requestMethod: 'post', resource: '/v2/interactive-submission/prepare', body: { actAs: [PARTY] } },
+      { requestMethod: 'post', resource: '/v2/interactive-submission/execute', body: { partySignatures: {} } },
+      { requestMethod: 'post', resource: '/v2/parties', body: { partyIdHint: 'mallory' } },
+      { requestMethod: 'get', resource: '/v2/users' },
+      { requestMethod: 'delete', resource: `/v2/users/${OWNER}` },
+    ]
+    for (const params of writes) {
+      const id = await ask(topic, params)
+      expect(kit.answerTo(id)).toMatchObject({ error: { code: 4100 } })
+    }
+    expect(node.requests).toEqual([])
+
+    // The connection still answers reads after the refusals.
+    const id = await ask(topic, { requestMethod: 'get', resource: '/v2/state/ledger-end' })
+    expect(kit.answerTo(id)).toMatchObject({ result: { offset: 0 } })
+  })
+
+  test("a dApp cannot read as the owner's own party, which the owner's wallet would allow", async () => {
+    const owner = wallet.account.partyId
+    const topic = await connect()
+    const reads = [
+      {
+        requestMethod: 'post',
+        resource: '/v2/state/active-contracts',
+        body: { eventFormat: { filtersByParty: { [owner]: {} } }, activeAtOffset: 0 },
+      },
+      { requestMethod: 'get', resource: `/v2/parties/${encodeURIComponent(owner)}` },
+      {
+        requestMethod: 'post',
+        resource: '/v2/events/events-by-contract-id',
+        body: { contractId: '00ab', requestingParties: [PARTY, owner] },
+      },
+    ]
+    for (const params of reads) {
+      const id = await ask(topic, params)
+      expect(kit.answerTo(id)).toMatchObject({ error: { code: 4100 } })
+    }
+    expect(node.requests).toEqual([])
+  })
+
+  test("a dApp reads the party's own entry, and the node answers for that party only", async () => {
+    const topic = await connect()
+    const id = await ask(topic, { requestMethod: 'get', resource: `/v2/parties/${encodeURIComponent(PARTY)}` })
+
+    expect(kit.answerTo(id)).toEqual({ id, jsonrpc: '2.0', result: { partyDetails: [] } })
+    expect(node.requests).toEqual([{ method: 'GET', path: `/v2/parties/${encodeURIComponent(PARTY)}` }])
+  })
+
+  test('a dApp cannot read for every party through a filter for any party', async () => {
+    const topic = await connect()
+    const scoped = { eventFormat: { filtersByParty: { [PARTY]: {} } } }
+    const reads = [
+      {
+        requestMethod: 'post',
+        resource: '/v2/state/active-contracts',
+        body: { eventFormat: { filtersByParty: { [PARTY]: {} }, filtersForAnyParty: {} }, activeAtOffset: 0 },
+      },
+      {
+        requestMethod: 'post',
+        resource: '/v2/updates',
+        body: {
+          beginExclusive: 0,
+          updateFormat: { includeTransactions: scoped, includeReassignments: { filtersForAnyParty: {} } },
+        },
+      },
+    ]
+    for (const params of reads) {
+      const id = await ask(topic, params)
+      expect(kit.answerTo(id)).toMatchObject({ error: { code: 4100, message: expect.stringContaining('any party') } })
+    }
+    expect(node.requests).toEqual([])
   })
 })
 
