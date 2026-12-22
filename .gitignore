@@ -25,3 +25,6 @@ integration-tests/.e2e-pids
 
 # Other secrets
 config.toml
+
+# A WalletConnect project id for the DecMan dApp. Never commit one.
+crates/decman-dapp/frontend/.env.local
