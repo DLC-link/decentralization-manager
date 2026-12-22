@@ -18,6 +18,7 @@ pub mod coupon_reassignment;
 pub mod coupon_reassignment_deployed;
 pub mod create_dec_party;
 pub mod dapp_party_onboarding;
+pub mod dapp_shared_party_transfer;
 pub mod deploy_gov_core;
 pub mod dismiss_failed_cleans_artifacts;
 pub mod distribute_dars;
