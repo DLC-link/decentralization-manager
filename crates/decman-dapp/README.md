@@ -166,7 +166,7 @@ The owner's wallet reads a shared party's Token Standard holdings and
 transfer offers, with the `Holding` and `TransferInstruction` interface
 views. Each list has its own read at the same offset, so many offers to the
 party cannot push its holdings out of a read. The dApp totals each
-instrument's available and locked holdings as exact decimals. A holding
+instrument's unlocked and locked holdings as exact decimals. A holding
 counts as locked until one minute after its lock's `expiresAt`, which allows
 for clock drift. After that, a send can spend it. Canton Coin unlocks an
 expired holding when a transfer spends it. A lock without an `expiresAt`
@@ -180,7 +180,7 @@ incomplete. A send depends on the read of the holdings alone.
 A send and an accept are transaction requests, as above:
 
 - A send asks the instrument's registry for its transfer factory and the
-  choice context. The transfer spends the party's largest available holdings
+  choice context. The transfer spends the party's largest unlocked holdings
   of the instrument, up to 100. If they do not cover the amount, the dApp
   proposes nothing. After an incomplete read it says that it cannot tell
   whether the party holds the amount. The owner's node prepares
@@ -196,6 +196,15 @@ reads the admin from the registry's `/registry/metadata/v1/info`.
 Canton Coin's registry is a Splice scan. A registry's server must allow
 calls from the dApp's site. `frontend/src/tokenStandard.ts` holds
 `assetsOf`, `sendFromParty` and `acceptOffer`.
+
+The dApp trusts the registry URL that the user enters. A registry reports
+its own admin, and the dApp keys the registry by that answer. So a wrong
+URL can claim another admin's instruments, such as Canton Coin. That
+registry then receives each send's receiver, amount and input holdings,
+and it picks the factory and its context. It can make every send fail.
+It cannot change the receiver, the amount or the instrument: the dApp
+builds the transfer itself, and it takes `expectedAdmin` from the party's
+own holdings. Add a registry only from a URL that you trust.
 
 `frontend/src/transactions.ts` holds the entry points for other code:
 
