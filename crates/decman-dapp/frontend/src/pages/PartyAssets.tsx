@@ -224,7 +224,7 @@ function SendForm({ owner, partyId, balances }: { owner: Owner; partyId: string;
   const [instrument, setInstrument] = useState(instrumentKey(balances[0].instrumentId))
   const [receiver, setReceiver] = useState('')
   const [amount, setAmount] = useState('')
-  const [description, setDescription] = useState('')
+  const [note, setNote] = useState('')
   const [busy, setBusy] = useState(false)
   const [proposed, setProposed] = useState<string | null>(null)
   const [error, run] = useAction()
@@ -237,11 +237,11 @@ function SendForm({ owner, partyId, balances }: { owner: Owner; partyId: string;
       setBusy(true)
       setProposed(null)
       try {
-        const request = { instrumentId: selected.instrumentId, receiver, amount, description }
+        const request = { instrumentId: selected.instrumentId, receiver, amount, description: note }
         setProposed(await sendFromParty(owner, partyId, request))
         setReceiver('')
         setAmount('')
-        setDescription('')
+        setNote('')
       } finally {
         setBusy(false)
       }
@@ -279,9 +279,13 @@ function SendForm({ owner, partyId, balances }: { owner: Owner; partyId: string;
           <input value={amount} onChange={(e) => setAmount(e.target.value)} disabled={busy} inputMode="decimal" />
         </label>
         <label>
-          Description for the other owners (optional)
-          <input value={description} onChange={(e) => setDescription(e.target.value)} disabled={busy} />
+          Note for the other owners (optional)
+          <input value={note} onChange={(e) => setNote(e.target.value)} disabled={busy} />
         </label>
+        <p className="hint">
+          The request shows the dApp's summary of the send as its title, and your note after it. The dApp checks neither
+          against the transaction.
+        </p>
         <button onClick={send} disabled={busy || !selected}>
           {busy ? 'Waiting for your wallet…' : 'Propose the send'}
         </button>

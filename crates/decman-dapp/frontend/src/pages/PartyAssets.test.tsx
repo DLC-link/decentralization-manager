@@ -76,6 +76,22 @@ describe("a shared party's assets", { timeout: 20_000 }, () => {
     expect(sendButton().disabled).toBe(false)
   })
 
+  test("the send form's note field says where the note appears", async () => {
+    const { alice } = await sharedParty()
+    tab.network.ledger.tokens.push(holding(1, AMULET, '10.0'))
+
+    render(<PartyAssets owner={alice} partyId={tab.partyId} />)
+
+    const note = (await screen.findByLabelText('Note for the other owners (optional)')) as HTMLInputElement
+    fireEvent.change(note, { target: { value: 'Pay the March invoice' } })
+    expect(note.value).toBe('Pay the March invoice')
+    expect(
+      screen.getByText(
+        "The request shows the dApp's summary of the send as its title, and your note after it. The dApp checks neither against the transaction.",
+      ),
+    ).toBeTruthy()
+  })
+
   test('each offer names the admin of its instrument', async () => {
     const { alice, bob } = await sharedParty()
     tab.network.ledger.tokens.push(
