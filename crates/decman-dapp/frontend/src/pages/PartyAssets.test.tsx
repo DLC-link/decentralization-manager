@@ -51,6 +51,11 @@ describe("a shared party's assets", { timeout: 20_000 }, () => {
     tab.network.ledger.tokens.push(holding(1, AMULET, '10.0'), holding(2, GOLD_A, '5.0'))
     render(<PartyAssets owner={alice} partyId={tab.partyId} />)
     const instrument = (await screen.findByRole('combobox')) as HTMLSelectElement
+    expect(screen.getByRole('columnheader', { name: 'Unlocked' })).toBeTruthy()
+    expect(Array.from(instrument.options).map((o) => o.textContent)).toEqual([
+      'Amulet of DSO (10.0 unlocked)',
+      'Gold of issuer-a (5.0 unlocked)',
+    ])
     fireEvent.change(instrument, { target: { value: `Gold ${GOLD_A.admin}` } })
     fireEvent.change(screen.getByLabelText('Receiver party id'), { target: { value: bob.partyId } })
     fireEvent.change(screen.getByLabelText('Amount'), { target: { value: '5' } })

@@ -93,7 +93,7 @@ function Balances({ balances }: { balances: Balance[] }) {
         <tr>
           <th>Instrument</th>
           <th>Admin</th>
-          <th>Available</th>
+          <th>Unlocked</th>
           <th>Locked</th>
           <th>Holdings</th>
         </tr>
@@ -251,7 +251,7 @@ function SendForm({ owner, partyId, balances }: { owner: Owner; partyId: string;
     <Section title="Send">
       <p className="hint">
         The registry builds the transfer, and your node prepares it as the party. You sign it in your wallet, and the
-        request waits for the other owners. The transfer spends the party's available holdings of the instrument and
+        request waits for the other owners. The transfer spends the party's unlocked holdings of the instrument and
         returns the change to the party.
       </p>
       <div className="form">
@@ -265,7 +265,7 @@ function SendForm({ owner, partyId, balances }: { owner: Owner; partyId: string;
             )}
             {balances.map((b) => (
               <option key={instrumentKey(b.instrumentId)} value={instrumentKey(b.instrumentId)}>
-                {b.instrumentId.id} of {partyHint(b.instrumentId.admin)} ({b.unlocked} available)
+                {b.instrumentId.id} of {partyHint(b.instrumentId.admin)} ({b.unlocked} unlocked)
               </option>
             ))}
           </select>
