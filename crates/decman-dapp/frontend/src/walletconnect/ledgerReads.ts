@@ -18,8 +18,6 @@ const GET_PATHS: ReadonlySet<string> = new Set([
 const POST_PATHS: ReadonlySet<string> = new Set([
   '/v2/state/active-contracts',
   '/v2/updates',
-  '/v2/updates/flats',
-  '/v2/updates/trees',
   '/v2/updates/update-by-id',
   '/v2/updates/update-by-offset',
   '/v2/events/events-by-contract-id',

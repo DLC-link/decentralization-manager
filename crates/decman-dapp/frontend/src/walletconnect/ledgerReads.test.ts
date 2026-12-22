@@ -79,8 +79,6 @@ describe('ledger reads', () => {
         },
       },
     ],
-    ['/v2/updates/flats', { beginExclusive: 0, filter: { filtersByParty: { [PARTY]: {} } } }],
-    ['/v2/updates/trees', { beginExclusive: 0, filter: { filtersByParty: { [PARTY]: {} } } }],
     [
       '/v2/updates/update-by-id',
       { updateId: 'abc', updateFormat: { includeTransactions: { eventFormat: { filtersByParty: { [PARTY]: {} } } } } },
@@ -107,7 +105,7 @@ describe('ledger reads', () => {
     }
     for (const read of [
       post('/v2/updates', nested),
-      post('/v2/updates/flats', { filter: { filtersByParty: { [OTHER]: {} } } }),
+      post('/v2/updates', { beginExclusive: 0, filter: { filtersByParty: { [OTHER]: {} } } }),
       post('/v2/events/events-by-contract-id', { contractId: '00ab', requestingParties: [PARTY], readAs: [OTHER] }),
       post('/v2/state/active-contracts', { eventFormat: { filtersByParty: { [PARTY]: {} } }, actAs: [OTHER] }),
       post('/v2/state/active-contracts', { eventFormat: { filtersByParty: { [PARTY]: {} } }, party: OTHER }),
@@ -158,6 +156,18 @@ describe('ledger reads', () => {
       expect(error.message).toContain('canton_prepareSignExecute')
     }
   })
+
+  test.each(['/v2/updates/flats', '/v2/updates/trees'])(
+    'refuse %s, which current Canton no longer has, like any read it does not forward',
+    (resource) => {
+      const body = { beginExclusive: 0, filter: { filtersByParty: { [PARTY]: {} } } }
+      const error = errorOf(() => readLedgerRequest({ requestMethod: 'post', resource, body }, PARTY))
+      expect(error).toMatchObject({
+        code: RPC_ERROR.unauthorized,
+        message: expect.stringContaining(`POST ${resource} is not a read that the DecMan dApp forwards`),
+      })
+    },
+  )
 
   test('refuse a malformed or trailing party path with 4100', () => {
     for (const resource of ['/v2/parties/%E0%A4%A', `/v2/parties/${encodeURIComponent(PARTY)}/`, '/v2/parties/']) {
