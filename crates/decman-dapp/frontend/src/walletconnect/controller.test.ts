@@ -20,6 +20,7 @@ function newController(deps: Partial<ConstructorParameters<typeof WalletConnectC
   return new WalletConnectController({
     startWalletKit: async () => kit,
     lockTab: async () => () => {},
+    walletNetwork: async () => 'canton:devnet',
     history,
     origin: 'https://decman.example',
     ...deps,
@@ -41,21 +42,26 @@ afterEach(async () => {
 
 /** A dApp connects with Digital Asset's dApp SDK, and the owner offers PARTY. Returns the session topic. */
 async function connect(): Promise<string> {
-  const id = await kit.propose(SDK_NAMESPACES)
-  await controller.approveConnection(id, PARTY, 'canton:devnet')
+  const id = await kit.propose({}, { optionalNamespaces: SDK_NAMESPACES })
+  await controller.approveConnection(id, PARTY)
   return kit.sessions()[0].topic
 }
 
 describe('connections', () => {
-  test('offers the chosen party as the one account, and adds the txChanged event', async () => {
-    const id = await kit.propose(SDK_NAMESPACES, {
-      verifyContext: { verified: { origin: DAPP.url, validation: 'VALID' } },
-    })
+  test("offers the chosen party as the one account on the wallet's network, and adds the txChanged event", async () => {
+    // Current WalletConnect clients send the SDK's namespace as optional.
+    const id = await kit.propose(
+      {},
+      {
+        optionalNamespaces: SDK_NAMESPACES,
+        verifyContext: { verified: { origin: DAPP.url, validation: 'VALID' } },
+      },
+    )
     const [proposal] = controller.getState().proposals
-    expect(proposal).toMatchObject({ id, dapp: DAPP, defaultChain: 'canton:devnet', verified: { validation: 'VALID' } })
-    expect(proposal.ask.unsupportedMethods).toEqual(['canton_signMessage'])
+    expect(proposal).toMatchObject({ id, dapp: DAPP, verified: { validation: 'VALID' } })
+    expect(proposal.ask).toMatchObject({ chain: 'canton:devnet', unsupportedMethods: ['canton_signMessage'] })
 
-    await controller.approveConnection(id, PARTY, 'canton:devnet')
+    await controller.approveConnection(id, PARTY)
 
     expect(kit.approved).toEqual([
       {
@@ -75,16 +81,44 @@ describe('connections', () => {
     expect(history.list()[0]).toMatchObject({ status: 'connected', party: PARTY, dapp: DAPP })
   })
 
-  test('refuses a dApp that also requires another namespace, and says why', async () => {
-    const id = await kit.propose({
-      ...SDK_NAMESPACES,
-      eip155: { chains: ['eip155:1'], methods: ['eth_sendTransaction'] },
-    })
+  test('refuses a dApp that also asks for another namespace, and says why', async () => {
+    const id = await kit.propose(
+      {},
+      { optionalNamespaces: { ...SDK_NAMESPACES, eip155: { chains: ['eip155:1'], methods: ['eth_sendTransaction'] } } },
+    )
 
     expect(kit.rejectedProposals).toEqual([{ id, reason: { code: 5104, message: 'Unsupported namespace key.' } }])
     expect(controller.getState().proposals).toEqual([])
-    expect(controller.getState().notice).toContain('also requires eip155')
+    expect(controller.getState().notice).toContain('also asks for eip155')
     expect(history.list()[0]).toMatchObject({ status: 'connection refused' })
+  })
+
+  test("refuses with 5100 a dApp that does not ask for the wallet's network, and says why", async () => {
+    await controller.stop()
+    controller = newController({ walletNetwork: async () => 'canton:mainnet' })
+    await controller.start()
+
+    const id = await kit.propose({}, { optionalNamespaces: SDK_NAMESPACES })
+
+    expect(kit.rejectedProposals).toEqual([{ id, reason: { code: 5100, message: 'Unsupported chains.' } }])
+    expect(controller.getState().proposals).toEqual([])
+    const reason = "The dApp asks for canton:devnet. The party is on canton:mainnet, the network of the owner's wallet."
+    expect(controller.getState().notice).toBe(`The DecMan dApp refused ${DAPP.name}. ${reason}`)
+    expect(history.list()[0]).toMatchObject({ status: 'connection refused', detail: reason })
+  })
+
+  test("refuses a dApp with 5100 when the wallet's network cannot be read", async () => {
+    await controller.stop()
+    controller = newController({ walletNetwork: () => Promise.reject(new Error('The wallet is locked.')) })
+    await controller.start()
+
+    const id = await kit.propose({}, { optionalNamespaces: SDK_NAMESPACES })
+
+    expect(kit.rejectedProposals).toEqual([{ id, reason: { code: 5100, message: 'Unsupported chains.' } }])
+    expect(controller.getState().proposals).toEqual([])
+    expect(controller.getState().notice).toContain(
+      "could not read the network of the owner's wallet. The wallet is locked.",
+    )
   })
 
   test("sends the owner's rejection with WalletConnect's code", async () => {
@@ -98,14 +132,13 @@ describe('connections', () => {
   test('keeps a connection request after a failed approval or rejection, so the owner can try again', async () => {
     const id = await kit.propose(SDK_NAMESPACES)
 
-    await expect(controller.approveConnection(id, PARTY, 'canton:mainnet')).rejects.toThrow('did not ask for')
     vi.spyOn(kit, 'rejectSession').mockRejectedValueOnce(new Error('The relay did not answer.'))
     await expect(controller.rejectConnection(id)).rejects.toThrow('The relay did not answer.')
     vi.spyOn(kit, 'approveSession').mockRejectedValueOnce(new Error('The relay did not answer.'))
-    await expect(controller.approveConnection(id, PARTY, 'canton:devnet')).rejects.toThrow('The relay did not answer.')
+    await expect(controller.approveConnection(id, PARTY)).rejects.toThrow('The relay did not answer.')
     expect(controller.getState().proposals).toMatchObject([{ id, answering: false }])
 
-    await controller.approveConnection(id, PARTY, 'canton:devnet')
+    await controller.approveConnection(id, PARTY)
 
     expect(controller.getState().proposals).toEqual([])
     expect(controller.getState().connections).toMatchObject([{ dapp: DAPP, party: PARTY }])
@@ -122,7 +155,7 @@ describe('connections', () => {
       return approveSession(...args)
     })
 
-    const approving = controller.approveConnection(id, PARTY, 'canton:devnet')
+    const approving = controller.approveConnection(id, PARTY)
     expect(controller.getState().proposals).toMatchObject([{ id, answering: true }])
     await expect(controller.rejectConnection(id)).rejects.toThrow('being answered')
     approve()

@@ -6,7 +6,6 @@ import {
   RPC_ERROR,
   RpcError,
   SESSION_ERROR,
-  defaultChain,
   localAnswer,
   methodKind,
   readConnectionAsk,
@@ -14,6 +13,7 @@ import {
   sessionNamespaces,
   unsupportedReason,
   type ConnectionAsk,
+  type Refusal,
 } from './protocol'
 import type {
   JsonRpcAnswer,
@@ -32,8 +32,8 @@ export type ConnectionProposal = {
   id: number
   dapp: PeerMetadata
   verified: VerifyContext['verified'] | null
+  /** What the dApp asks for. `ask.chain` is the network that the session offers the party on. */
   ask: ConnectionAsk
-  defaultChain: string
   /** In milliseconds. */
   expiresAt: number
   /** Whether the owner's approval or rejection is on its way to WalletKit. */
@@ -63,6 +63,11 @@ export type Dependencies = {
   startWalletKit: () => Promise<WalletKitPort>
   /** Makes this tab the only one that answers for the owner. Null when another tab already does. */
   lockTab: () => Promise<(() => void) | null>
+  /**
+   * The network of the owner's wallet, as a CAIP-2 chain id. The owner's
+   * node hosts the parties there, so a session offers a party only there.
+   */
+  walletNetwork: () => Promise<string>
   history: History
   /** This dApp's origin, which canton_status reports. */
   origin: string
@@ -208,29 +213,39 @@ export class WalletConnectController {
   private readonly onProposal = async ({ id, verifyContext, params }: SessionProposal): Promise<void> => {
     if (this.state.proposals.some((p) => p.id === id)) return
     const dapp = params.proposer.metadata
-    const ask = readConnectionAsk(params.requiredNamespaces, params.optionalNamespaces)
-    if (ask.refusal) {
-      await this.kit?.rejectSession(id, SESSION_ERROR.unsupportedNamespace).catch(() => {})
-      this.deps.history.add({
-        dapp,
-        party: null,
-        summary: 'Connection',
-        status: 'connection refused',
-        detail: ask.refusal,
+    let network: string
+    try {
+      network = await this.deps.walletNetwork()
+    } catch (error) {
+      return await this.refuseProposal(id, dapp, {
+        reason: `The DecMan dApp could not read the network of the owner's wallet. ${message(error)}`,
+        error: SESSION_ERROR.unsupportedChains,
       })
-      this.set({ notice: `The DecMan dApp refused ${dapp.name}. ${ask.refusal}` })
-      return
     }
+    if (this.stopped || this.state.proposals.some((p) => p.id === id)) return
+    const ask = readConnectionAsk(params.requiredNamespaces, params.optionalNamespaces, network)
+    if (ask.refusal) return await this.refuseProposal(id, dapp, ask.refusal)
     const proposal: ConnectionProposal = {
       id,
       dapp,
       verified: verifyContext?.verified ?? null,
       ask,
-      defaultChain: defaultChain(ask, params.requiredNamespaces),
       expiresAt: params.expiryTimestamp * 1000,
       answering: false,
     }
     this.set({ proposals: [...this.state.proposals, proposal] })
+  }
+
+  private async refuseProposal(id: number, dapp: PeerMetadata, refusal: Refusal): Promise<void> {
+    await this.kit?.rejectSession(id, refusal.error).catch(() => {})
+    this.deps.history.add({
+      dapp,
+      party: null,
+      summary: 'Connection',
+      status: 'connection refused',
+      detail: refusal.reason,
+    })
+    this.set({ notice: `The DecMan dApp refused ${dapp.name}. ${refusal.reason}` })
   }
 
   private readonly onProposalExpire = ({ id }: { id: number }): void => {
@@ -269,10 +284,11 @@ export class WalletConnectController {
     else this.dropProposal(id)
   }
 
-  /** Offers `party` on `chain` to the dApp. */
-  async approveConnection(id: number, party: string, chain: string): Promise<void> {
+  /** Offers `party` to the dApp, on the network of the owner's wallet. */
+  async approveConnection(id: number, party: string): Promise<void> {
     const kit = this.requireKit()
-    const namespaces = sessionNamespaces(this.beginAnswer(id).ask, chain, party)
+    const { ask } = this.beginAnswer(id)
+    const namespaces = sessionNamespaces(ask, party)
     this.markAnswering(id, true)
     let session: Session
     try {
@@ -285,7 +301,7 @@ export class WalletConnectController {
     this.deps.history.add({
       dapp: session.peer.metadata,
       party,
-      summary: `Connected on ${chain}`,
+      summary: `Connected on ${ask.chain}`,
       status: 'connected',
       topic: session.topic,
     })
