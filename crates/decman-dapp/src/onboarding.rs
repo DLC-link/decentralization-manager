@@ -635,17 +635,24 @@ mod tests {
         Ok(())
     }
 
-    /// Canton 3.7's own code, from the Splice 0.10 bundle, parsed these
-    /// transactions at protocol versions 36 and 37 and computed these hashes
-    /// and combined hashes. The vectors pin our bytes and both hash rules.
-    #[test]
-    fn hashes_match_what_canton_computed_for_the_same_transactions() -> Result<(), Error> {
+    /// The party of the hash vectors. Its hosts have whole participant ids,
+    /// which Canton parses.
+    fn hash_vector_plan() -> Result<PartyPlan, Error> {
         let uid = |name: &str, byte: &str| format!("{name}::1220{}", byte.repeat(32));
         let mut proposal = proposal_with(&[1, 2]);
         proposal.owners[0].participant = uid("participant-1", "a1");
         proposal.owners[1].participant = uid("participant-2", "b2");
         proposal.covalidators = vec![uid("participant-3", "c3")];
-        let plan = plan_party(&proposal)?;
+        plan_party(&proposal)
+    }
+
+    /// Canton 3.7's own code, from the Splice 0.10 bundle, parsed these
+    /// transactions at protocol versions 36 and 37 and computed these hashes
+    /// and combined hashes. The vectors pin our bytes and both hash rules.
+    /// `tools/canton-hashes` computes them again.
+    #[test]
+    fn hashes_match_what_canton_computed_for_the_same_transactions() -> Result<(), Error> {
+        let plan = hash_vector_plan()?;
         assert_eq!(
             plan.party_id,
             "treasury::1220c73aa2db7c2ad4a12867f55cdfbf67fc1832983b16677583c014fb39a9bfaa33"
@@ -683,6 +690,34 @@ mod tests {
             assert_eq!(actual, hashes, "{format:?}");
             assert_eq!(onboarding.combined_hash, combined, "{format:?}");
         }
+        Ok(())
+    }
+
+    /// Writes the transactions that the test above hashes, for
+    /// `tools/canton-hashes`: one line per transaction, with its format, its
+    /// mapping and its bytes in hex, in the order of the pinned hashes.
+    #[test]
+    #[ignore = "writes the input of tools/canton-hashes to $HASH_VECTOR_TRANSACTIONS"]
+    fn write_the_hash_vector_transactions() -> Result<(), Box<dyn std::error::Error>> {
+        use std::{env, fmt::Write, fs};
+
+        let path = env::var("HASH_VECTOR_TRANSACTIONS")
+            .map_err(|_| "set HASH_VECTOR_TRANSACTIONS to the file to write")?;
+        let plan = hash_vector_plan()?;
+        let mut lines = String::new();
+        for format in [TopologyFormat::V30, TopologyFormat::V31] {
+            for transaction in onboarding_transactions(&plan, format).transactions {
+                let bytes = STANDARD.decode(&transaction.transaction)?;
+                writeln!(
+                    lines,
+                    "{} {} {}",
+                    format.proto_version(),
+                    transaction.mapping,
+                    hex::encode(bytes)
+                )?;
+            }
+        }
+        fs::write(path, lines)?;
         Ok(())
     }
 
