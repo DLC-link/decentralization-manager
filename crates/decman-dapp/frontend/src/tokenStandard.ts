@@ -308,12 +308,13 @@ function disclosed({ disclosedContracts }: ChoiceContext, synchronizerId: string
 }
 
 /**
- * An instrument in a request's description: its id and its admin. Any
- * admin can name an instrument "Amulet", and any party can take the hint
- * "bob", so a description names both parties and admins with their
- * namespace.
+ * An instrument in a request's description: its quoted id and its admin.
+ * Any admin can name an instrument "Amulet", and any party can take the
+ * hint "bob", so a description names both parties and admins with their
+ * namespace. The quotes keep an id such as `Amulet of DSO::…` from passing
+ * for another admin's instrument.
  */
-const instrumentName = ({ id, admin }: InstrumentId) => `${id} of ${shortUid(admin)}`
+const instrumentName = ({ id, admin }: InstrumentId) => `${JSON.stringify(id)} of ${shortUid(admin)}`
 
 function registryFor(instrumentId: InstrumentId) {
   const registry = registryOf(instrumentId.admin)

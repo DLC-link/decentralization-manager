@@ -623,7 +623,7 @@ describe("a shared party's tokens", { timeout: 20_000 }, () => {
     expect(prepared.disclosedContracts).toEqual([
       { ...RULES, createdEventBlob: 'cnVsZXM=', synchronizerId: network.synchronizerId },
     ])
-    expect(current().description).toBe(`Send 10.0 Amulet of DSO::1220d5d5d5d5…d5d5d5d5 to ${shortened(bob.partyId)}`)
+    expect(current().description).toBe(`Send 10.0 "Amulet" of DSO::1220d5d5d5d5…d5d5d5d5 to ${shortened(bob.partyId)}`)
     expect(current().application).toEqual({ name: 'DecMan dApp', url: null })
 
     select('bob')
@@ -636,7 +636,7 @@ describe("a shared party's tokens", { timeout: 20_000 }, () => {
     const { alice, bob } = await sharedParty()
     await addRegistry(REGISTRY.url, '')
     network.ledger.tokens.push(holding(1, partyId, AMULET, '50.0'))
-    const summary = `Send 10.0 Amulet of DSO::1220d5d5d5d5…d5d5d5d5 to ${shortened(bob.partyId)}`
+    const summary = `Send 10.0 "Amulet" of DSO::1220d5d5d5d5…d5d5d5d5 to ${shortened(bob.partyId)}`
 
     await sendFromParty(alice, partyId, {
       instrumentId: AMULET,
@@ -910,7 +910,7 @@ describe("a shared party's tokens", { timeout: 20_000 }, () => {
       },
     ])
     expect(current().description).toBe(
-      `Accept 100.0 Amulet of DSO::1220d5d5d5d5…d5d5d5d5 from ${shortened(alice.partyId)}`,
+      `Accept 100.0 "Amulet" of DSO::1220d5d5d5d5…d5d5d5d5 from ${shortened(alice.partyId)}`,
     )
   })
 
@@ -990,6 +990,30 @@ describe("a shared party's tokens", { timeout: 20_000 }, () => {
       [cid(6), true],
       [cid(7), false],
       [cid(8), true],
+    ])
+  })
+
+  test("an instrument id cannot pass for another admin's instrument in a summary", async () => {
+    const { alice, bob } = await sharedParty()
+    const mimicAdmin = `mimic::1220${'c3'.repeat(32)}`
+    const lookalike = { admin: mimicAdmin, id: 'Amulet of DSO::1220d5d5d5d5…d5d5d5d5' }
+    registry.adminId = mimicAdmin
+    await addRegistry(REGISTRY.url, '')
+    network.ledger.tokens.push(
+      holding(1, partyId, lookalike, '50.0'),
+      offer(2, alice.partyId, partyId, '9.0', { instrumentId: lookalike }),
+    )
+    const { incoming } = await assetsOf(alice, partyId)
+
+    const sent = await sendFromParty(alice, partyId, { instrumentId: lookalike, receiver: bob.partyId, amount: '1' })
+    const accepted = await acceptOffer(alice, partyId, incoming[0])
+
+    const descriptions = [sent, accepted].map(
+      (requestId) => getSnapshot().transactions.find((t) => t.requestId === requestId)?.description,
+    )
+    expect(descriptions).toEqual([
+      `Send 1.0 "Amulet of DSO::1220d5d5d5d5…d5d5d5d5" of mimic::1220c3c3c3c3…c3c3c3c3 to ${shortened(bob.partyId)}`,
+      `Accept 9.0 "Amulet of DSO::1220d5d5d5d5…d5d5d5d5" of mimic::1220c3c3c3c3…c3c3c3c3 from ${shortened(alice.partyId)}`,
     ])
   })
 
