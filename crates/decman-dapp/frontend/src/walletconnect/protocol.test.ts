@@ -110,17 +110,46 @@ describe('connection asks', () => {
     },
   )
 
-  test.each<[string, unknown, unknown]>([
-    ['optional, as current clients send it', {}, { ...SDK_NAMESPACES, eip155: { chains: ['eip155:1'] } }],
-    ['required, as older clients send it', { ...SDK_NAMESPACES, eip155: { chains: ['eip155:1'] } }, undefined],
-    ['named by its chain', SDK_NAMESPACES, { 'eip155:1': { methods: ['eth_sendTransaction'] } }],
-  ])('refuse with 5104 a dApp that also asks for another namespace (%s)', (_shape, must, may) => {
+  test.each<[string, unknown, unknown, string]>([
+    [
+      'by its name, as current clients send it',
+      {},
+      { ...SDK_NAMESPACES, eip155: { chains: ['eip155:1'], methods: ['eth_sendTransaction'] } },
+      'eip155',
+    ],
+    ['by its chain', SDK_NAMESPACES, { 'eip155:1': { methods: ['eth_sendTransaction'] } }, 'eip155:1'],
+  ])('approve only the Canton part of a dApp that lists another namespace as optional (%s)', (_shape, must, may, other) => {
     const ask = readConnectionAsk(must, may, DEVNET)
+    expect(ask.refusal).toBeNull()
+    expect(ask.ignoredNamespaces).toEqual([other])
+    expect(ask.methods).not.toContain('eth_sendTransaction')
+    expect(Object.keys(sessionNamespaces(ask, PARTY))).toEqual(['canton'])
+  })
+
+  test.each<[string, unknown, string]>([
+    ['by its name', { ...SDK_NAMESPACES, eip155: { chains: ['eip155:1'] } }, 'eip155'],
+    ['by its chain', { ...SDK_NAMESPACES, 'eip155:1': { methods: ['eth_sendTransaction'] } }, 'eip155:1'],
+  ])('refuse with 5104 a dApp that requires another namespace, as older clients send it (%s)', (_shape, must, other) => {
+    const ask = readConnectionAsk(must, undefined, DEVNET)
     expect(ask.refusal).toEqual({
       error: SESSION_ERROR.unsupportedNamespace,
-      reason: expect.stringMatching(/^The dApp also asks for eip155(:1)?\. The DecMan dApp offers only a Canton party\.$/u),
+      reason: `The dApp requires ${other} as well. The DecMan dApp offers only a Canton party.`,
     })
     expect(ask.methods).not.toContain('eth_sendTransaction')
+  })
+
+  test.each<[string, Record<string, unknown>, Record<string, unknown>]>([
+    ['a namespace that is not an object', { [MAINNET]: null }, { canton: { chains: [MAINNET] } }],
+    ['chains that are not a list', { canton: { chains: MAINNET } }, { [MAINNET]: {} }],
+    ['a canton namespace without chains', { canton: { methods: ['canton_status'] } }, { [MAINNET]: {} }],
+  ])('refuse with 5100 a dApp that requires %s', (_shape, must, valid) => {
+    const ask = readConnectionAsk(must, valid, MAINNET)
+    expect(ask.refusal).toEqual({
+      error: SESSION_ERROR.unsupportedChains,
+      reason: expect.stringMatching(/^The dApp requires canton(:mainnet)? in a form that names no list of Canton networks\.$/u),
+    })
+    // The same entry as optional is only dropped.
+    expect(readConnectionAsk(undefined, { ...must, ...valid }, MAINNET).refusal).toBeNull()
   })
 
   test('refuse with 5100 a dApp that asks for no Canton network', () => {
@@ -164,7 +193,7 @@ describe('connection asks', () => {
 describe('untrusted proposals', () => {
   test('read a malformed proposal without throwing, and keep only its strings', () => {
     const noNetwork = 'The dApp asks for no Canton network.'
-    expect(readConnectionAsk({ canton: null }, undefined, DEVNET).refusal?.reason).toBe(noNetwork)
+    expect(readConnectionAsk(undefined, { canton: null }, DEVNET).refusal?.reason).toBe(noNetwork)
     expect(readConnectionAsk('canton', [SDK_NAMESPACES], DEVNET).refusal?.reason).toBe(noNetwork)
     expect(readConnectionAsk({ canton: 'x', 'canton:devnet': 7 }, null, DEVNET).chains).toEqual([])
     expect(readConnectionAsk({ canton: { chains: 'canton:devnet' } }, undefined, DEVNET).chains).toEqual([])
@@ -205,9 +234,13 @@ describe('untrusted proposals', () => {
   test('cap the dApp text that a reason repeats', () => {
     const method = `canton_${'x'.repeat(10_000)}`
     expect(unsupportedReason(method)).toBe(`The DecMan dApp does not support ${method.slice(0, 100)}….`)
-    const ask = readConnectionAsk({}, { ...SDK_NAMESPACES, [`eip155${'x'.repeat(10_000)}`]: {} }, DEVNET)
+    const ask = readConnectionAsk({ ...SDK_NAMESPACES, [`eip155${'x'.repeat(10_000)}`]: {} }, undefined, DEVNET)
     expect(ask.refusal?.reason.length).toBeLessThan(200)
-    expect(ask.refusal?.reason).toMatch(/^The dApp also asks for eip155x+…\. The DecMan dApp offers only a Canton party\.$/u)
+    expect(ask.refusal?.reason).toMatch(/^The dApp requires eip155x+… as well\. The DecMan dApp offers only a Canton party\.$/u)
+    const many = Object.fromEntries(Array.from({ length: 1_000 }, (_, i) => [`ns${i}${'y'.repeat(1_000)}`, {}]))
+    const ignored = readConnectionAsk(undefined, { ...SDK_NAMESPACES, ...many }, DEVNET).ignoredNamespaces
+    expect(ignored).toHaveLength(10)
+    expect(ignored.every((ns) => ns.length <= 101)).toBe(true)
     const wallet = readConnectionAsk({}, SDK_NAMESPACES, `canton:${'y'.repeat(10_000)}`)
     expect(wallet.refusal?.reason.length).toBeLessThan(200)
   })

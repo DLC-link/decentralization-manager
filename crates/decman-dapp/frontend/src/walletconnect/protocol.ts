@@ -90,6 +90,9 @@ export function methodKind(method: string): MethodKind {
 /** The most characters of dApp text that the DecMan dApp repeats in a reason. */
 const MAX_ECHO_CHARS = 100
 
+/** The most entries of a dApp's list that the DecMan dApp repeats. */
+const MAX_LISTED = 10
+
 /** dApp text, cut to a length that the history and the pages can hold. */
 const echo = (text: string) => (text.length > MAX_ECHO_CHARS ? `${text.slice(0, MAX_ECHO_CHARS)}…` : text)
 
@@ -136,6 +139,8 @@ export type ConnectionAsk = {
   events: string[]
   /** Methods that the session will list, but that the DecMan dApp refuses when called. */
   unsupportedMethods: string[]
+  /** Other namespaces that the dApp lists as optional. The session leaves them out. */
+  ignoredNamespaces: string[]
   refusal: Refusal | null
 }
 
@@ -160,15 +165,19 @@ const isCantonChain = (chain: string) => CANTON_CHAIN.test(chain)
 
 /** The Canton chains, methods and events of a session proposal's namespaces. */
 function cantonPart(namespaces: unknown) {
-  const parts = Object.entries(isRecord(namespaces) ? namespaces : {}).filter(
-    (part): part is [string, Record<string, unknown>] => isCanton(part[0]) && isRecord(part[1]),
-  )
+  const entries = Object.entries(isRecord(namespaces) ? namespaces : {}).filter(([key]) => isCanton(key))
+  const parts = entries.filter((part): part is [string, Record<string, unknown>] => isRecord(part[1]))
+  // A namespace that is not an object, or a `canton` namespace without a list of chains.
+  const malformed = entries
+    .filter(([key, ns]) => !isRecord(ns) || (key === NAMESPACE && !Array.isArray(ns.chains)))
+    .map(([key]) => key)
   // A namespace key can name a chain itself, as in `canton:devnet`.
   const listed: unknown[] = parts.flatMap(([key, ns]) =>
     key === NAMESPACE ? (Array.isArray(ns.chains) ? (ns.chains as unknown[]) : []) : [key],
   )
   const valid = (chain: unknown): chain is string => typeof chain === 'string' && isCantonChain(chain)
   return {
+    malformed: unique(malformed),
     chains: unique(listed.filter(valid)),
     /** The listed chains that are not Canton chain ids, as text. */
     invalidChains: unique(listed.filter((chain) => !valid(chain)).map((chain) => JSON.stringify(chain) ?? 'undefined')),
@@ -190,7 +199,8 @@ const refuse = (error: SessionError, reason: string): Refusal => ({ reason, erro
  * Current WalletConnect clients move the required namespaces into the
  * optional ones and send none as required. So the rules read both as what
  * the dApp asks for. Only an older client still marks a namespace as
- * required.
+ * required. WalletConnect checks an approval only against the required
+ * namespaces, so the session leaves out another namespace that is optional.
  */
 export function readConnectionAsk(required: unknown, optional: unknown, network: string): ConnectionAsk {
   const must = cantonPart(required)
@@ -203,15 +213,21 @@ export function readConnectionAsk(required: unknown, optional: unknown, network:
     methods,
     events: unique([...must.events, ...may.events]),
     unsupportedMethods: methods.filter((method) => methodKind(method) === 'unsupported'),
+    ignoredNamespaces: unique(otherNamespaces(optional)).slice(0, MAX_LISTED).map(echo),
   }
   // A dApp that requires a network accepts no other in its place.
   const accepted = must.chains.length > 0 ? must.chains : chains
-  const others = unique([...otherNamespaces(required), ...otherNamespaces(optional)])
+  const others = otherNamespaces(required)
   let refusal: Refusal | null = null
   if (others.length > 0) {
     refusal = refuse(
       SESSION_ERROR.unsupportedNamespace,
-      `The dApp also asks for ${echo(others.join(', '))}. The DecMan dApp offers only a Canton party.`,
+      `The dApp requires ${echo(others.join(', '))} as well. The DecMan dApp offers only a Canton party.`,
+    )
+  } else if (must.malformed.length > 0) {
+    refusal = refuse(
+      SESSION_ERROR.unsupportedChains,
+      `The dApp requires ${echo(must.malformed.join(', '))} in a form that names no list of Canton networks.`,
     )
   } else if (must.invalidChains.length > 0) {
     // WalletConnect accepts no session for a required chain that the party is not on.
