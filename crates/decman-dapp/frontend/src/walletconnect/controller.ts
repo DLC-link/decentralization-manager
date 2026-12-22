@@ -7,8 +7,10 @@ import {
   RpcError,
   echo,
   SESSION_ERROR,
+  UNKNOWN_DAPP,
   localAnswer,
   methodKind,
+  peerMetadata,
   readConnectionAsk,
   sessionAccount,
   sessionNamespaces,
@@ -75,13 +77,11 @@ export type Dependencies = {
 }
 
 const message = (error: unknown) => (error instanceof Error ? error.message : String(error))
-const UNKNOWN_DAPP: PeerMetadata = { name: 'Unknown dApp', description: '', url: '', icons: [] }
-
 function connectionOf(session: Session): Connection {
   const account = sessionAccount(session.namespaces)
   return {
     topic: session.topic,
-    dapp: session.peer.metadata,
+    dapp: peerMetadata(session.peer?.metadata),
     party: account?.party ?? null,
     chain: account?.chain ?? null,
     methods: session.namespaces.canton?.methods ?? [],
@@ -213,7 +213,7 @@ export class WalletConnectController {
 
   private readonly onProposal = async ({ id, verifyContext, params }: SessionProposal): Promise<void> => {
     if (this.state.proposals.some((p) => p.id === id)) return
-    const dapp = params.proposer.metadata
+    const dapp = peerMetadata((params.proposer as { metadata?: unknown } | undefined)?.metadata)
     let network: string
     try {
       network = await this.deps.walletNetwork()
@@ -318,7 +318,7 @@ export class WalletConnectController {
     }
     this.dropProposal(id)
     this.deps.history.add({
-      dapp: session.peer.metadata,
+      dapp: peerMetadata(session.peer?.metadata),
       party,
       summary: `Connected on ${ask.chain}`,
       status: 'connected',
@@ -395,7 +395,7 @@ export class WalletConnectController {
     const { chainId, request: call } = request.params
     const session = this.kit?.sessions().find((s) => s.topic === topic)
     const account = session ? sessionAccount(session.namespaces) : null
-    const dapp = session?.peer.metadata ?? UNKNOWN_DAPP
+    const dapp = session ? peerMetadata(session.peer?.metadata) : UNKNOWN_DAPP
     const refuse = (error: RpcError, record: boolean) => {
       if (record) {
         const entry = { dapp, party: account?.party ?? null, method: call.method, summary: call.method }

@@ -11,6 +11,7 @@ import {
   localAnswer,
   methodKind,
   partyOfAccount,
+  peerMetadata,
   readConnectionAsk,
   sessionAccount,
   sessionNamespaces,
@@ -187,6 +188,35 @@ describe('connection asks', () => {
     const session = sessionNamespaces(readConnectionAsk(must, undefined, DEVNET), PARTY).canton
     expect(session.methods).toEqual(['canton_status', 'canton_signMessage'])
     expect(session.events).toEqual(['txChanged'])
+  })
+})
+
+describe("a dApp's metadata", () => {
+  test('keep the metadata of a dApp that sends it as WalletConnect defines it', () => {
+    const dapp = { name: 'Ping', description: 'Pings a party.', url: 'https://ping.example', icons: ['https://ping.example/i.png'] }
+    expect(peerMetadata(dapp)).toEqual(dapp)
+  })
+
+  test('read wrong types as missing, and name a dApp without a name', () => {
+    expect(peerMetadata(undefined)).toEqual({ name: 'Unknown dApp', description: '', url: '', icons: [] })
+    expect(peerMetadata('Ping')).toEqual({ name: 'Unknown dApp', description: '', url: '', icons: [] })
+    expect(peerMetadata({ name: {}, description: 7, url: ['https://a.example'], icons: 'https://a.example/i.png' })).toEqual(
+      { name: 'Unknown dApp', description: '', url: '', icons: [] },
+    )
+  })
+
+  test('cut long texts, and keep only web URLs and a few https icons', () => {
+    const dapp = peerMetadata({
+      name: 'n'.repeat(10_000),
+      description: 'd'.repeat(100_000),
+      url: 'javascript:alert(1)',
+      icons: ['http://a.example/1.png', 'data:image/png;base64,AAAA', `https://a.example/${'x'.repeat(600)}`, {}, ...Array.from({ length: 5 }, (_, i) => `https://a.example/${i}.png`)],
+    })
+    expect(dapp.name).toHaveLength(100)
+    expect(dapp.description).toHaveLength(300)
+    expect(dapp.url).toBe('')
+    expect(dapp.icons).toEqual(['https://a.example/0.png', 'https://a.example/1.png', 'https://a.example/2.png'])
+    expect(peerMetadata({ name: 'A', url: `https://a.example/${'p'.repeat(1_000)}` }).url).toHaveLength(300)
   })
 })
 

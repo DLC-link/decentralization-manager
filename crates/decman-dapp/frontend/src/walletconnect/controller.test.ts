@@ -3,6 +3,7 @@
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest'
 
 import { DAPP, SDK_NAMESPACES } from '../test/dappSdk'
+import type { PeerMetadata } from './walletKit'
 import { FakeWalletKit } from '../test/fakeWalletKit'
 import { memoryStorage } from '../test/fakeWalletExtension'
 import { WalletConnectController } from './controller'
@@ -104,6 +105,28 @@ describe('connections', () => {
 
     expect(Object.keys(kit.approved[0].namespaces)).toEqual(['canton'])
     expect(kit.rejectedProposals).toEqual([])
+  })
+
+  test("keeps only checked, short metadata of a dApp, in the state and in the history", async () => {
+    const metadata = {
+      name: { toString: 'x' },
+      description: 'd'.repeat(100_000),
+      url: 'javascript:alert(1)',
+      icons: 'https://a.example/i.png',
+    } as unknown as PeerMetadata
+    const refused = await kit.propose(
+      { ...SDK_NAMESPACES, eip155: { chains: ['eip155:1'] } },
+      { metadata },
+    )
+    expect(kit.rejectedProposals.map((r) => r.id)).toEqual([refused])
+    const unknown = { name: 'Unknown dApp', description: 'd'.repeat(300), url: '', icons: [] }
+    expect(history.list()[0].dapp).toEqual(unknown)
+
+    const id = await kit.propose({}, { optionalNamespaces: SDK_NAMESPACES, metadata })
+    expect(controller.getState().proposals).toMatchObject([{ id, dapp: unknown }])
+    await controller.approveConnection(id, PARTY)
+    expect(controller.getState().connections).toMatchObject([{ dapp: unknown }])
+    expect(history.list()[0]).toMatchObject({ status: 'connected', dapp: unknown })
   })
 
   test("refuses with 5100 a dApp that does not ask for the wallet's network, and says why", async () => {
