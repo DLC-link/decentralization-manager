@@ -754,6 +754,34 @@ describe("a shared party's tokens", { timeout: 20_000 }, () => {
     expect(transfer.inputHoldingCids).toEqual([cid(1)])
   })
 
+  test('a send spends holdings without a lock before holdings whose lock expired', async () => {
+    const { alice, bob } = await sharedParty()
+    await addRegistry(REGISTRY.url, '')
+    const now = new Date()
+    const expired = new Date(now.getTime() - 2 * 60_000).toISOString()
+    network.ledger.tokens.push(
+      holding(1, partyId, AMULET, '50.0'),
+      holding(2, partyId, AMULET, '60.0', { expiresAt: expired }),
+    )
+    const inputsOf = async (amount: string) => {
+      registry.calls.length = 0
+      await sendFromParty(alice, partyId, { instrumentId: AMULET, receiver: bob.partyId, amount }, now)
+      const [factoryCall] = registry.calls.filter((c) => c.path.endsWith('/transfer-factory'))
+      return (factoryCall.body as { choiceArguments: { transfer: { inputHoldingCids: string[] } } }).choiceArguments
+        .transfer.inputHoldingCids
+    }
+
+    const { holdings } = await assetsOf(alice, partyId, now)
+
+    expect(holdings.map((h) => [h.contractId, h.locked, h.expiredLock])).toEqual([
+      [cid(1), false, false],
+      [cid(2), false, true],
+    ])
+    // Another registry may refuse an expired lock, so the holding without a lock covers the send alone.
+    expect(await inputsOf('50')).toEqual([cid(1)])
+    expect(await inputsOf('51')).toEqual([cid(2), cid(1)])
+  })
+
   test('a capped read is not proof that the party lacks the amount', async () => {
     const { alice, bob } = await sharedParty()
     await addRegistry(REGISTRY.url, '')

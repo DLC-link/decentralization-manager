@@ -38,9 +38,16 @@ export type InstrumentId = { admin: string; id: string }
 
 /**
  * One holding that the party owns. Amounts are decimal strings, never
- * numbers. `locked` is true while the holding's lock holds.
+ * numbers. `locked` is true while the holding's lock holds. `expiredLock`
+ * is true for a holding whose lock has expired.
  */
-export type Holding = { contractId: string; instrumentId: InstrumentId; amount: string; locked: boolean }
+export type Holding = {
+  contractId: string
+  instrumentId: InstrumentId
+  amount: string
+  locked: boolean
+  expiredLock: boolean
+}
 
 /** A transfer that waits for its receiver to accept it. */
 export type TransferOffer = {
@@ -188,7 +195,9 @@ function holdingOf(partyId: string, { contractId, view }: ContractView, now: Dat
   const instrumentId = instrumentOf(view.instrumentId)
   const amount = text(view.amount)
   if (view.owner !== partyId || !instrumentId || !amount || parseAmount(amount) === null) return []
-  return [{ contractId, instrumentId, amount, locked: isLocked(view.lock, now) }]
+  const hasLock = view.lock !== null && view.lock !== undefined
+  const locked = isLocked(view.lock, now)
+  return [{ contractId, instrumentId, amount, locked, expiredLock: hasLock && !locked }]
 }
 
 function offerOf({ contractId, view }: ContractView): TransferOffer[] {
@@ -327,8 +336,11 @@ function registryFor(instrumentId: InstrumentId) {
 /**
  * Proposes a transfer from `partyId` to the party's owners. The registry
  * picks the factory. The transfer spends the party's largest unlocked
- * holdings of the instrument, up to `MAX_INPUT_HOLDINGS`. If they do not
- * cover the amount, nothing is proposed. Returns the request id.
+ * holdings of the instrument, up to `MAX_INPUT_HOLDINGS`. It spends a
+ * holding whose lock has expired only when the holdings without a lock do
+ * not cover the amount, because only Canton Coin is known to unlock such
+ * an input. If the holdings do not cover the amount, nothing is proposed.
+ * Returns the request id.
  */
 export async function sendFromParty(
   owner: Owner,
@@ -345,11 +357,13 @@ export async function sendFromParty(
   const registry = registryFor(send.instrumentId)
   const assets = await assetsOf(owner, partyId, now)
   const size = (h: Holding) => parseAmount(h.amount) ?? 0n
-  const inputs = assets.holdings
-    .filter((h) => !h.locked && sameInstrument(h.instrumentId, send.instrumentId))
-    .sort((a, b) => (size(b) > size(a) ? 1 : size(b) < size(a) ? -1 : 0))
-    .slice(0, MAX_INPUT_HOLDINGS)
-  const total = inputs.reduce((sum, h) => sum + size(h), 0n)
+  const largest = (holdings: Holding[]) =>
+    [...holdings].sort((a, b) => (size(b) > size(a) ? 1 : size(b) < size(a) ? -1 : 0)).slice(0, MAX_INPUT_HOLDINGS)
+  const sum = (holdings: Holding[]) => holdings.reduce((total, h) => total + size(h), 0n)
+  const unlocked = assets.holdings.filter((h) => !h.locked && sameInstrument(h.instrumentId, send.instrumentId))
+  const neverLocked = largest(unlocked.filter((h) => !h.expiredLock))
+  const inputs = sum(neverLocked) >= units ? neverLocked : largest(unlocked)
+  const total = sum(inputs)
   if (total < units) {
     const { id } = send.instrumentId
     // Only a complete read of the holdings shows that the party lacks the amount.

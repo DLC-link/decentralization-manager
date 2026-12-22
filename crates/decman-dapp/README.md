@@ -175,8 +175,9 @@ party cannot push its holdings out of a read. The dApp totals each
 instrument's unlocked and locked holdings as exact decimals. A holding
 counts as locked until one minute after its lock's `expiresAt`, which allows
 for clock drift. After that, a send can spend it. Canton Coin unlocks an
-expired holding when a transfer spends it. A lock without an `expiresAt`
-counts as locked.
+expired holding when a transfer spends it. Other registries may not, so a
+send spends such a holding only when the holdings without a lock do not
+cover the amount. A lock without an `expiresAt` counts as locked.
 
 A read can be incomplete in three ways: it returns the gateway's limit of
 100 contracts, the node cannot compute some views, or some contracts are
