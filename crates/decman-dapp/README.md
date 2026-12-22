@@ -1,7 +1,7 @@
 # decman-dapp
 
 `decman-dapp` is the browser-only DecMan dApp. Owners use it to create a party
-that several owners control.
+that several owners control, and to run that party's transactions.
 
 ## How it works
 
@@ -104,15 +104,145 @@ from Digital Asset's `canton-signature-request` package:
 The dApp reaches the owner's node only through the wallet's `ledgerApi`
 method. It sends these calls:
 
-| Call                                           | Use                                      |
-| ---------------------------------------------- | ---------------------------------------- |
-| `GET /v2/parties/participant-id`               | The node's id, at login                  |
-| `GET /v2/state/connected-synchronizers`        | The synchronizer, when proposing         |
-| `POST /v2/parties/external/generate-topology`  | The topology format, when proposing      |
-| `GET /v2/state/ledger-end`                     | Whether the ledger moved                 |
-| `POST /v2/state/active-contracts`              | The proposal contracts of the owner      |
-| `POST /v2/parties/external/allocate`           | The node's consent to host the party     |
-| `GET /v2/parties/{partyId}`                    | Whether the node hosts the party         |
+| Call                                             | Use                                    |
+| ------------------------------------------------ | -------------------------------------- |
+| `GET /v2/parties/participant-id`                 | The node's id, at login                |
+| `GET /v2/state/connected-synchronizers`          | The synchronizer, when proposing       |
+| `POST /v2/parties/external/generate-topology`    | The topology format, when proposing    |
+| `GET /v2/state/ledger-end`                       | Whether the ledger moved               |
+| `POST /v2/state/active-contracts`                | The proposal contracts of the owner    |
+| `POST /v2/parties/external/allocate`             | The node's consent to host the party   |
+| `GET /v2/parties/{partyId}`                      | Whether the node hosts the party       |
+| `POST /v2/interactive-submission/prepare`        | A transaction of a shared party        |
+| `POST /v2/interactive-submission/executeAndWait` | Running it with the owners' signatures |
+
+### Transactions of a shared party
+
+A shared party acts through a `SigningRequest` contract with a
+`SubmitTransaction` payload:
+
+- An owner's node prepares the transaction with the party as its only acting
+  party. The dApp asks for hashing scheme V3 and a max record time one hour
+  ahead.
+- The owner signs the prepared transaction in their wallet. The wallet must
+  support the `canton-prepared-transaction` message type. It decodes the
+  transaction, shows it, computes the hash and signs it. The browser checks
+  the signature against the node's hash. A mismatch stops the request.
+- The owner then creates the request with that signature. The request id is
+  `decman-tx-` and the hash. The signers are the party's owners, and the
+  threshold is the party's signing threshold. The deadline is the max record
+  time.
+- The browser reads the request's metadata from the transaction's bytes. It
+  refuses a request whose transaction acts as any other party, or whose
+  synchronizer or times differ from the bytes. It also refuses a request
+  whose id or deadline is not the one that the transaction gives. A request
+  counts only for a party that a complete creation proposal on the ledger
+  names.
+- Each other owner signs in their own wallet and adds the signature with
+  `AddSignatures`.
+- Once enough owner signatures verify, any owner's tab runs the transaction
+  on that owner's node with `executeAndWait`. Then the owner archives the
+  request with `MarkExecuted` and the update id. Past its deadline a request
+  does not run, even with enough signatures, because the node refuses the
+  transaction after its max record time.
+- Only a refusal by the node or the wallet shows that the transaction did
+  not run. After any other failure, such as a lost answer, the dApp says
+  that the transaction may have run. The owner checks the party's ledger
+  before running or proposing it again.
+- A Canton Coin transfer also names its mining round, which closes after
+  about 20 minutes on a localnet. Owners must sign before then.
+
+A party's page lists its open requests. Each card shows the request's
+summary as its title, the hash that every owner signs and each owner's
+signature. A proposer can add a note. The card shows the note after the
+summary, and a note never takes the summary's place. The dApp checks neither
+the summary nor the note against the transaction, because another client can
+write any summary. The card says so under its title, and the owner's wallet
+shows what the owner signs. Issue #762 tracks a summary that the dApp
+decodes from the transaction. The buttons sign, reject, withdraw, run and
+close a request, as each owner's turn allows. Past its deadline a request
+only closes, even with enough signatures, because the node refuses the
+transaction after its max record time. The page also lists the transactions
+that this tab ran, with their update ids. The party's tile counts the
+requests that the owner has not signed yet.
+
+### Holdings and sends of a shared party
+
+The owner's wallet reads a shared party's Token Standard holdings and
+transfer offers, with the `Holding` and `TransferInstruction` interface
+views. Each list has its own read at the same offset, so many offers to the
+party cannot push its holdings out of a read. The dApp totals each
+instrument's unlocked and locked holdings as exact decimals. A holding
+counts as locked until one minute after its lock's `expiresAt`, which allows
+for clock drift. After that, a send can spend it. Canton Coin unlocks an
+expired holding when a transfer spends it. Other registries may not, so a
+send spends such a holding only when the holdings without a lock do not
+cover the amount. A lock without an `expiresAt` counts as locked. A party's
+page shows the totals and the offers to and from the party, once the
+owner's node hosts the party. Each total and each offer names its
+instrument's admin, because two admins can use the same instrument id. If a
+read drops the instrument that the send form names, the form waits until
+the owner chooses again.
+
+A read can be incomplete in three ways: it returns the gateway's limit of
+100 contracts, the node cannot compute some views, or some contracts are
+moving between synchronizers. The dApp then says which list may be
+incomplete. A send depends on the read of the holdings alone.
+
+A send and an accept are transaction requests, as above:
+
+- A send asks the instrument's registry for its transfer factory and the
+  choice context. The transfer spends the party's largest unlocked holdings
+  of the instrument, up to 100. If they do not cover the amount, the dApp
+  proposes nothing. After an incomplete read it says that it cannot tell
+  whether the party holds the amount. The owner's node prepares
+  `TransferFactory_Transfer` as the party, with the registry's contracts as
+  disclosed contracts.
+- An accept asks the registry for the offer's accept context. The owner's
+  node prepares `TransferInstruction_Accept` as the party. The ledger
+  refuses an accept from the offer's `executeBefore` on. So the dApp lists
+  no offer to the party past that time, and it refuses to accept one. An
+  accept request closes at the offer's `executeBefore` when that comes
+  before the request's usual hour.
+- An offer from the party stays listed after its `executeBefore`, marked as
+  expired. Its sender can still withdraw it, which the dApp cannot do yet.
+
+The dApp keeps one registry for each instrument admin, on the **Settings**
+page. It reads the admin from the registry's `/registry/metadata/v1/info`.
+Canton Coin's registry is a Splice scan. A registry's server must allow
+calls from the dApp's site. `frontend/src/tokenStandard.ts` holds
+`assetsOf`, `sendFromParty` and `acceptOffer`.
+
+The dApp trusts the registry URL that the user enters. A registry reports
+its own admin, and the dApp keys the registry by that answer. So a wrong
+URL can claim another admin's instruments, such as Canton Coin. That
+registry then receives each send's receiver, amount and input holdings,
+and it picks the factory and its context. It can make every send fail.
+It cannot change the receiver, the amount or the instrument: the dApp
+builds the transfer itself, and it takes `expectedAdmin` from the party's
+own holdings. Add a registry only from a URL that you trust.
+
+A registry can take a token, for test networks only. On a localnet,
+Canton Coin's registry sits behind a validator's scan proxy, which needs
+that validator's login token. The browser stores the token as plain text,
+like a covalidator's token. Never paste a validator's credential on a real
+network. Use a registry that answers without a token there.
+
+`frontend/src/transactions.ts` holds the entry points for other code:
+
+- `prepareAsParty(owner, partyId, commands, disclosedContracts)` prepares a
+  transaction as the party. An optional `runBefore` brings the request's
+  deadline forward, for a transaction that the ledger refuses after that
+  time.
+- `proposeTransaction(owner, partyId, prepared, details)` signs it as the
+  owner, creates the request and returns its request id. `details` holds
+  the one-line summary, the proposer's note and the application.
+- `transactionOutcome(requestId)` says what became of the request: signing,
+  ready, executed with its update id, expired, or gone.
+
+The wallet's gateway must let the dApp prepare and run a transaction of a
+party that the user's key co-owns. It must also let it read that party's
+contracts.
 
 Some parts still stand in for what comes later:
 
@@ -183,15 +313,17 @@ port and fail if it is taken. `npm run dev` and `npm run build` build the
 WebAssembly module first, into `frontend/src/wasm`.
 
 The Vite dev server proxies the localnet participants' JSON Ledger APIs, so
-the browser needs no CORS to reach a covalidator:
+the browser needs no CORS to reach a covalidator. It also proxies Canton
+Coin's registry:
 
-| Path in the dApp              | Participant  | JSON Ledger API          |
-| ----------------------------- | ------------ | ------------------------ |
-| `/participants/app-provider`  | App provider | `http://localhost:3975`  |
-| `/participants/app-user`      | App user     | `http://localhost:2975`  |
-| `/participants/sv`            | SV           | `http://localhost:4975`  |
+| Path in the dApp             | What it reaches                                              | URL                                                 |
+| ---------------------------- | ------------------------------------------------------------ | --------------------------------------------------- |
+| `/participants/app-provider` | App provider's JSON Ledger API                               | `http://localhost:3975`                             |
+| `/participants/app-user`     | App user's JSON Ledger API                                   | `http://localhost:2975`                             |
+| `/participants/sv`           | SV's JSON Ledger API                                         | `http://localhost:4975`                             |
+| `/registries/localnet`       | Canton Coin's registry, through the app provider's validator | `http://localhost:3903/api/validator/v0/scan-proxy` |
 
-The covalidator form fills in the localnet token. It is the public
+The covalidator and registry forms fill in the localnet token. It is the public
 `ledger-api-user` token from `integration-tests/env.sh`, and it works only on
 a localnet.
 
@@ -236,8 +368,21 @@ the next approval then fails with 403.
 9. Once your node has received the party, approve for each covalidator with
    its stand-in button.
 
-**Reset browser data** deletes the covalidators that the dApp keeps in this
-browser, for every tab. The proposals are contracts on the ledger and stay.
+To move Canton Coin as the party:
+
+1. On **Settings**, add a registry. The form fills in the localnet's Canton
+   Coin registry and token.
+2. Send Canton Coin to the party from any wallet. The offer appears on the
+   party's page.
+3. As one owner, choose **Propose to accept** and sign in the wallet.
+4. As another owner, sign the request on the party's page. Then choose
+   **Run on your node**. The party's holdings then show the coin.
+5. Use **Send** on the party's page to propose a transfer from the party.
+   The other owners sign and run it the same way.
+
+**Reset browser data** deletes the covalidators and registries that the dApp
+keeps in this browser, for every tab. The proposals are contracts on the
+ledger and stay.
 
 ## Layout
 
@@ -248,12 +393,18 @@ browser, for every tab. The proposals are contracts on the ledger and stay.
 - `frontend/src/signingInfo.ts` reads and writes the signing info.
 - `frontend/src/ledger.ts` calls the JSON Ledger API, directly or through the
   wallet.
-- `frontend/src/proposalStore.ts` keeps the last read of the proposal
-  contracts, and what this tab saw each host do.
-- `frontend/src/settings.ts` keeps the covalidators.
+- `frontend/src/proposalStore.ts` keeps the last read of the request
+  contracts, what this tab saw each host do, and the transactions it ran.
+- `frontend/src/settings.ts` keeps the covalidators and the registries.
 - `frontend/src/onboarding.ts` creates the party on the participants.
+- `frontend/src/transactions.ts` proposes, signs and runs a shared party's
+  transactions.
+- `frontend/src/registry.ts` calls a Token Standard registry.
+- `frontend/src/tokenStandard.ts` reads a shared party's holdings and
+  proposes its sends and accepts.
 - `frontend/src/pages/` holds one file per page.
 - `npm test` runs the frontend tests in `frontend/src/*.test.ts`. They load
   the WebAssembly module, so run `npm run build` first. A fake wallet
-  extension, fake participants and a fake ledger of proposal contracts in
-  `frontend/src/test/` stand in for real ones.
+  extension, fake participants and a fake ledger of proposal and token
+  contracts in `frontend/src/test/` stand in for real ones. The tests fake a
+  registry's HTTP API.
