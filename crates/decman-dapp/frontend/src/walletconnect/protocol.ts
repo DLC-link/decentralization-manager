@@ -43,11 +43,13 @@ const READ_METHODS: ReadonlySet<string> = new Set([
 /** The CIP-103 event that reports a transaction's state. The dApp gets it even if it did not ask for it. */
 export const TX_CHANGED = 'txChanged'
 
-/** The CIP-103 error codes that the dApp may get. */
+/** The CIP-103 error codes that the dApp may get. CIP-103 takes 4901 from EIP-1193. */
 export const RPC_ERROR = {
   userRejected: 4001,
   unauthorized: 4100,
   unsupported: 4200,
+  /** The wallet is disconnected from the chain of the request. */
+  chainDisconnected: 4901,
   invalidParams: -32602,
   internal: -32603,
 } as const
@@ -293,14 +295,19 @@ function walletOf(party: string, chain: string) {
   }
 }
 
-/** The answer to a read method that needs no ledger, or undefined for any other method. */
-export function localAnswer(method: string, party: string, chain: string, origin: string): unknown {
+/**
+ * The answer to a read method that needs no ledger, or undefined for any
+ * other method. `onNetwork` says whether the owner's wallet is on `chain`.
+ */
+export function localAnswer(method: string, party: string, chain: string, origin: string, onNetwork = true): unknown {
   switch (method) {
     case METHOD.status:
       // The dApp SDK's open() shows the wallet at userUrl, and throws without it.
       return {
         provider: { id: 'decman-dapp', providerType: 'remote', url: origin, userUrl: origin },
-        connection: { isConnected: true, isNetworkConnected: true },
+        connection: onNetwork
+          ? { isConnected: true, isNetworkConnected: true }
+          : { isConnected: true, isNetworkConnected: false, networkReason: "The owner's wallet is on another network now." },
         network: { networkId: chain },
       }
     case METHOD.getActiveNetwork:

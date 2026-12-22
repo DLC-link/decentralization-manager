@@ -345,6 +345,17 @@ describe('methods', () => {
     expect(localAnswer('canton_ledgerApi', PARTY, 'canton:devnet', '')).toBeUndefined()
   })
 
+  test("answer status with the network not connected while the owner's wallet is on another network", () => {
+    expect(localAnswer('canton_status', PARTY, 'canton:devnet', 'https://decman.example', false)).toMatchObject({
+      connection: {
+        isConnected: true,
+        isNetworkConnected: false,
+        networkReason: "The owner's wallet is on another network now.",
+      },
+      network: { networkId: 'canton:devnet' },
+    })
+  })
+
   test('refuse an answer too large for the relay', () => {
     expect(() => checkAnswerSize('x'.repeat(MAX_ANSWER_CHARS))).toThrow('more than WalletConnect carries')
     expect(() => checkAnswerSize({ offset: 1 })).not.toThrow()
