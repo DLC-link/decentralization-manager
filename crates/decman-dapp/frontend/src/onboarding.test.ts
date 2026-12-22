@@ -159,6 +159,10 @@ const allocations = (node: FakeParticipant) =>
 
 const reads = (node: FakeParticipant) => node.requests.filter((r) => r.path === '/v2/state/active-contracts').length
 
+/** Whether a wallet request reads the id of the wallet's node. In a poll, only the submission does. */
+const isNodeRead = (params: unknown) =>
+  (params as { resource?: unknown } | undefined)?.resource === '/v2/parties/participant-id'
+
 function expectedRequests(proposal: Proposal) {
   return allocationRequests(
     proposal.proposal,
@@ -962,32 +966,74 @@ describe('hosting', { timeout: 20_000 }, () => {
     expect(hostStep(current(), nodes.bob.participantId, bob)).toBe('submitted')
   })
 
-  test('a wallet that reaches another node than the proposal names submits nothing', async () => {
+  test("the owner's account on another node than the proposal names fails, and the polls wait for Try again", async () => {
     const { bob } = await signedByBoth()
+    const nodeReads = () => wallet.requests.filter((r) => isNodeRead(r.params)).length
     wallet.node = nodes.sv
 
-    expect(await pollLedger(bob)).toBe(
+    expect(await pollLedger(bob)).toBeNull()
+    expect(hostStep(current(), nodes.bob.participantId, bob)).toBe('failed')
+    expect(hostDetail(current(), nodes.bob.participantId)).toBe(
       `Your wallet's node is ${nodes.sv.participantId}, but the proposal names ${nodes.bob.participantId} as your node. Use the wallet account you signed with.`,
     )
+    // The next poll does not try again.
+    const reads = nodeReads()
+    expect(await pollLedger(bob)).toBeNull()
+    expect(nodeReads()).toBe(reads)
     expect(allocations(nodes.sv)).toEqual([])
-    expect(hostStep(current(), nodes.bob.participantId, bob)).toBe('waiting')
+
+    // The owner fixes the wallet and tries again.
+    wallet.node = nodes.bob
+    await submitToOwnNode(current(), bob)
+    expect(allocations(nodes.bob)).toHaveLength(1)
+    expect(hostStep(current(), nodes.bob.participantId, bob)).toBe('submitted')
   })
 
-  test('an account switch during the lookup stops the allocation', async () => {
+  test('an account switch during the lookup stops the allocation, and the next poll submits', async () => {
     const { bob, plan } = await signedByBoth()
     // Another tab selects Alice's account while Bob's node looks the party up.
     const handle = nodes.bob.handle.bind(nodes.bob)
+    let switched = false
     vi.spyOn(nodes.bob, 'handle').mockImplementation((method, path, body) => {
-      if (path === `/v2/parties/${encodeURIComponent(plan.partyId)}`) select('alice')
+      if (path === `/v2/parties/${encodeURIComponent(plan.partyId)}` && !switched) {
+        switched = true
+        select('alice')
+      }
       return handle(method, path, body)
     })
 
     await expect(submitToOwnNode(current(), bob)).rejects.toThrow(
-      `Your wallet's node is ${nodes.alice.participantId}, but the proposal names ${nodes.bob.participantId} as your node. Use the wallet account you signed with.`,
+      `Test Wallet has another account selected. ${selectAccountText(bob)}`,
     )
     expect(allocations(nodes.alice)).toEqual([])
     expect(allocations(nodes.bob)).toEqual([])
     expect(hostStep(current(), nodes.bob.participantId, bob)).toBe('waiting')
+
+    select('bob')
+    expect(await pollLedger(bob)).toBeNull()
+    expect(allocations(nodes.bob)).toHaveLength(1)
+    expect(hostStep(current(), nodes.bob.participantId, bob)).toBe('submitted')
+  })
+
+  test('a read that fails during the submission leaves the node waiting, and the next poll submits', async () => {
+    const { bob } = await signedByBoth()
+    const handle = nodes.bob.handle.bind(nodes.bob)
+    let failed = false
+    vi.spyOn(nodes.bob, 'handle').mockImplementation((method, path, body) => {
+      if (path === '/v2/parties/participant-id' && !failed) {
+        failed = true
+        throw new LedgerRefusal(503, { code: 'UNAVAILABLE', cause: 'The participant is busy.' })
+      }
+      return handle(method, path, body)
+    })
+
+    expect(await pollLedger(bob)).toContain('The participant is busy.')
+    expect(allocations(nodes.bob)).toEqual([])
+    expect(hostStep(current(), nodes.bob.participantId, bob)).toBe('waiting')
+
+    expect(await pollLedger(bob)).toBeNull()
+    expect(allocations(nodes.bob)).toHaveLength(1)
+    expect(hostStep(current(), nodes.bob.participantId, bob)).toBe('submitted')
   })
 
   test("a covalidator's stand-in approval waits for the owner's own node", async () => {

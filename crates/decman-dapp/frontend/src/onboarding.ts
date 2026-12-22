@@ -130,15 +130,35 @@ async function checkWalletAccount(owner: Owner, extension: WalletExtension): Pro
   }
 }
 
+const otherNodeText = (reached: string, participant: string, then: string) =>
+  `Your wallet's node is ${reached}, but the proposal names ${participant} as your node. ${then}`
+
 /**
  * Refuses unless the wallet's node is `participant`, the node that the
  * proposal names for the owner. `then` says what the owner can do instead.
  */
 async function checkWalletNode(extension: WalletExtension, participant: string, then: string): Promise<void> {
   const reached = await ledger.participantId(ledger.throughWallet(extension))
-  if (reached !== participant) {
-    throw new Error(`Your wallet's node is ${reached}, but the proposal names ${participant} as your node. ${then}`)
-  }
+  if (reached !== participant) throw new Error(otherNodeText(reached, participant, then))
+}
+
+/**
+ * A submission error that does not go away by itself. The submission
+ * reports it as failed, so that the polls wait for Try again.
+ */
+class LastingError extends Error {}
+
+/**
+ * Refuses unless the wallet reaches the node that the proposal names for
+ * the owner. Another tab may select another account, which reaches its own
+ * node, and select the owner's account again later. That error passes by
+ * itself. The owner's own account on another node is a LastingError.
+ */
+async function checkOwnNode(owner: Owner, extension: WalletExtension, participant: string): Promise<void> {
+  const reached = await ledger.participantId(ledger.throughWallet(extension))
+  if (reached === participant) return
+  await checkWalletAccount(owner, extension)
+  throw new LastingError(otherNodeText(reached, participant, SIGNED_WITH))
 }
 
 /**
@@ -457,10 +477,41 @@ interface Attempt {
 const submitting = new Map<string, Attempt>()
 
 /**
+ * The checks before the allocation: the allocate bodies, the owner's node,
+ * and whether that node already hosts the party. An error that does not go
+ * away by itself is a LastingError. A wallet read that fails, or another
+ * selected account, may pass by itself.
+ */
+async function checkBeforeAllocation(
+  proposal: Proposal,
+  owner: Owner,
+  extension: WalletExtension,
+  participant: string,
+): Promise<{ requests: AllocationRequests; hosted: boolean }> {
+  let requests: AllocationRequests
+  try {
+    requests = requestsOf(proposal)
+  } catch (error) {
+    // The contract's signatures and synchronizer do not change.
+    throw new LastingError(message(error))
+  }
+  await checkOwnNode(owner, extension, participant)
+  const hosted = await hostsParty(ledger.throughWallet(extension), proposal.plan.partyId)
+  // Another tab may have selected another account during the lookup. The
+  // lookup's answer and the allocation must both come from the owner's
+  // account on the owner's node, so both are checked again right here.
+  await checkOwnNode(owner, extension, participant)
+  await checkWalletAccount(owner, extension)
+  return { requests, hosted }
+}
+
+/**
  * Sends every transaction and every owner signature to the owner's node,
  * which is that node's consent to host the party. A node that already hosts
  * the party is skipped, and one that says the party already exists counts as
- * a success. The reads before the allocation have `timeoutMs`. The
+ * a success. A check that fails for good reports the node as failed, so the
+ * polls wait for Try again. Any other error is thrown, and the next poll
+ * tries again. The reads before the allocation have `timeoutMs`. The
  * allocation has no bound, so that two allocations never run at once.
  */
 async function submit(
@@ -478,15 +529,17 @@ async function submit(
   const bound = setTimeout(() => (attempt.expired = true), timeoutMs)
   try {
     const participant = ownParticipant(plan, owner)
-    const requests = requestsOf(proposal)
     const node = ledger.throughWallet(extension)
-    await checkWalletNode(extension, participant, SIGNED_WITH)
-    const hosted = await hostsParty(node, plan.partyId)
-    // Another tab may have selected another account during the lookup. The
-    // lookup's answer and the allocation must both come from the owner's
-    // account on the owner's node, so both are checked again right here.
-    await checkWalletNode(extension, participant, SIGNED_WITH)
-    await checkWalletAccount(owner, extension)
+    let checked: { requests: AllocationRequests; hosted: boolean }
+    try {
+      checked = await checkBeforeAllocation(proposal, owner, extension, participant)
+    } catch (error) {
+      // A later attempt may run now, so an expired one reports nothing.
+      if (!(error instanceof LastingError) || attempt.expired) throw error
+      report(from, proposal, participant, { step: 'failed', detail: error.message })
+      return
+    }
+    const { requests, hosted } = checked
     // A later attempt may run now. This one ends without a word.
     if (attempt.expired) return
     clearTimeout(bound)
@@ -528,9 +581,9 @@ export async function submitToOwnNode(proposal: Proposal, owner: Owner): Promise
  * One poll of this tab. Reads the owner's proposals when the ledger moved.
  * Then, for each complete party, checks the covalidators that this browser
  * knows, and sends the party to the owner's node once. A failed submission
- * waits for Try again. While the wallet has another account selected, the
- * tab does nothing. The submission's reads before the allocation have
- * `timeoutMs`. Returns what the page should say, if anything.
+ * waits for Try again. A read that fails, or another selected account, stops
+ * the submission until the next poll. The submission's reads before the
+ * allocation have `timeoutMs`. Returns what the page should say, if anything.
  */
 export async function pollLedger(owner: Owner, timeoutMs = POLL_TIMEOUT_MS): Promise<string | null> {
   const from = currentLogin()
