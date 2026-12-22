@@ -220,8 +220,10 @@ jobs:
         run: cargo check -p decman-lib --target wasm32-unknown-unknown
       - name: cargo check decman-dapp for wasm32
         run: cargo check -p decman-dapp --target wasm32-unknown-unknown
-      # The dApp's build script runs wasm-pack. wasm-pack then downloads the
-      # wasm-bindgen CLI at the version in Cargo.lock.
+      # The dApp's build script runs wasm-pack. wasm-pack uses the
+      # wasm-bindgen CLI on PATH when its version matches Cargo.lock, and
+      # downloads one without a checksum otherwise. The next step installs
+      # that version with a checked hash.
       - name: Install wasm-pack
         env:
           WASM_PACK_VERSION: 0.15.1
@@ -234,6 +236,25 @@ jobs:
           sudo tar -xzf wasm-pack.tar.gz --strip-components=1 -C /usr/local/bin "${name}/wasm-pack"
           rm wasm-pack.tar.gz
           wasm-pack --version
+      # A wasm-bindgen bump in Cargo.lock fails here, so that wasm-pack never
+      # falls back to its unchecked download. Bump both values with it.
+      - name: Install the wasm-bindgen CLI
+        env:
+          WASM_BINDGEN_VERSION: 0.2.121
+          WASM_BINDGEN_SHA256: 3039f38f65fe237b640cf06a140c919ca8d717ec5012146d145d3f27bb4d6b28
+        run: |
+          locked="$(awk '$0 == "name = \"wasm-bindgen\"" { getline; gsub(/^version = "|"$/, ""); print }' Cargo.lock)"
+          if [ "${locked}" != "${WASM_BINDGEN_VERSION}" ]; then
+            echo "::error::Cargo.lock has wasm-bindgen ${locked:-none}, but CI pins ${WASM_BINDGEN_VERSION}. Update WASM_BINDGEN_VERSION and WASM_BINDGEN_SHA256."
+            exit 1
+          fi
+          name="wasm-bindgen-${WASM_BINDGEN_VERSION}-x86_64-unknown-linux-musl"
+          curl --silent --show-error --fail -L -o wasm-bindgen.tar.gz \
+            "https://github.com/wasm-bindgen/wasm-bindgen/releases/download/${WASM_BINDGEN_VERSION}/${name}.tar.gz"
+          echo "${WASM_BINDGEN_SHA256}  wasm-bindgen.tar.gz" | sha256sum --check -
+          sudo tar -xzf wasm-bindgen.tar.gz --strip-components=1 -C /usr/local/bin "${name}/wasm-bindgen"
+          rm wasm-bindgen.tar.gz
+          wasm-bindgen --version
       - name: Build the dApp frontend
         working-directory: crates/decman-dapp/frontend
         run: |
