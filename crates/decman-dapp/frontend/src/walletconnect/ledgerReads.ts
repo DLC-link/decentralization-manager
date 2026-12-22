@@ -28,6 +28,10 @@ const POST_PATHS: ReadonlySet<string> = new Set([
 // The fields of a read request that name parties.
 const PARTY_LISTS = new Set(['requestingParties', 'actAs', 'readAs', 'parties'])
 
+// The fields of a read request that hold an event format. `filter` is the
+// older name of the same format.
+const EVENT_FORMATS = new Set(['eventFormat', 'includeReassignments', 'filter'])
+
 const isRecord = (value: unknown): value is Record<string, unknown> =>
   typeof value === 'object' && value !== null && !Array.isArray(value)
 
@@ -35,27 +39,57 @@ const isEmpty = (value: unknown) => value === undefined || (isRecord(value) && O
 
 const refuse = (message: string) => new RpcError(RPC_ERROR.unauthorized, message)
 
-/** Collects the parties that a request body names. Returns whether it also reads for any party. */
-function collectParties(value: unknown, found: Set<string>): boolean {
-  if (Array.isArray(value)) return value.reduce<boolean>((any, item) => collectParties(item, found) || any, false)
-  if (!isRecord(value)) return false
-  let anyParty = false
-  for (const [key, field] of Object.entries(value)) {
-    if (key === 'filtersForAnyParty' && field !== null && field !== undefined) anyParty = true
-    if (key === 'filtersByParty' && isRecord(field)) Object.keys(field).forEach((party) => found.add(party))
-    if (PARTY_LISTS.has(key) && Array.isArray(field)) {
-      field.forEach((party) => found.add(typeof party === 'string' ? party : JSON.stringify(party)))
-    }
-    if (key === 'party' && typeof field === 'string') found.add(field)
-    anyParty = collectParties(field, found) || anyParty
+/** What a request body reads: the parties it names, and the parts that name no party. */
+type Scope = {
+  parties: Set<string>
+  /** A part reads for every party on the node. */
+  anyParty: boolean
+  /** An event format names no party, and no filter for any party. */
+  unnamedFormat: boolean
+}
+
+const isSet = (value: unknown) => value !== null && value !== undefined
+
+/** Whether an event format has a filter for a named party or for any party. */
+const hasFilters = (format: Record<string, unknown>) =>
+  (isRecord(format.filtersByParty) && Object.keys(format.filtersByParty).length > 0) || isSet(format.filtersForAnyParty)
+
+/**
+ * Whether a participant authorization format asks for the events of every
+ * party. Canton reads a missing or empty list of parties as every party.
+ */
+const forEveryParty = (format: unknown) =>
+  isSet(format) && !(isRecord(format) && Array.isArray(format.parties) && format.parties.length > 0)
+
+/** Adds what `value`, a part of a request body, reads to `scope`. */
+function collectScope(value: unknown, scope: Scope): void {
+  if (Array.isArray(value)) {
+    value.forEach((item) => collectScope(item, scope))
+    return
   }
-  return anyParty
+  if (!isRecord(value)) return
+  for (const [key, field] of Object.entries(value)) {
+    if (key === 'filtersForAnyParty' && isSet(field)) scope.anyParty = true
+    if (key === 'includeParticipantAuthorizationEvents' && forEveryParty(field)) scope.anyParty = true
+    if (EVENT_FORMATS.has(key) && isRecord(field) && !hasFilters(field)) scope.unnamedFormat = true
+    if (key === 'filtersByParty' && isRecord(field)) Object.keys(field).forEach((party) => scope.parties.add(party))
+    if (PARTY_LISTS.has(key) && Array.isArray(field)) {
+      field.forEach((party) => scope.parties.add(typeof party === 'string' ? party : JSON.stringify(party)))
+    }
+    if (key === 'party' && typeof field === 'string') scope.parties.add(field)
+    collectScope(field, scope)
+  }
 }
 
 /** Throws unless `body` reads as `party` alone. */
 function checkPartyScope(body: object, party: string): void {
-  const found = new Set<string>()
-  if (collectParties(body, found)) throw refuse('A connected dApp cannot read for any party. Name the connected party.')
+  const scope: Scope = { parties: new Set(), anyParty: false, unnamedFormat: false }
+  collectScope(body, scope)
+  const found = scope.parties
+  if (scope.anyParty) throw refuse('A connected dApp cannot read for any party. Name the connected party.')
+  if (scope.unnamedFormat) {
+    throw refuse('An event format in the read names no party. Name the connected party in its filter.')
+  }
   if (found.size === 0) throw refuse('The read names no party. Name the connected party in its filter.')
   const others = [...found].filter((p) => p !== party)
   if (others.length > 0)

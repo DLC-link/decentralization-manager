@@ -196,4 +196,81 @@ describe('ledger reads', () => {
     const empty = { requestMethod: 'get', resource: '/v2/version', query: {}, path: {} }
     expect(readLedgerRequest(empty, PARTY)).toEqual({ method: 'GET', resource: '/v2/version' })
   })
+
+  // Canton reads topology events for every party when the parties list is
+  // empty or missing (ParticipantAuthorizationTopologyFormat), and asks for
+  // ReadAsAnyParty. So this is a read for any party.
+  test.each([
+    ['an empty parties list', { parties: [] }],
+    ['no parties list', {}],
+  ])('refuse a read of topology events for every party (%s) with 4100', (_case, participantAuthorization) => {
+    const body = {
+      beginExclusive: 0,
+      updateFormat: {
+        includeTransactions: { eventFormat: { filtersByParty: { [PARTY]: {} } } },
+        includeTopologyEvents: { includeParticipantAuthorizationEvents: participantAuthorization },
+      },
+    }
+    const error = errorOf(() => readLedgerRequest({ requestMethod: 'post', resource: '/v2/updates', body }, PARTY))
+    expect(error).toMatchObject({ code: RPC_ERROR.unauthorized, message: expect.stringContaining('any party') })
+  })
+
+  // The pointwise update reads take the same update format.
+  const transactionsAnd = (participantAuthorization: unknown) => ({
+    includeTransactions: { eventFormat: { filtersByParty: { [PARTY]: {} } } },
+    includeTopologyEvents: { includeParticipantAuthorizationEvents: participantAuthorization },
+  })
+  test.each([
+    ['/v2/updates/update-by-id', { updateId: 'abc', updateFormat: transactionsAnd({ parties: [] }) }],
+    ['/v2/updates/update-by-offset', { offset: 7, updateFormat: transactionsAnd({}) }],
+  ])('refuse topology events for every party on %s with 4100', (resource, body) => {
+    const error = errorOf(() => readLedgerRequest({ requestMethod: 'post', resource, body }, PARTY))
+    expect(error).toMatchObject({ code: RPC_ERROR.unauthorized, message: expect.stringContaining('any party') })
+  })
+
+  test("allow topology events for the connected party alone, and refuse another party's", () => {
+    const read = (participantAuthorization: unknown) => () => {
+      const body = { updateFormat: transactionsAnd(participantAuthorization) }
+      return readLedgerRequest({ requestMethod: 'post', resource: '/v2/updates', body }, PARTY)
+    }
+
+    expect(read({ parties: [PARTY] })().method).toBe('POST')
+    expect(read(null)().method).toBe('POST')
+    expect(errorOf(read({ parties: [PARTY, OTHER] }))).toMatchObject({
+      code: RPC_ERROR.unauthorized,
+      message: expect.stringContaining(OTHER),
+    })
+  })
+
+  // Canton refuses an event format without filters. The dApp refuses it
+  // first, even when another part of the read names the connected party.
+  const reassignments = (format: object) => ({
+    updateFormat: { ...transactionsAnd(null), includeReassignments: format },
+  })
+  test.each([
+    ['an empty format of reassignments', '/v2/updates', reassignments({})],
+    [
+      'a format of reassignments with no party in it',
+      '/v2/updates',
+      reassignments({ filtersByParty: {}, filtersForAnyParty: null }),
+    ],
+    [
+      'an empty older filter',
+      '/v2/state/active-contracts',
+      { eventFormat: { filtersByParty: { [PARTY]: {} } }, filter: { filtersByParty: {} } },
+    ],
+    [
+      'an empty event format of transactions',
+      '/v2/updates',
+      {
+        updateFormat: {
+          includeTransactions: { eventFormat: {} },
+          includeReassignments: { filtersByParty: { [PARTY]: {} } },
+        },
+      },
+    ],
+  ])('refuse %s with 4100', (_case, resource, body) => {
+    const error = errorOf(() => readLedgerRequest({ requestMethod: 'post', resource, body }, PARTY))
+    expect(error).toMatchObject({ code: RPC_ERROR.unauthorized, message: expect.stringContaining('names no party') })
+  })
 })

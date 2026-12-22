@@ -503,6 +503,23 @@ describe('Gate A: requirement checks', () => {
     }
     expect(node.requests).toEqual([])
   })
+  test("a dApp cannot read every party's topology events on the owner's node", async () => {
+    const topic = await connect()
+    const id = await ask(topic, {
+      requestMethod: 'post',
+      resource: '/v2/updates',
+      body: {
+        beginExclusive: 0,
+        updateFormat: {
+          includeTransactions: { eventFormat: { filtersByParty: { [PARTY]: {} } } },
+          includeTopologyEvents: { includeParticipantAuthorizationEvents: { parties: [] } },
+        },
+      },
+    })
+
+    expect(kit.answerTo(id)).toMatchObject({ error: { code: 4100, message: expect.stringContaining('any party') } })
+    expect(node.requests).toEqual([])
+  })
 })
 
 test('stays off when another tab of the same owner runs WalletConnect', async () => {
