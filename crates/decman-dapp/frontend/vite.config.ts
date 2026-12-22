@@ -25,6 +25,15 @@ const proxy = Object.fromEntries(
   }),
 )
 
+// Canton Coin's registry on the localnet is the Splice scan. The app
+// provider's validator serves it on port 3903, behind its scan proxy. The
+// validator wants the same localnet token as the participants.
+proxy['/registries/localnet'] = {
+  target: 'http://localhost:3903',
+  changeOrigin: true,
+  rewrite: (path: string) => `/api/validator/v0/scan-proxy${path.slice('/registries/localnet'.length)}`,
+}
+
 // Not Vite's default 5173, which another dev server may hold. strictPort
 // fails instead of moving to the next free port, so the URL stays known.
 const PORT = 5182
