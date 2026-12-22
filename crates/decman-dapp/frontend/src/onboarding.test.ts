@@ -659,6 +659,14 @@ describe('deadlines', { timeout: 20_000 }, () => {
 })
 
 describe('background polls', { timeout: 20_000 }, () => {
+  // These tests set up with the real clock, then stop it. The bound only
+  // passes when a test moves the clock, so no test depends on how fast the
+  // machine runs.
+  const TIMED_OUT = "Test Wallet did not answer this tab's reads in time. The tab tries again on its next poll."
+
+  /** Lets the wallet's answers arrive, with the clock stopped, until `check` passes. */
+  const settle = (check: () => void) => vi.waitFor(check, { interval: 0, timeout: 10_000 })
+
   test('a wallet read that does not settle in time does not stop the polls, and its late answer is dropped', async () => {
     const { alice, bob } = await owners()
     await propose(alice, [bob])
@@ -671,28 +679,29 @@ describe('background polls', { timeout: 20_000 }, () => {
       held = true
       return new Promise<void>((resolve) => (release = resolve))
     }
+    vi.useFakeTimers()
     const notices: (string | null)[] = []
     const polls = backgroundPolls(bob, (notice) => notices.push(notice), 200)
 
     polls.run()
-    await vi.waitFor(() => expect(notices).toHaveLength(1))
-    expect(notices[0]).toBe("Test Wallet did not answer this tab's reads in time. The tab tries again on its next poll.")
+    await settle(() => expect(held).toBe(true))
+    await vi.advanceTimersByTimeAsync(199)
+    expect(notices).toEqual([])
+    await vi.advanceTimersByTimeAsync(1)
+    expect(notices).toEqual([TIMED_OUT])
     expect(reads(nodes.bob)).toBe(0)
     polls.run()
-    await vi.waitFor(() => expect(notices).toHaveLength(2))
+    await settle(() => expect(notices).toHaveLength(2))
     expect(notices[1]).toBeNull()
     expect(reads(nodes.bob)).toBe(1)
     expect(proposalsOf(getSnapshot().proposals, bob)).toHaveLength(1)
 
-    // The first poll now ends. Its notice reaches no one.
-    const statuses = () => wallet.requests.filter((request) => request.method === 'status').length
-    const before = statuses()
+    // The first poll now gets its answer and ends. Its notice reaches no one.
     release()
-    await vi.waitFor(() => expect(wallet.answered.filter((method) => method === 'status')).toHaveLength(before))
-    await new Promise((resolve) => setTimeout(resolve, 200))
+    await vi.advanceTimersByTimeAsync(100)
     polls.stop()
 
-    expect(notices).toHaveLength(2)
+    expect(notices).toEqual([TIMED_OUT, null])
   })
 
   test('a submission whose wallet read does not settle in time gives way to the next poll, and never allocates', async () => {
@@ -707,28 +716,27 @@ describe('background polls', { timeout: 20_000 }, () => {
       held = true
       return new Promise<void>((resolve) => (release = resolve))
     }
+    vi.useFakeTimers()
     const notices: (string | null)[] = []
     const polls = backgroundPolls(bob, (notice) => notices.push(notice), 200)
 
     polls.run()
-    await vi.waitFor(() => expect(notices).toHaveLength(1))
+    await settle(() => expect(held).toBe(true))
+    await vi.advanceTimersByTimeAsync(199)
+    expect(notices).toEqual([])
+    await vi.advanceTimersByTimeAsync(1)
+    expect(notices).toEqual([TIMED_OUT])
     expect(allocations(nodes.bob)).toEqual([])
+    // The bound of the first submission has passed too, so the next poll submits again.
     polls.run()
-    await vi.waitFor(() => expect(notices).toHaveLength(2))
+    await settle(() => expect(notices).toHaveLength(2))
     expect(notices[1]).toBeNull()
     expect(allocations(nodes.bob)).toEqual([allocate])
     expect(hostStep(current(), nodes.bob.participantId, bob)).toBe('submitted')
 
-    // The first attempt now gets its answer, and ends without a second allocation.
-    const asked = () => wallet.requests.length
-    const before = asked()
+    // The first submission now gets its answer, and ends without a second allocation.
     release()
-    // It asks the wallet again after the held answer, and then gets every answer.
-    await vi.waitFor(() => {
-      expect(asked()).toBeGreaterThan(before)
-      expect(wallet.answered).toHaveLength(asked())
-    })
-    await new Promise((resolve) => setTimeout(resolve, 200))
+    await vi.advanceTimersByTimeAsync(100)
     polls.stop()
 
     expect(allocations(nodes.bob)).toEqual([allocate])
@@ -740,20 +748,27 @@ describe('background polls', { timeout: 20_000 }, () => {
     await propose(alice, [bob])
     select('bob')
     await pollLedger(bob)
+    let asked = false
     let approve = () => {}
-    wallet.beforeAnswer = (method) =>
-      method === 'signMessage' ? new Promise<void>((resolve) => (approve = resolve)) : undefined
+    wallet.beforeAnswer = (method) => {
+      if (method !== 'signMessage') return undefined
+      asked = true
+      return new Promise<void>((resolve) => (approve = resolve))
+    }
+    vi.useFakeTimers()
     const notices: (string | null)[] = []
     const polls = backgroundPolls(bob, (notice) => notices.push(notice), 200)
 
     const signing = signProposal(current(), bob)
-    await vi.waitFor(() => expect(wallet.requests.at(-1)?.method).toBe('signMessage'))
-    await new Promise((resolve) => setTimeout(resolve, 400))
+    await settle(() => expect(asked).toBe(true))
+    // The owner takes twice the bound to approve. Meanwhile a poll runs.
+    await vi.advanceTimersByTimeAsync(400)
     polls.run()
-    await vi.waitFor(() => expect(notices).toEqual([null]))
+    await settle(() => expect(notices).toEqual([null]))
+    polls.stop()
+    vi.useRealTimers()
     approve()
     await signing
-    polls.stop()
 
     expect(verified()).toEqual(new Set([alice.publicKey, bob.publicKey]))
   })
