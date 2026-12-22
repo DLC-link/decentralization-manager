@@ -3,6 +3,7 @@ import { useState } from 'react'
 import { isValidSignature } from '../checks'
 import { partyHint } from '../format'
 import {
+  allocationWaitsLong,
   approveAsCovalidator,
   closeProposal,
   hasSigned,
@@ -291,7 +292,7 @@ function ProposalCard({
               Withdraw
             </button>
           )}
-          {complete && ownFailed && (
+          {complete && (ownFailed || allocationWaitsLong(proposal)) && (
             <button onClick={() => run(() => submitToOwnNode(proposal, owner))}>Try again on your node</button>
           )}
         </div>

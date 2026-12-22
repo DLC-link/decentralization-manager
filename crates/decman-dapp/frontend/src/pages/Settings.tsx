@@ -1,7 +1,7 @@
 import { useId, useState } from 'react'
 
 import { partyHint } from '../format'
-import { LOCALNET_PARTICIPANTS, LOCALNET_REGISTRY_URL, LOCALNET_TOKEN } from '../localnet'
+import { localnetDefaults } from '../localnet'
 import { addCovalidator, addRegistry, removeRegistry, replaceToken, useCovalidators, useRegistries } from '../settings'
 import { ErrorText, Person, Section, Uid, useAction } from '../ui'
 
@@ -52,15 +52,17 @@ export function Settings() {
 
 function Registries() {
   const registries = useRegistries()
-  const [url, setUrl] = useState(LOCALNET_REGISTRY_URL)
-  const [token, setToken] = useState(LOCALNET_TOKEN)
+  const [defaults] = useState(localnetDefaults)
+  const [url, setUrl] = useState(defaults.registryUrl)
+  const [token, setToken] = useState(defaults.token)
   const [error, run] = useAction()
   return (
     <Section title="Token registries">
       <p className="hint">
         A registry serves the contracts that a transfer of its tokens reads. The dApp asks it for them when a shared
         party sends or accepts tokens. The browser keeps one registry for each instrument admin. Canton Coin's registry
-        is a Splice scan. On the localnet, the default URL reaches it through the app provider's validator.
+        is a Splice scan.
+        {defaults.registryUrl && " On the localnet, the default URL reaches it through the app provider's validator."}
       </p>
       {registries.length > 0 && (
         <table>
@@ -92,7 +94,7 @@ function Registries() {
           <input value={url} onChange={(e) => setUrl(e.target.value)} />
         </label>
         <label>
-          Token, for test networks only (optional, the localnet token by default)
+          Token, for test networks only (optional{defaults.token && ', the localnet token by default'})
           <input type="password" value={token} onChange={(e) => setToken(e.target.value)} autoComplete="off" />
         </label>
         <button onClick={() => run(() => addRegistry(url, token))}>Add registry</button>
@@ -156,8 +158,9 @@ function TokenEditor({ id, onClose }: { id: string; onClose: () => void }) {
 
 function AddCovalidator() {
   const [name, setName] = useState('')
-  const [apiUrl, setApiUrl] = useState(LOCALNET_PARTICIPANTS[2].apiUrl)
-  const [token, setToken] = useState(LOCALNET_TOKEN)
+  const [defaults] = useState(localnetDefaults)
+  const [apiUrl, setApiUrl] = useState(defaults.covalidatorUrl)
+  const [token, setToken] = useState(defaults.token)
   const [error, run] = useAction()
   const listId = useId()
 
@@ -178,7 +181,7 @@ function AddCovalidator() {
           Participant JSON Ledger API URL
           <input value={apiUrl} onChange={(e) => setApiUrl(e.target.value)} list={`${listId}-participants`} />
           <datalist id={`${listId}-participants`}>
-            {LOCALNET_PARTICIPANTS.map((p) => (
+            {defaults.participants.map((p) => (
               <option key={p.apiUrl} value={p.apiUrl}>
                 {p.name}
               </option>
@@ -186,7 +189,7 @@ function AddCovalidator() {
           </datalist>
         </label>
         <label>
-          Token (the localnet token by default)
+          Token{defaults.token && ' (the localnet token by default)'}
           <input type="password" value={token} onChange={(e) => setToken(e.target.value)} autoComplete="off" />
         </label>
         <button onClick={add}>Add covalidator</button>

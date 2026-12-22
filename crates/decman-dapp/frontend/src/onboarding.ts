@@ -14,6 +14,7 @@ import {
   planParty,
   proposalChoiceCommand,
   topologyVersionOfGenerated,
+  type AllocateRefusal,
   type AllocationRequests,
   type LedgerCommand,
   type Onboarding,
@@ -21,7 +22,7 @@ import {
   type PartyProposal,
   type ProposalChoice,
 } from './checks'
-import { shortHex } from './format'
+import { partyHint, shortHex } from './format'
 import * as ledger from './ledger'
 import {
   currentLogin,
@@ -56,6 +57,17 @@ import {
 // participant's own text says what Canton found.
 const NAMESPACE_CONFLICT =
   "These owners' namespace already exists with a different definition, for example another namespace threshold."
+
+// Canton refuses an allocation by a user without the rights, or past its
+// quota, with a redacted PERMISSION_DENIED. Its text names no cause.
+const NOT_PERMITTED =
+  "Your user on your node may not allocate this party. A user without admin rights may allocate only as many parties as the node's max-self-allocated-parties setting allows. Its default is 0. Ask your node's operator for the rights or a higher limit."
+
+/** What the page adds to a refusal's own text, for the refusals that the dApp can explain. */
+const EXPLAINED_REFUSALS: Partial<Record<AllocateRefusal, string>> = {
+  namespaceConflict: NAMESPACE_CONFLICT,
+  notPermitted: NOT_PERMITTED,
+}
 
 /** Shown on every party page, since the dApp reads no topology yet. */
 export const TOPOLOGY_NOTE =
@@ -118,15 +130,35 @@ async function checkWalletAccount(owner: Owner, extension: WalletExtension): Pro
   }
 }
 
+const otherNodeText = (reached: string, participant: string, then: string) =>
+  `Your wallet's node is ${reached}, but the proposal names ${participant} as your node. ${then}`
+
 /**
  * Refuses unless the wallet's node is `participant`, the node that the
  * proposal names for the owner. `then` says what the owner can do instead.
  */
 async function checkWalletNode(extension: WalletExtension, participant: string, then: string): Promise<void> {
   const reached = await ledger.participantId(ledger.throughWallet(extension))
-  if (reached !== participant) {
-    throw new Error(`Your wallet's node is ${reached}, but the proposal names ${participant} as your node. ${then}`)
-  }
+  if (reached !== participant) throw new Error(otherNodeText(reached, participant, then))
+}
+
+/**
+ * A submission error that does not go away by itself. The submission
+ * reports it as failed, so that the polls wait for Try again.
+ */
+class LastingError extends Error {}
+
+/**
+ * Refuses unless the wallet reaches the node that the proposal names for
+ * the owner. Another tab may select another account, which reaches its own
+ * node, and select the owner's account again later. That error passes by
+ * itself. The owner's own account on another node is a LastingError.
+ */
+async function checkOwnNode(owner: Owner, extension: WalletExtension, participant: string): Promise<void> {
+  const reached = await ledger.participantId(ledger.throughWallet(extension))
+  if (reached === participant) return
+  await checkWalletAccount(owner, extension)
+  throw new LastingError(otherNodeText(reached, participant, SIGNED_WITH))
 }
 
 /**
@@ -433,23 +465,81 @@ function requestsOf(proposal: Proposal): AllocationRequests {
  */
 export const POLL_TIMEOUT_MS = 60_000
 
+/**
+ * How long an allocation waits for the owner's wallet before Try again may
+ * send another. The wallet call itself has no bound, since the owner may
+ * take minutes to approve.
+ */
+export const ALLOCATION_WAIT_MS = 5 * 60_000
+
 /** A submission that this tab runs now. */
 interface Attempt {
   /** Its reads before the allocation ran past their bound. */
   expired: boolean
+  /** When it sent the allocation, by this browser's clock. */
+  allocatingSince: number | null
 }
 
 // Submissions that this tab runs now, so that a click and the automatic
 // submission do not send the same bundle at once. An attempt whose reads ran
-// past their bound gives way to the next attempt, and never allocates.
+// past their bound gives way to the next attempt, and never allocates. An
+// allocation that has waited ALLOCATION_WAIT_MS gives way to Try again, but
+// not to a poll, so the owner never gets a second wallet prompt unasked.
 const submitting = new Map<string, Attempt>()
+
+const waitsLong = (attempt: Attempt) =>
+  attempt.allocatingSince !== null && Date.now() - attempt.allocatingSince >= ALLOCATION_WAIT_MS
+
+/** Whether this tab's allocation of the party has waited ALLOCATION_WAIT_MS for the owner's wallet. */
+export function allocationWaitsLong(proposal: Proposal): boolean {
+  const attempt = submitting.get(proposal.plan.partyId)
+  return attempt !== undefined && waitsLong(attempt)
+}
+
+/** The page's notice while an allocation waits long for the wallet. */
+function allocationWaitText(owner: Owner, proposal: Proposal): string {
+  const minutes = ALLOCATION_WAIT_MS / 60_000
+  return `${owner.providerName} has not answered the request to host ${partyHint(proposal.plan.partyId)} on your node for ${minutes} minutes. Approve it in the wallet. If the wallet shows no request, use Try again on your node on the Proposals page.`
+}
+
+/**
+ * The checks before the allocation: the allocate bodies, the owner's node,
+ * and whether that node already hosts the party. An error that does not go
+ * away by itself is a LastingError. A wallet read that fails, or another
+ * selected account, may pass by itself.
+ */
+async function checkBeforeAllocation(
+  proposal: Proposal,
+  owner: Owner,
+  extension: WalletExtension,
+  participant: string,
+): Promise<{ requests: AllocationRequests; hosted: boolean }> {
+  let requests: AllocationRequests
+  try {
+    requests = requestsOf(proposal)
+  } catch (error) {
+    // The contract's signatures and synchronizer do not change.
+    throw new LastingError(message(error))
+  }
+  await checkOwnNode(owner, extension, participant)
+  const hosted = await hostsParty(ledger.throughWallet(extension), proposal.plan.partyId)
+  // Another tab may have selected another account during the lookup. The
+  // lookup's answer and the allocation must both come from the owner's
+  // account on the owner's node, so both are checked again right here.
+  await checkOwnNode(owner, extension, participant)
+  await checkWalletAccount(owner, extension)
+  return { requests, hosted }
+}
 
 /**
  * Sends every transaction and every owner signature to the owner's node,
  * which is that node's consent to host the party. A node that already hosts
  * the party is skipped, and one that says the party already exists counts as
- * a success. The reads before the allocation have `timeoutMs`. The
- * allocation has no bound, so that two allocations never run at once.
+ * a success. A check that fails for good reports the node as failed, so the
+ * polls wait for Try again. Any other error is thrown, and the next poll
+ * tries again. The reads before the allocation have `timeoutMs`. The
+ * allocation has no bound. Once it has waited ALLOCATION_WAIT_MS, a `retry`
+ * may send another while it waits. A late answer still writes its report.
  */
 async function submit(
   from: Login,
@@ -457,24 +547,27 @@ async function submit(
   owner: Owner,
   extension: WalletExtension,
   timeoutMs: number,
+  retry = false,
 ): Promise<void> {
   const { plan } = proposal
   const running = submitting.get(plan.partyId)
-  if (running && !running.expired) return
-  const attempt: Attempt = { expired: false }
+  if (running && !running.expired && !(retry && waitsLong(running))) return
+  const attempt: Attempt = { expired: false, allocatingSince: null }
   submitting.set(plan.partyId, attempt)
   const bound = setTimeout(() => (attempt.expired = true), timeoutMs)
   try {
     const participant = ownParticipant(plan, owner)
-    const requests = requestsOf(proposal)
     const node = ledger.throughWallet(extension)
-    await checkWalletNode(extension, participant, SIGNED_WITH)
-    const hosted = await hostsParty(node, plan.partyId)
-    // Another tab may have selected another account during the lookup. The
-    // lookup's answer and the allocation must both come from the owner's
-    // account on the owner's node, so both are checked again right here.
-    await checkWalletNode(extension, participant, SIGNED_WITH)
-    await checkWalletAccount(owner, extension)
+    let checked: { requests: AllocationRequests; hosted: boolean }
+    try {
+      checked = await checkBeforeAllocation(proposal, owner, extension, participant)
+    } catch (error) {
+      // A later attempt may run now, so an expired one reports nothing.
+      if (!(error instanceof LastingError) || attempt.expired) throw error
+      report(from, proposal, participant, { step: 'failed', detail: error.message })
+      return
+    }
+    const { requests, hosted } = checked
     // A later attempt may run now. This one ends without a word.
     if (attempt.expired) return
     clearTimeout(bound)
@@ -482,6 +575,7 @@ async function submit(
       report(from, proposal, participant, { step: 'hosted', detail: 'Already hosts the party.' })
       return
     }
+    attempt.allocatingSince = Date.now()
     try {
       await ledger.allocateExternalParty(node, requests.allocate)
     } catch (error) {
@@ -492,7 +586,8 @@ async function submit(
         return
       }
       const said = failureText(error)
-      const detail = refusal === 'namespaceConflict' ? `${NAMESPACE_CONFLICT}\nThe participant said: ${said}` : said
+      const explained = EXPLAINED_REFUSALS[refusal]
+      const detail = explained ? `${explained}\nThe participant said: ${said}` : said
       report(from, proposal, participant, { step: 'failed', detail })
       return
     }
@@ -503,21 +598,24 @@ async function submit(
   }
 }
 
-/** Sends the allocation to the owner's node again, after a failed attempt. */
+/**
+ * Sends the allocation to the owner's node again, after a failed attempt or
+ * one that has waited ALLOCATION_WAIT_MS for the wallet.
+ */
 export async function submitToOwnNode(proposal: Proposal, owner: Owner): Promise<void> {
   const from = currentLogin()
   if (!isComplete(proposal)) throw new Error('Every owner must sign first.')
   const { extension } = await ownerWallet(owner, { connect: true })
-  await submit(from, proposal, owner, extension, POLL_TIMEOUT_MS)
+  await submit(from, proposal, owner, extension, POLL_TIMEOUT_MS, true)
 }
 
 /**
  * One poll of this tab. Reads the owner's proposals when the ledger moved.
  * Then, for each complete party, checks the covalidators that this browser
  * knows, and sends the party to the owner's node once. A failed submission
- * waits for Try again. While the wallet has another account selected, the
- * tab does nothing. The submission's reads before the allocation have
- * `timeoutMs`. Returns what the page should say, if anything.
+ * waits for Try again. A read that fails, or another selected account, stops
+ * the submission until the next poll. The submission's reads before the
+ * allocation have `timeoutMs`. Returns what the page should say, if anything.
  */
 export async function pollLedger(owner: Owner, timeoutMs = POLL_TIMEOUT_MS): Promise<string | null> {
   const from = currentLogin()
@@ -540,6 +638,7 @@ export async function pollLedger(owner: Owner, timeoutMs = POLL_TIMEOUT_MS): Pro
       const own = ownParticipant(plan, owner)
       await check(from, proposal, own, node)
       if (hostStep(proposal, own, owner) === 'waiting') await submit(from, proposal, owner, extension, timeoutMs)
+      if (allocationWaitsLong(proposal)) notice ??= allocationWaitText(owner, proposal)
       for (const participant of plan.hosts) {
         const covalidator = roleOf(plan, participant) === 'covalidator' && covalidatorOf(participant)
         if (covalidator) await check(from, proposal, participant, ledger.jsonApi(covalidator))

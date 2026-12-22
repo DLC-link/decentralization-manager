@@ -123,7 +123,7 @@ pub fn topology_version_of_generated_js(response_json: &str) -> Result<u32, JsEr
 }
 
 /// Why a participant refused an allocate body for `party_id`:
-/// `"partyExists"`, `"namespaceConflict"` or `"other"`.
+/// `"partyExists"`, `"namespaceConflict"`, `"notPermitted"` or `"other"`.
 ///
 /// # Errors
 ///
@@ -612,10 +612,12 @@ mod tests {
             "cause": format!("Party {party} already exists on synchronizer global::1220bb"),
         });
         let conflict = json!({ "code": "TOPOLOGY_SERIAL_MISMATCH", "cause": "" });
-        let other = json!({ "code": "PERMISSION_DENIED", "cause": "" });
+        let not_permitted = json!({ "code": "NA", "errorCategory": -1, "grpcCodeValue": 7 });
+        let other = json!({ "code": "INTERNAL", "cause": "" });
         for (answer, name) in [
             (exists, "partyExists"),
             (conflict, "namespaceConflict"),
+            (not_permitted, "notPermitted"),
             (other, "other"),
         ] {
             assert_eq!(

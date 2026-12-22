@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react'
 
 import { partyHint, shortUid } from './format'
+import { useHashRoute } from './hashRoute'
 import { backgroundPolls, hasSigned, isComplete, isExpired, proposalsOf } from './onboarding'
 import { clearProposals, useSnapshot } from './proposalStore'
 import { ConnectedDapps } from './pages/ConnectedDapps'
@@ -21,22 +22,6 @@ import { useWalletConnect, useWalletConnectState } from './walletconnect/useWall
 // While the tab is visible, it checks this often whether the ledger moved,
 // whether its owner's node has a part to take, and whether a host took it.
 const HOSTING_POLL_MS = 5_000
-
-// The page lives in the URL hash, so a reload keeps it: #/signing-info,
-// #/new, #/proposals, #/parties, #/party/<party id> or #/settings.
-function useHashRoute(): [string, (route: string) => void] {
-  const read = () => decodeURIComponent(window.location.hash.replace(/^#\/?/, '')) || 'signing-info'
-  const [route, setRoute] = useState(read)
-  useEffect(() => {
-    const onChange = () => setRoute(read())
-    window.addEventListener('hashchange', onChange)
-    return () => window.removeEventListener('hashchange', onChange)
-  }, [])
-  const navigate = (next: string) => {
-    window.location.hash = `/${encodeURIComponent(next).replace(/%2F/g, '/')}`
-  }
-  return [route, navigate]
-}
 
 /**
  * Reads the owner's proposals and runs the owner's part in every complete

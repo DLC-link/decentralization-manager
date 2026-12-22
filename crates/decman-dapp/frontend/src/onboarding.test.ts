@@ -17,6 +17,8 @@ import {
 } from './checks'
 import { shortHex, toHex } from './format'
 import {
+  ALLOCATION_WAIT_MS,
+  allocationWaitsLong,
   approveAsCovalidator,
   backgroundPolls,
   closeProposal,
@@ -158,6 +160,10 @@ const allocations = (node: FakeParticipant) =>
   node.requests.filter((r) => r.path === '/v2/parties/external/allocate').map((r) => r.body)
 
 const reads = (node: FakeParticipant) => node.requests.filter((r) => r.path === '/v2/state/active-contracts').length
+
+/** Whether a wallet request reads the id of the wallet's node. In a poll, only the submission does. */
+const isNodeRead = (params: unknown) =>
+  (params as { resource?: unknown } | undefined)?.resource === '/v2/parties/participant-id'
 
 function expectedRequests(proposal: Proposal) {
   return allocationRequests(
@@ -743,6 +749,48 @@ describe('background polls', { timeout: 20_000 }, () => {
     expect(hostStep(current(), nodes.bob.participantId, bob)).toBe('submitted')
   })
 
+  test('an allocation that the wallet never answers lets Try again send another after 5 minutes, and a poll never does', async () => {
+    const { bob } = await signedByBoth()
+    const isAllocation = (method: string, params: unknown) =>
+      method === 'ledgerApi' && (params as { resource?: unknown }).resource === '/v2/parties/external/allocate'
+    const sent = () => wallet.requests.filter((r) => isAllocation(r.method, r.params)).length
+    // The wallet never answers the first allocation.
+    let held = false
+    wallet.beforeAnswer = (method, params) => {
+      if (held || !isAllocation(method, params)) return undefined
+      held = true
+      return new Promise<void>(() => {})
+    }
+    // Only the clock is fake, so the wallet's messages still flow.
+    vi.useFakeTimers({ toFake: ['Date'] })
+    const start = Date.now()
+
+    void submitToOwnNode(current(), bob)
+    await settle(() => expect(held).toBe(true))
+    // Until the wait passes 5 minutes, neither a poll nor Try again sends another.
+    vi.setSystemTime(start + ALLOCATION_WAIT_MS - 1)
+    expect(await pollLedger(bob)).toBeNull()
+    await submitToOwnNode(current(), bob)
+    expect(allocationWaitsLong(current())).toBe(false)
+    expect(sent()).toBe(1)
+
+    // Then the page says so, and a poll still sends nothing.
+    vi.setSystemTime(start + ALLOCATION_WAIT_MS)
+    expect(allocationWaitsLong(current())).toBe(true)
+    expect(await pollLedger(bob)).toBe(
+      'Test Wallet has not answered the request to host treasury on your node for 5 minutes. Approve it in the wallet. If the wallet shows no request, use Try again on your node on the Proposals page.',
+    )
+    expect(sent()).toBe(1)
+    expect(hostStep(current(), nodes.bob.participantId, bob)).toBe('waiting')
+
+    // Try again sends a new allocation, which the wallet answers.
+    await submitToOwnNode(current(), bob)
+    expect(sent()).toBe(2)
+    expect(hostStep(current(), nodes.bob.participantId, bob)).toBe('submitted')
+    expect(allocationWaitsLong(current())).toBe(false)
+    expect(await pollLedger(bob)).toBeNull()
+  })
+
   test('an approval that takes longer than the bound still completes, and the polls go on meanwhile', async () => {
     const { alice, bob } = await owners()
     await propose(alice, [bob])
@@ -919,6 +967,35 @@ describe('hosting', { timeout: 20_000 }, () => {
     expect(hostDetail(current(), nodes.bob.participantId)).toBe('Says the party already exists.')
   })
 
+  test("a node that refuses the owner's user the allocation says why, and waits for Try again", async () => {
+    const { bob } = await signedByBoth()
+    // Canton's answer to a user past its quota: a PERMISSION_DENIED with its details redacted.
+    nodes.bob.allocateRefusals.push(
+      new LedgerRefusal(403, {
+        code: 'NA',
+        cause: 'A security-sensitive error has been received',
+        correlationId: null,
+        traceId: '5c7b2f0e8d3a41f69b2c4e1a7d6f8e90',
+        context: {},
+        resources: [],
+        errorCategory: -1,
+        grpcCodeValue: 7,
+        retryInfo: null,
+        definiteAnswer: null,
+      }),
+    )
+
+    expect(await pollLedger(bob)).toBeNull()
+    await pollLedger(bob)
+
+    expect(allocations(nodes.bob)).toHaveLength(1)
+    expect(hostStep(current(), nodes.bob.participantId, bob)).toBe('failed')
+    expect(hostDetail(current(), nodes.bob.participantId)).toBe(
+      "Your user on your node may not allocate this party. A user without admin rights may allocate only as many parties as the node's max-self-allocated-parties setting allows. Its default is 0. Ask your node's operator for the rights or a higher limit.\n" +
+        'The participant said: POST /v2/parties/external/allocate through Test Wallet failed: NA: A security-sensitive error has been received',
+    )
+  })
+
   test('a refused submission waits for Try again', async () => {
     const { bob } = await signedByBoth()
     nodes.bob.allocateRefusals.push(new LedgerRefusal(400, { code: 'INVALID_ARGUMENT', cause: 'No.' }))
@@ -933,32 +1010,74 @@ describe('hosting', { timeout: 20_000 }, () => {
     expect(hostStep(current(), nodes.bob.participantId, bob)).toBe('submitted')
   })
 
-  test('a wallet that reaches another node than the proposal names submits nothing', async () => {
+  test("the owner's account on another node than the proposal names fails, and the polls wait for Try again", async () => {
     const { bob } = await signedByBoth()
+    const nodeReads = () => wallet.requests.filter((r) => isNodeRead(r.params)).length
     wallet.node = nodes.sv
 
-    expect(await pollLedger(bob)).toBe(
+    expect(await pollLedger(bob)).toBeNull()
+    expect(hostStep(current(), nodes.bob.participantId, bob)).toBe('failed')
+    expect(hostDetail(current(), nodes.bob.participantId)).toBe(
       `Your wallet's node is ${nodes.sv.participantId}, but the proposal names ${nodes.bob.participantId} as your node. Use the wallet account you signed with.`,
     )
+    // The next poll does not try again.
+    const reads = nodeReads()
+    expect(await pollLedger(bob)).toBeNull()
+    expect(nodeReads()).toBe(reads)
     expect(allocations(nodes.sv)).toEqual([])
-    expect(hostStep(current(), nodes.bob.participantId, bob)).toBe('waiting')
+
+    // The owner fixes the wallet and tries again.
+    wallet.node = nodes.bob
+    await submitToOwnNode(current(), bob)
+    expect(allocations(nodes.bob)).toHaveLength(1)
+    expect(hostStep(current(), nodes.bob.participantId, bob)).toBe('submitted')
   })
 
-  test('an account switch during the lookup stops the allocation', async () => {
+  test('an account switch during the lookup stops the allocation, and the next poll submits', async () => {
     const { bob, plan } = await signedByBoth()
     // Another tab selects Alice's account while Bob's node looks the party up.
     const handle = nodes.bob.handle.bind(nodes.bob)
+    let switched = false
     vi.spyOn(nodes.bob, 'handle').mockImplementation((method, path, body) => {
-      if (path === `/v2/parties/${encodeURIComponent(plan.partyId)}`) select('alice')
+      if (path === `/v2/parties/${encodeURIComponent(plan.partyId)}` && !switched) {
+        switched = true
+        select('alice')
+      }
       return handle(method, path, body)
     })
 
     await expect(submitToOwnNode(current(), bob)).rejects.toThrow(
-      `Your wallet's node is ${nodes.alice.participantId}, but the proposal names ${nodes.bob.participantId} as your node. Use the wallet account you signed with.`,
+      `Test Wallet has another account selected. ${selectAccountText(bob)}`,
     )
     expect(allocations(nodes.alice)).toEqual([])
     expect(allocations(nodes.bob)).toEqual([])
     expect(hostStep(current(), nodes.bob.participantId, bob)).toBe('waiting')
+
+    select('bob')
+    expect(await pollLedger(bob)).toBeNull()
+    expect(allocations(nodes.bob)).toHaveLength(1)
+    expect(hostStep(current(), nodes.bob.participantId, bob)).toBe('submitted')
+  })
+
+  test('a read that fails during the submission leaves the node waiting, and the next poll submits', async () => {
+    const { bob } = await signedByBoth()
+    const handle = nodes.bob.handle.bind(nodes.bob)
+    let failed = false
+    vi.spyOn(nodes.bob, 'handle').mockImplementation((method, path, body) => {
+      if (path === '/v2/parties/participant-id' && !failed) {
+        failed = true
+        throw new LedgerRefusal(503, { code: 'UNAVAILABLE', cause: 'The participant is busy.' })
+      }
+      return handle(method, path, body)
+    })
+
+    expect(await pollLedger(bob)).toContain('The participant is busy.')
+    expect(allocations(nodes.bob)).toEqual([])
+    expect(hostStep(current(), nodes.bob.participantId, bob)).toBe('waiting')
+
+    expect(await pollLedger(bob)).toBeNull()
+    expect(allocations(nodes.bob)).toHaveLength(1)
+    expect(hostStep(current(), nodes.bob.participantId, bob)).toBe('submitted')
   })
 
   test("a covalidator's stand-in approval waits for the owner's own node", async () => {

@@ -47,6 +47,10 @@ const PROBE_PARTY_HINT: &str = "decman-dapp-format-probe";
 
 const PARTY_TO_PARTICIPANT: &str = "PartyToParticipant";
 
+/// The gRPC status `PERMISSION_DENIED`, as the JSON Ledger API's
+/// `grpcCodeValue` carries it.
+const GRPC_PERMISSION_DENIED: i64 = 7;
+
 /// Canton's names for an Ed25519 key and signature, as the JSON Ledger API
 /// and the signing request contract take them.
 pub(crate) const KEY_FORMAT: &str = "CRYPTO_KEY_FORMAT_DER_X509_SUBJECT_PUBLIC_KEY_INFO";
@@ -109,6 +113,9 @@ pub enum AllocateRefusal {
     /// The owners' shared namespace already has a definition with another
     /// threshold.
     NamespaceConflict,
+    /// The participant's user may not allocate the party: it lacks the
+    /// rights, or its quota of self-allocated parties is used up.
+    NotPermitted,
     /// Any other refusal.
     Other,
 }
@@ -408,6 +415,12 @@ pub fn topology_format_of_generated(response: &Value) -> Result<TopologyFormat, 
 /// and "...", so the phrases are matched with the name and that prefix.
 /// A namespace definition at serial 1 that differs from the existing one
 /// fails with `TOPOLOGY_SERIAL_MISMATCH`, which also arrives as text.
+///
+/// A user without the rights to allocate, or past its quota of
+/// self-allocated parties, gets `PERMISSION_DENIED`. Canton redacts that
+/// error's details, so the JSON Ledger API answers with code "NA", a generic
+/// cause and only the gRPC status: `grpcCodeValue` 7. That status is what
+/// identifies it.
 pub fn allocate_refusal(answer: &Value, party_id: &str) -> AllocateRefusal {
     let text = ["code", "cause"]
         .iter()
@@ -424,6 +437,9 @@ pub fn allocate_refusal(answer: &Value, party_id: &str) -> AllocateRefusal {
         text.contains("already exists on synchronizer") || text.contains("is already allocated");
     if names_the_party && says_it_exists {
         return AllocateRefusal::PartyExists;
+    }
+    if answer.get("grpcCodeValue").and_then(Value::as_i64) == Some(GRPC_PERMISSION_DENIED) {
+        return AllocateRefusal::NotPermitted;
     }
     // Canton's SerialMismatch answer carries only the two serials and no
     // mapping name, so the dApp cannot narrow it to one mapping. The design
@@ -619,17 +635,24 @@ mod tests {
         Ok(())
     }
 
-    /// Canton 3.7's own code, from the Splice 0.10 bundle, parsed these
-    /// transactions at protocol versions 36 and 37 and computed these hashes
-    /// and combined hashes. The vectors pin our bytes and both hash rules.
-    #[test]
-    fn hashes_match_what_canton_computed_for_the_same_transactions() -> Result<(), Error> {
+    /// The party of the hash vectors. Its hosts have whole participant ids,
+    /// which Canton parses.
+    fn hash_vector_plan() -> Result<PartyPlan, Error> {
         let uid = |name: &str, byte: &str| format!("{name}::1220{}", byte.repeat(32));
         let mut proposal = proposal_with(&[1, 2]);
         proposal.owners[0].participant = uid("participant-1", "a1");
         proposal.owners[1].participant = uid("participant-2", "b2");
         proposal.covalidators = vec![uid("participant-3", "c3")];
-        let plan = plan_party(&proposal)?;
+        plan_party(&proposal)
+    }
+
+    /// Canton 3.7's own code, from the Splice 0.10 bundle, parsed these
+    /// transactions at protocol versions 36 and 37 and computed these hashes
+    /// and combined hashes. The vectors pin our bytes and both hash rules.
+    /// `tools/canton-hashes` computes them again.
+    #[test]
+    fn hashes_match_what_canton_computed_for_the_same_transactions() -> Result<(), Error> {
+        let plan = hash_vector_plan()?;
         assert_eq!(
             plan.party_id,
             "treasury::1220c73aa2db7c2ad4a12867f55cdfbf67fc1832983b16677583c014fb39a9bfaa33"
@@ -667,6 +690,34 @@ mod tests {
             assert_eq!(actual, hashes, "{format:?}");
             assert_eq!(onboarding.combined_hash, combined, "{format:?}");
         }
+        Ok(())
+    }
+
+    /// Writes the transactions that the test above hashes, for
+    /// `tools/canton-hashes`: one line per transaction, with its format, its
+    /// mapping and its bytes in hex, in the order of the pinned hashes.
+    #[test]
+    #[ignore = "writes the input of tools/canton-hashes to $HASH_VECTOR_TRANSACTIONS"]
+    fn write_the_hash_vector_transactions() -> Result<(), Box<dyn std::error::Error>> {
+        use std::{env, fmt::Write, fs};
+
+        let path = env::var("HASH_VECTOR_TRANSACTIONS")
+            .map_err(|_| "set HASH_VECTOR_TRANSACTIONS to the file to write")?;
+        let plan = hash_vector_plan()?;
+        let mut lines = String::new();
+        for format in [TopologyFormat::V30, TopologyFormat::V31] {
+            for transaction in onboarding_transactions(&plan, format).transactions {
+                let bytes = STANDARD.decode(&transaction.transaction)?;
+                writeln!(
+                    lines,
+                    "{} {} {}",
+                    format.proto_version(),
+                    transaction.mapping,
+                    hex::encode(bytes)
+                )?;
+            }
+        }
+        fs::write(path, lines)?;
         Ok(())
     }
 
@@ -1238,10 +1289,56 @@ mod tests {
         );
     }
 
+    /// The whole answer of Canton 3.7's JSON Ledger API when the user's quota
+    /// of self-allocated parties is used up. Canton raises
+    /// `AuthorizationChecksErrors.PermissionDenied`, whose category redacts
+    /// the details. The JSON Ledger API decodes the redacted status into code
+    /// "NA", a generic cause, no category, and the gRPC status alone.
+    #[test]
+    fn a_redacted_permission_refusal_is_not_permitted() {
+        let quota = json!({
+            "code": "NA",
+            "cause": "A security-sensitive error has been received",
+            "correlationId": null,
+            "traceId": "5c7b2f0e8d3a41f69b2c4e1a7d6f8e90",
+            "context": {},
+            "resources": [],
+            "errorCategory": -1,
+            "grpcCodeValue": 7,
+            "retryInfo": null,
+            "definiteAnswer": null,
+        });
+        assert_eq!(
+            allocate_refusal(&quota, PARTY),
+            AllocateRefusal::NotPermitted
+        );
+    }
+
+    /// Canton redacts other errors the same way, with another gRPC status.
+    #[test]
+    fn a_redacted_refusal_with_another_status_is_an_other_refusal() {
+        for status in [3, 13, 16] {
+            let answer = json!({
+                "code": "NA",
+                "cause": "A security-sensitive error has been received",
+                "errorCategory": -1,
+                "grpcCodeValue": status,
+            });
+            assert_eq!(
+                allocate_refusal(&answer, PARTY),
+                AllocateRefusal::Other,
+                "{status}"
+            );
+        }
+    }
+
+    /// Only the gRPC status counts, as Canton sends it. A code in the text
+    /// alone is not enough.
     #[test]
     fn any_other_answer_is_an_other_refusal() {
         for answer in [
             json!({ "code": "PERMISSION_DENIED", "cause": "no rights" }),
+            json!({ "code": "NA", "grpcCodeValue": "7" }),
             json!("not an object"),
             json!({}),
         ] {
