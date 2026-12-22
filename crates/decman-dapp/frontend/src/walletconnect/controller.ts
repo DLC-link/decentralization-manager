@@ -560,6 +560,12 @@ export class WalletConnectController {
       await refuse(error instanceof RpcError ? error : new RpcError(RPC_ERROR.invalidParams, message(error)), true)
       return
     }
+    // A wallet that cannot say its network now is asked again at the approval.
+    const network = await this.deps.walletNetwork().catch(() => null)
+    if (network !== null && network !== account.chain) {
+      await refuse(this.wrongNetwork(account.chain, network), true)
+      return
+    }
     const pending: PendingTransaction = {
       id,
       topic,
@@ -637,11 +643,15 @@ export class WalletConnectController {
       this.set({ notice: `The DecMan dApp could not read the network of the owner's wallet. ${message(error)}` })
       throw new RpcError(RPC_ERROR.internal, "The owner's wallet cannot read the ledger now. Try again later.")
     }
-    if (network === chain) return
+    if (network !== chain) throw this.wrongNetwork(chain, network)
+  }
+
+  /** Tells the owner that a request came on a network that the wallet left, and returns the dApp's answer. */
+  private wrongNetwork(chain: string, network: string): RpcError {
     this.set({
       notice: `A connected dApp on ${chain} sent a request, but your wallet is on ${echo(network)}. The DecMan dApp refused it. Switch your wallet back to ${chain}, or connect the dApp again.`,
     })
-    throw new RpcError(RPC_ERROR.chainDisconnected, "The owner's wallet is on another network now. Try again later.")
+    return new RpcError(RPC_ERROR.chainDisconnected, "The owner's wallet is on another network now. Try again later.")
   }
 
   private readonly onRequestExpire = ({ id }: { id: number }): void => {
@@ -676,6 +686,31 @@ export class WalletConnectController {
       throw new Error('This request expired. The dApp no longer waits for it, so nothing was proposed.')
     }
     this.markProposing(id, true)
+    let network: string
+    try {
+      network = await this.deps.walletNetwork()
+    } catch (error) {
+      this.markProposing(id, false)
+      throw new Error(`The DecMan dApp could not read the network of your wallet. ${message(error)}`)
+    }
+    if (network !== tx.chain) {
+      // The proposal would go to the node of another network.
+      this.set({ transactions: this.state.transactions.filter((t) => t.id !== id) })
+      const refusal = this.wrongNetwork(tx.chain, network)
+      await this.respond(tx.topic, tx.id, { error: refusal })
+      this.deps.history.add({
+        dapp: tx.request.dapp,
+        party: tx.request.party,
+        method: tx.method,
+        summary: commandsLine(tx.request.commands),
+        status: 'refused',
+        detail: refusal.message,
+        commandId: tx.request.commandId,
+      })
+      throw new Error(
+        `Your wallet is on ${echo(network)}, but this connection is on ${tx.chain}. Nothing was proposed, and the dApp got a refusal.`,
+      )
+    }
     let proposalId: string
     try {
       proposalId = await this.deps.proposer.propose(tx.request)

@@ -881,6 +881,59 @@ describe('transactions', () => {
     ).toEqual(['expired', 'expired'])
   })
 
+  test('refuses a transaction that arrives after the wallet moves to another network', async () => {
+    const topic = await connect()
+    walletNetwork = 'canton:mainnet'
+    const id = await kit.request(topic, 'canton_prepareSignExecute', { commands: [TRANSFER] })
+
+    expect(kit.answerTo(id)).toMatchObject({
+      error: { code: 4901, message: "The owner's wallet is on another network now. Try again later." },
+    })
+    expect(controller.getState().transactions).toEqual([])
+    expect(controller.getState().notice).toContain('your wallet is on canton:mainnet')
+    expect(history.list()[0]).toMatchObject({ status: 'refused', method: 'canton_prepareSignExecute' })
+    expect(proposer.proposed).toEqual([])
+    expect(kit.sessions()).toHaveLength(1)
+  })
+
+  test('refuses a transaction at the approval when the wallet moved to another network, and proposes nothing', async () => {
+    const topic = await connect()
+    const id = await kit.request(topic, 'canton_prepareSignExecute', { commandId: 'cmd-4', commands: [TRANSFER] })
+    walletNetwork = 'canton:mainnet'
+
+    await expect(controller.approveTransaction(id)).rejects.toThrow('Nothing was proposed')
+
+    expect(proposer.proposed).toEqual([])
+    expect(controller.getState().transactions).toEqual([])
+    expect(kit.answerTo(id)).toMatchObject({
+      error: { code: 4901, message: "The owner's wallet is on another network now. Try again later." },
+    })
+    expect(history.list()[0]).toMatchObject({ status: 'refused', commandId: 'cmd-4' })
+  })
+
+  test("keeps a transaction for review while the wallet's network cannot be read", async () => {
+    const topic = await connect()
+    let locked = true
+    await controller.stop()
+    controller = newController({
+      walletNetwork: async () => {
+        if (locked) throw new Error('Test Wallet is locked.')
+        return walletNetwork
+      },
+    })
+    await controller.start()
+    const id = await kit.request(topic, 'canton_prepareSignExecute', { commands: [TRANSFER] })
+    expect(controller.getState().transactions).toMatchObject([{ id, proposing: false }])
+
+    await expect(controller.approveTransaction(id)).rejects.toThrow('Test Wallet is locked.')
+    expect(controller.getState().transactions).toMatchObject([{ id, proposing: false }])
+    expect(proposer.proposed).toEqual([])
+
+    locked = false
+    await controller.approveTransaction(id)
+    expect(proposer.proposed).toHaveLength(1)
+  })
+
   test('keeps the transaction for review when the transaction path is not wired in', async () => {
     await controller.stop()
     controller = newController({ proposer: NOT_WIRED })
