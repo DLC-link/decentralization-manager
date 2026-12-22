@@ -693,6 +693,15 @@ export class WalletConnectController {
       this.markProposing(id, false)
       throw new Error(`The DecMan dApp could not read the network of your wallet. ${message(error)}`)
     }
+    // The connection can end, or the request expire, while the wallet answers.
+    if (!this.state.transactions.some((t) => t.id === id)) {
+      throw new Error('The connection ended during your review. Nothing was proposed.')
+    }
+    const waits = this.kit?.pendingRequests().some((r) => r.id === id && r.topic === tx.topic) ?? false
+    if (!waits || (tx.expiresAt !== null && Date.now() >= tx.expiresAt)) {
+      this.dropTransaction(tx, 'The request expired during your review.')
+      throw new Error('This request expired. The dApp no longer waits for it, so nothing was proposed.')
+    }
     if (network !== tx.chain) {
       // The proposal would go to the node of another network.
       this.set({ transactions: this.state.transactions.filter((t) => t.id !== id) })

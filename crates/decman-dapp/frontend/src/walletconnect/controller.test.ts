@@ -911,6 +911,31 @@ describe('transactions', () => {
     expect(history.list()[0]).toMatchObject({ status: 'refused', commandId: 'cmd-4' })
   })
 
+  test.each<[string, (topic: string, id: number) => Promise<void>, string]>([
+    ['the dApp ends the connection', (topic) => kit.dappDisconnects(topic), 'The connection ended before your review.'],
+    ['the request expires', (_topic, id) => kit.expireRequest(id), 'The request expired during your review.'],
+  ])('proposes nothing when %s while the wallet reads its network', async (_case, happen, detail) => {
+    let during: (() => Promise<void>) | null = null
+    await controller.stop()
+    controller = newController({
+      walletNetwork: async () => {
+        await during?.()
+        return walletNetwork
+      },
+    })
+    await controller.start()
+    const topic = await connect()
+    const id = await kit.request(topic, 'canton_prepareSignExecute', { commandId: 'cmd-6', commands: [TRANSFER] })
+    during = () => happen(topic, id)
+
+    await expect(controller.approveTransaction(id)).rejects.toThrow(/nothing was proposed/i)
+
+    expect(proposer.proposed).toEqual([])
+    expect(controller.getState().transactions).toEqual([])
+    expect(history.list().map((e) => e.status)).not.toContain('proposed')
+    expect(history.list().find((e) => e.commandId === 'cmd-6')).toMatchObject({ status: 'expired', detail })
+  })
+
   test("keeps a transaction for review while the wallet's network cannot be read", async () => {
     const topic = await connect()
     let locked = true
