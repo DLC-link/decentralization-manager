@@ -188,7 +188,9 @@ export async function replaceToken(id: string, token: string): Promise<void> {
 
 /**
  * Adds a registry after it reports its instrument admin. The browser keeps
- * one registry for each admin.
+ * one registry for each admin. The token is for test networks only, where a
+ * validator's scan proxy serves the registry. The browser stores it as
+ * plain text.
  */
 export async function addRegistry(url: string, token: string): Promise<void> {
   const connection = { url: checkedUrl(url, 'registry URL', '/registries/localnet'), token: checkedToken(token) }

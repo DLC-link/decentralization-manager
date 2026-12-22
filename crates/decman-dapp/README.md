@@ -210,6 +210,12 @@ It cannot change the receiver, the amount or the instrument: the dApp
 builds the transfer itself, and it takes `expectedAdmin` from the party's
 own holdings. Add a registry only from a URL that you trust.
 
+A registry can take a token, for test networks only. On a localnet,
+Canton Coin's registry sits behind a validator's scan proxy, which needs
+that validator's login token. The browser stores the token as plain text,
+like a covalidator's token. Never paste a validator's credential on a real
+network. Use a registry that answers without a token there.
+
 `frontend/src/transactions.ts` holds the entry points for other code:
 
 - `prepareAsParty(owner, partyId, commands, disclosedContracts)` prepares a
