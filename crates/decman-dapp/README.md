@@ -284,8 +284,14 @@ configured. Everything else works, and the build leaves WalletConnect out.
    If the party that you chose leaves your parties, choose a party again.
    Until then, **Approve** stays off, even if that party comes back.
 5. The dApp now lists the party as its account. **Disconnect** ends the
-   connection. A dApp that asks for another namespace as well, such as
-   `eip155`, is refused at once, and the page says why.
+   connection.
+
+A dApp may list another namespace, such as `eip155`, as optional. It then
+gets only the Canton party, and the review names the namespaces that it does
+not get. A dApp that requires another namespace is refused at once with
+WalletConnect's error 5104, and the page says why. Current WalletConnect
+clients send every namespace as optional. Older clients can mark one as
+required.
 
 WalletKit keeps the connections and their keys in this browser's storage, one
 set per owner. Only one tab per owner runs WalletConnect. Another tab of the
@@ -295,15 +301,15 @@ WalletConnect does not start, and the page says why.
 
 ### What a connected dApp can do
 
-| Method                       | What the DecMan dApp does                                     |
-| ---------------------------- | ------------------------------------------------------------- |
-| `canton_status`              | Answers at once: connected, on the connection's network       |
-| `canton_getActiveNetwork`    | Answers at once with the connection's network                 |
-| `canton_listAccounts`        | Answers at once with the party                                |
-| `canton_getPrimaryAccount`   | Answers at once with the party                                |
-| `canton_ledgerApi`           | Sends a read to your node through your wallet, see below      |
-| `canton_prepareSignExecute`  | Waits for your review. This build cannot propose it yet       |
-| `canton_signMessage`         | Refuses: the party has no single key that could sign          |
+| Method                      | What the DecMan dApp does                                                          |
+| --------------------------- | ---------------------------------------------------------------------------------- |
+| `canton_status`             | Answers at once: connected, and whether your wallet is on the connection's network |
+| `canton_getActiveNetwork`   | Answers at once with the connection's network                                      |
+| `canton_listAccounts`       | Answers at once with the party                                                     |
+| `canton_getPrimaryAccount`  | Answers at once with the party                                                     |
+| `canton_ledgerApi`          | Sends a read to your node through your wallet, see below                           |
+| `canton_prepareSignExecute` | Waits for your review. This build cannot propose it yet                            |
+| `canton_signMessage`        | Refuses: the party has no single key that could sign                               |
 
 The party has several keys, so its account has an empty `publicKey`. The
 refusal of `canton_signMessage` also stops the SDK's Sign-In-With-Canton. A
@@ -311,15 +317,29 @@ dApp that signs users in that way cannot log in a party with several owners.
 
 `canton_ledgerApi` takes only reads, and every read must name the connected
 party and no other. A read may hold only the fields that Canton documents for
-it. The DecMan dApp refuses commands, reads for any party, unknown fields and
-query parameters, and it writes each refused read to the dApp history. Your
-wallet sends the read with your rights, and may refuse a read as a party
-other than your own. A connection may have 4 reads running at once.
+it and that the BitSafe wallet takes. The DecMan dApp refuses commands, reads
+for any party and unknown fields, and it writes each refused read to the dApp
+history. Your wallet sends the read with your rights, and may refuse a read
+as a party other than your own. A connection may have 4 reads running at
+once. A read that your wallet does not answer in 30 seconds fails with
+-32603.
+
+The dApp SDK sends the query parameters `limit` and `stream_idle_timeout_ms`
+on the active contracts and updates reads. The DecMan dApp takes them there
+and refuses any other query. It does not send them to your wallet, because
+the wallet refuses a query. It returns at most `limit` items itself. The
+wallet still returns at most 100 items for a read, whatever `limit` asks.
+
+While your wallet is on another network than the connection, the DecMan dApp
+answers reads and transactions with 4901. `canton_status` then says that the
+network is not connected. Switch your wallet back, or connect the dApp
+again.
 
 An answer may have at most 90,000 characters, because the relay refuses
 larger messages. A read of many holdings can pass that limit. The DecMan dApp
 and the BitSafe wallet both refuse paging, so such a read fails with -32603.
-Issue #766, a run with a real dApp, checks whether this matters.
+A dApp can ask for fewer items with `limit`. Issue #766, a run with a real
+dApp, checks whether this matters.
 
 A transaction acts as the connected party only. The DecMan dApp refuses an
 `actAs` or `readAs` that names another party.
