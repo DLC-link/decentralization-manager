@@ -35,6 +35,18 @@ describe('transaction requests', () => {
     expect(() => read({ commands: [CREATE], commandId: '' })).toThrow('commandId')
   })
 
+  test('repeat at most 100 characters of the other parties that a request names', () => {
+    const many = Array.from({ length: 2_000 }, (_, i) => `${OTHER}${i}`)
+    let error: unknown
+    try {
+      read({ commands: [CREATE], actAs: many })
+    } catch (caught) {
+      error = caught
+    }
+    expect(error).toMatchObject({ code: 4100 })
+    expect((error as Error).message.length).toBeLessThan(200)
+  })
+
   test('name the first command in one line', () => {
     const exercise = {
       ExerciseCommand: {

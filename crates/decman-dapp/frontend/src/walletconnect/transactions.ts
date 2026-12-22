@@ -2,7 +2,7 @@
 // review it, the transaction path turns it into a proposal that they sign,
 // and its outcome goes back to the dApp. `TransactionProposer` is the one
 // place where this module meets the transaction path.
-import { RPC_ERROR, RpcError } from './protocol'
+import { RPC_ERROR, RpcError, echo } from './protocol'
 
 /** A transaction that a connected dApp asks the party to submit, as the owners review it. */
 export type TransactionRequest = {
@@ -60,7 +60,7 @@ function strings(value: unknown, field: string): string[] {
 function onlyParty(parties: string[], party: string, field: string): void {
   const others = parties.filter((p) => p !== party)
   if (others.length > 0) {
-    throw new RpcError(RPC_ERROR.unauthorized, `${field} may name only the connected party, not ${others.join(', ')}.`)
+    throw new RpcError(RPC_ERROR.unauthorized, `${field} may name only the connected party, not ${echo(others.join(', '))}.`)
   }
 }
 
