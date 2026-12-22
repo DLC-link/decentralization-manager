@@ -10,7 +10,37 @@ const REQUEST_FRAME = 'SPLICE_WALLET_REQUEST'
 const RESPONSE_FRAME = 'SPLICE_WALLET_RESPONSE'
 const TOPOLOGY_MESSAGE_TYPE = 'canton-topology-transactions'
 const LEDGER_API_METHODS = ['get', 'post']
-const ACTIVE_CONTRACTS = '/v2/state/active-contracts'
+// The reads that the wallet's gateway allows for a shared party
+// (bitsafe-canton-wallet#49).
+const SHARED_PARTY_READS = new Set([
+  '/v2/state/active-contracts',
+  '/v2/updates',
+  '/v2/updates/update-by-id',
+  '/v2/updates/update-by-offset',
+  '/v2/events/events-by-contract-id',
+])
+
+type Format = { filtersByParty?: object } | undefined
+type ReadBody = {
+  eventFormat?: Format
+  updateFormat?: {
+    includeTransactions?: { eventFormat?: Format }
+    includeReassignments?: Format
+    includeTransactionsAndReassignments?: { eventFormat?: Format }
+  }
+}
+
+/** The parties whose filters a read body holds. */
+function partiesOf(body: ReadBody | undefined): string[] {
+  const update = body?.updateFormat
+  const formats = [
+    body?.eventFormat,
+    update?.includeTransactions?.eventFormat,
+    update?.includeReassignments,
+    update?.includeTransactionsAndReassignments?.eventFormat,
+  ]
+  return [...new Set(formats.flatMap((format) => Object.keys(format?.filtersByParty ?? {})))]
+}
 
 // Canton's hash purposes for one topology transaction and for a set of them.
 const TOPOLOGY_TRANSACTION_PURPOSE = 11
@@ -222,12 +252,14 @@ export class FakeWalletExtension {
    * party other than the account's own, outside the key's namespace, whose
    * topology on the node lists the key.
    */
+  /** Whether `party` is a shared party that the wallet's key signs for and the wallet's node hosts. */
   private coOwns(party: string): boolean {
     const namespace = (id: string) => id.split('::')[1]
     return (
       party !== this.account.partyId &&
       namespace(party) !== namespace(this.account.partyId) &&
-      !!this.node?.network.listsKey(party, hex(this.account.publicKey))
+      !!this.node?.network.listsKey(party, hex(this.account.publicKey)) &&
+      !!this.node.network.hosting.get(party)?.includes(this.node.participantId)
     )
   }
 
@@ -243,12 +275,11 @@ export class FakeWalletExtension {
       throw new RpcError(-32602, 'The body is not an object.')
     }
     if (!LEDGER_API_METHODS.includes(requestMethod)) throw new RpcError(4100, 'The wallet does not allow this ledger read.')
-    // The gateway reads for the wallet's own party. A contracts read may
-    // instead name one shared party that the wallet's key signs for.
-    const filters = (body as { eventFormat?: { filtersByParty?: object } } | undefined)?.eventFormat?.filtersByParty
-    const parties = Object.keys(filters ?? {})
+    // The gateway reads for the wallet's own party. A contracts, updates or
+    // events read may instead name one shared party that the wallet co-owns.
+    const parties = partiesOf(body as ReadBody | undefined)
     const own = parties.every((party) => party === this.account.partyId)
-    const shared = resource === ACTIVE_CONTRACTS && parties.length === 1 && this.coOwns(parties[0])
+    const shared = SHARED_PARTY_READS.has(resource) && parties.length === 1 && this.coOwns(parties[0])
     if (!own && !shared) throw new RpcError(4100, 'The wallet does not allow this ledger read.')
     if (!this.node) throw new RpcError(-32603, 'Something went wrong in the wallet.')
     try {

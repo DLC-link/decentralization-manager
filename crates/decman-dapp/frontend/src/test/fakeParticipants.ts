@@ -346,6 +346,8 @@ export class FakeNetwork {
   readonly ledger = new FakeLedger()
   /** Each shared party's signing keys, raw, and how many must sign, as its topology lists them. */
   readonly signing = new Map<string, { keys: Uint8Array<ArrayBuffer>[]; threshold: number }>()
+  /** The participants that host each shared party, as its topology lists them. */
+  readonly hosting = new Map<string, string[]>()
   topologyFormat = 31
   private party: { partyId: string; hosts: string[] } | null = null
   private readonly consents = new Set<string>()
@@ -417,6 +419,7 @@ export class FakeParticipant {
       const filters = (body as { eventFormat: { filtersByParty: object } }).eventFormat.filtersByParty
       return Object.keys(filters).flatMap((party) => this.network.ledger.activeContracts(party))
     }
+    if (method === 'POST' && path === '/v2/updates') return []
     if (method === 'GET' && path.startsWith('/v2/parties/')) {
       const party = decodeURIComponent(path.slice('/v2/parties/'.length))
       return { partyDetails: this.network.isLocal(this.participantId, party) ? [{ party, isLocal: true }] : [] }

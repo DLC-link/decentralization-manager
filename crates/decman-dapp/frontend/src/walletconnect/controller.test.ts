@@ -82,6 +82,16 @@ function contractOf(party: string, contractId: string) {
   return { contractId, createdAt: '2026-01-01T00:00:00Z', argument }
 }
 
+/**
+ * Makes the owner's wallet a co-owner of PARTY, as bitsafe-canton-wallet#49
+ * needs: the party's signing keys list the wallet's key, and the wallet's
+ * node hosts the party.
+ */
+function coOwnParty(): void {
+  node.network.signing.set(PARTY, { keys: [wallet.account.publicKey], threshold: 1 })
+  node.network.hosting.set(PARTY, [node.participantId])
+}
+
 /** A dApp connects with Digital Asset's dApp SDK, and the owner offers PARTY. Returns the session topic. */
 async function connect(): Promise<string> {
   const id = await kit.propose({}, { optionalNamespaces: SDK_NAMESPACES })
@@ -350,10 +360,8 @@ describe('reads', () => {
     expect(controller.getState().notice).toContain('does not allow this ledger read')
   })
 
-  test("reads the party's contracts through the owner's wallet when its key signs for the party", async () => {
-    // The wallet's gateway reads contracts for one shared party whose
-    // signing keys list the wallet's key (bitsafe-canton-wallet#49).
-    node.network.signing.set(PARTY, { keys: [wallet.account.publicKey], threshold: 1 })
+  test("reads the party's contracts through the owner's wallet when the wallet co-owns the party", async () => {
+    coOwnParty()
     const contract = contractOf(PARTY, '00feed')
     node.network.ledger.contracts.push(contract)
     const topic = await connect()
@@ -369,8 +377,35 @@ describe('reads', () => {
     expect(node.requests).toEqual([{ method: 'POST', path: '/v2/state/active-contracts', body }])
   })
 
+  test("reads the party's updates through the owner's wallet when the wallet co-owns the party", async () => {
+    coOwnParty()
+    const topic = await connect()
+    const body = {
+      beginExclusive: 0,
+      updateFormat: { includeTransactions: { eventFormat: { filtersByParty: { [PARTY]: {} } } } },
+    }
+    const id = await kit.request(topic, 'canton_ledgerApi', { requestMethod: 'post', resource: '/v2/updates', body })
+
+    expect(kit.answerTo(id)).toEqual({ id, jsonrpc: '2.0', result: [] })
+    expect(node.requests).toEqual([{ method: 'POST', path: '/v2/updates', body }])
+  })
+
+  test("passes on the wallet's refusal when the wallet's node does not host the party", async () => {
+    coOwnParty()
+    node.network.hosting.set(PARTY, ['other-node::1220ff'])
+    const topic = await connect()
+    const id = await kit.request(topic, 'canton_ledgerApi', {
+      requestMethod: 'post',
+      resource: '/v2/updates',
+      body: { beginExclusive: 0, updateFormat: { includeReassignments: { filtersByParty: { [PARTY]: {} } } } },
+    })
+
+    expect(kit.answerTo(id)).toMatchObject({ error: { code: 4100, message: "The owner's wallet refused the read." } })
+    expect(node.requests).toEqual([])
+  })
+
   test('answers -32603 when the read is too large for the relay', async () => {
-    node.network.signing.set(PARTY, { keys: [wallet.account.publicKey], threshold: 1 })
+    coOwnParty()
     for (let i = 0; i < 200; i++) node.network.ledger.contracts.push(contractOf(PARTY, `00${i.toString(16)}`))
     const topic = await connect()
     const id = await kit.request(topic, 'canton_ledgerApi', {
