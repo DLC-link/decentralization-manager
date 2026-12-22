@@ -40,7 +40,9 @@ const FILTERS: Fields = {
       Empty: {},
       WildcardFilter: { value: { includeCreatedEventBlob: true } },
       InterfaceFilter: { value: { interfaceId: true, includeInterfaceView: true, includeCreatedEventBlob: true } },
-      TemplateFilter: { value: { templateId: true, includeCreatedEventBlob: true } },
+      // Canton does not document includeInterfaceView here. The dApp SDK's
+      // example sends it, and the owner's wallet takes it. It names no party.
+      TemplateFilter: { value: { templateId: true, includeInterfaceView: true, includeCreatedEventBlob: true } },
     },
   }),
 }

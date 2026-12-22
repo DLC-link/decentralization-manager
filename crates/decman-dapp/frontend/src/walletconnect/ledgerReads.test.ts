@@ -376,7 +376,11 @@ describe('documented fields', () => {
           InterfaceFilter: { value: { interfaceId: '#pkg:M:I', includeInterfaceView: true, includeCreatedEventBlob: false } },
         },
       },
-      { identifierFilter: { TemplateFilter: { value: { templateId: '#pkg:M:T', includeCreatedEventBlob: true } } } },
+      {
+        identifierFilter: {
+          TemplateFilter: { value: { templateId: '#pkg:M:T', includeInterfaceView: true, includeCreatedEventBlob: true } },
+        },
+      },
     ],
   }
   const eventFormat = { filtersByParty: { [PARTY]: filters }, filtersForAnyParty: null, verbose: true }
@@ -445,6 +449,43 @@ describe('documented fields', () => {
       code: RPC_ERROR.unauthorized,
       // A refusal repeats at most 100 characters of the dApp's text.
       message: `The DecMan dApp does not forward a read with the field ${place.length > 100 ? `${place.slice(0, 100)}…` : place}.`,
+    })
+  })
+
+  test("forward the dApp SDK ping example's update read, whose template filter has includeInterfaceView", () => {
+    // From the SDK's examples/ping, as its build sends it.
+    const body = {
+      updateId: '1220abcd',
+      updateFormat: {
+        includeTransactions: {
+          eventFormat: {
+            filtersByParty: {
+              [PARTY]: {
+                cumulative: [
+                  {
+                    identifierFilter: {
+                      TemplateFilter: {
+                        value: {
+                          templateId: '#canton-builtin-admin-workflow-ping:Canton.Internal.Ping:Ping',
+                          includeInterfaceView: true,
+                          includeCreatedEventBlob: true,
+                        },
+                      },
+                    },
+                  },
+                ],
+              },
+            },
+            verbose: false,
+          },
+          transactionShape: 'TRANSACTION_SHAPE_ACS_DELTA',
+        },
+      },
+    }
+    expect(readLedgerRequest(post('/v2/updates/update-by-id', body), PARTY)).toEqual({
+      method: 'POST',
+      resource: '/v2/updates/update-by-id',
+      body,
     })
   })
 
