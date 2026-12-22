@@ -46,23 +46,19 @@ const FILTERS: Fields = {
     },
   }),
 }
-// The map's keys are parties. checkPartyScope checks them.
+// The map's keys are parties. checkPartyScope checks them. The lists hold
+// only the fields that the owner's wallet also takes, so a read that passes
+// here does not fail there for a field.
 const EVENT_FORMAT: Fields = { filtersByParty: new MapOf(FILTERS), filtersForAnyParty: FILTERS, verbose: true }
 const TRANSACTION_FORMAT: Fields = { eventFormat: EVENT_FORMAT, transactionShape: true }
 const UPDATE_FORMAT: Fields = {
   includeTransactions: TRANSACTION_FORMAT,
   includeReassignments: EVENT_FORMAT,
   includeTopologyEvents: { includeParticipantAuthorizationEvents: { parties: true } },
-  includeTransactionsAndReassignments: TRANSACTION_FORMAT,
 }
 
 const POST_BODIES: Readonly<Record<string, Fields>> = {
-  '/v2/state/active-contracts': {
-    activeAtOffset: true,
-    eventFormat: EVENT_FORMAT,
-    streamContinuationToken: true,
-    includeIncompleteReassignments: true,
-  },
+  '/v2/state/active-contracts': { activeAtOffset: true, eventFormat: EVENT_FORMAT, streamContinuationToken: true },
   '/v2/updates': { beginExclusive: true, endInclusive: true, updateFormat: UPDATE_FORMAT, descendingOrder: true },
   '/v2/updates/update-by-id': { updateId: true, updateFormat: UPDATE_FORMAT },
   '/v2/updates/update-by-offset': { offset: true, updateFormat: UPDATE_FORMAT },

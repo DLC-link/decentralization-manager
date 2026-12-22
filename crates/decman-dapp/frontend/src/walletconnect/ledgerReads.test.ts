@@ -115,7 +115,7 @@ describe('ledger reads', () => {
       post('/v2/updates', nested),
       post('/v2/updates/update-by-id', {
         updateId: 'abc',
-        updateFormat: { includeTransactionsAndReassignments: { eventFormat: { filtersByParty: { [OTHER]: {} } } } },
+        updateFormat: { includeTransactions: { eventFormat: { filtersByParty: { [OTHER]: {} } } } },
       }),
       post('/v2/updates/update-by-offset', topology([PARTY, OTHER])),
       post('/v2/events/events-by-contract-id', { contractId: '00ab', eventFormat: { filtersByParty: { [OTHER]: {} } } }),
@@ -388,13 +388,9 @@ describe('documented fields', () => {
     includeTransactions: { eventFormat, transactionShape: 'TRANSACTION_SHAPE_ACS_DELTA' },
     includeReassignments: eventFormat,
     includeTopologyEvents: { includeParticipantAuthorizationEvents: { parties: [PARTY] } },
-    includeTransactionsAndReassignments: { eventFormat, transactionShape: 'TRANSACTION_SHAPE_LEDGER_EFFECTS' },
   }
   const FULL: [string, Record<string, unknown>][] = [
-    [
-      '/v2/state/active-contracts',
-      { activeAtOffset: 5, eventFormat, streamContinuationToken: 'abc', includeIncompleteReassignments: true },
-    ],
+    ['/v2/state/active-contracts', { activeAtOffset: 5, eventFormat, streamContinuationToken: 'abc' }],
     ['/v2/updates', { beginExclusive: 0, endInclusive: 9, updateFormat, descendingOrder: true }],
     ['/v2/updates/update-by-id', { updateId: 'abc', updateFormat }],
     ['/v2/updates/update-by-offset', { offset: 3, updateFormat }],
@@ -402,7 +398,7 @@ describe('documented fields', () => {
   ]
   const post = (resource: string, body: unknown) => ({ requestMethod: 'post', resource, body })
 
-  test.each(FULL)('forward POST %s with every field that Canton documents for it', (resource, body) => {
+  test.each(FULL)('forward POST %s with every field that Canton documents for it and the wallet takes', (resource, body) => {
     expect(readLedgerRequest(post(resource, body), PARTY)).toEqual({ method: 'POST', resource, body })
   })
 
@@ -450,6 +446,19 @@ describe('documented fields', () => {
       // A refusal repeats at most 100 characters of the dApp's text.
       message: `The DecMan dApp does not forward a read with the field ${place.length > 100 ? `${place.slice(0, 100)}…` : place}.`,
     })
+  })
+
+  test('refuse with 4100 two documented fields that the owner\'s wallet does not take', () => {
+    const scoped = { eventFormat: { filtersByParty: { [PARTY]: {} } } }
+    const reads: [string, object, string][] = [
+      ['/v2/state/active-contracts', { ...scoped, includeIncompleteReassignments: true }, 'includeIncompleteReassignments'],
+      ['/v2/updates', { beginExclusive: 0, updateFormat: { includeTransactionsAndReassignments: scoped } }, 'includeTransactionsAndReassignments'],
+    ]
+    for (const [resource, body, name] of reads) {
+      const error = errorOf(() => readLedgerRequest(post(resource, body), PARTY))
+      expect(error).toMatchObject({ code: RPC_ERROR.unauthorized, message: expect.stringContaining('does not forward a read with the field') })
+      expect(error.message).toContain(name)
+    }
   })
 
   test("forward the dApp SDK ping example's update read, whose template filter has includeInterfaceView", () => {
