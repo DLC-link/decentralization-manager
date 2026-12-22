@@ -109,6 +109,7 @@ export async function sharedParty(): Promise<{ alice: Owner; bob: Owner }> {
   tab.partyId = plan.partyId
   const { accounts } = tab
   tab.network.signing.set(plan.partyId, { keys: [accounts.alice.publicKey, accounts.bob.publicKey], threshold: 2 })
+  tab.network.hosting.set(plan.partyId, plan.hosts)
   select('alice')
   return { alice, bob }
 }

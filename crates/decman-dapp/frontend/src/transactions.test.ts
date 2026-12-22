@@ -140,6 +140,7 @@ async function sharedParty(): Promise<{ alice: Owner; bob: Owner }> {
   await signProposal(getSnapshot().proposals[0], bob)
   partyId = plan.partyId
   network.signing.set(partyId, { keys: [accounts.alice.publicKey, accounts.bob.publicKey], threshold: 2 })
+  network.hosting.set(partyId, plan.hosts)
   select('alice')
   return { alice, bob }
 }

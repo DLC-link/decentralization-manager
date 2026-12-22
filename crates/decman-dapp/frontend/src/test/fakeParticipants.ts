@@ -460,6 +460,8 @@ export class FakeNetwork {
   readonly ledger = new FakeLedger()
   /** Each shared party's signing keys, raw, and how many must sign, as its topology lists them. */
   readonly signing = new Map<string, { keys: Uint8Array<ArrayBuffer>[]; threshold: number }>()
+  /** The participants that host each shared party, as its topology lists them. */
+  readonly hosting = new Map<string, string[]>()
   readonly prepared = new Map<string, Prepared>()
   /** The transactions that ran, in order, with the key fingerprints that signed. */
   readonly executions: {
@@ -559,6 +561,7 @@ export class FakeParticipant {
         )
       })
     }
+    if (method === 'POST' && path === '/v2/updates') return []
     if (method === 'POST' && path === '/v2/interactive-submission/prepare') return this.prepare(body)
     if (method === 'POST' && path === '/v2/interactive-submission/executeAndWait') return this.execute(body)
     if (method === 'GET' && path.startsWith('/v2/parties/')) {

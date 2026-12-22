@@ -386,6 +386,159 @@ To move Canton Coin as the party:
 keeps in this browser, for every tab. The proposals are contracts on the
 ledger and stay.
 
+## Act as a party's wallet over WalletConnect
+
+To other dApps, the DecMan dApp is the wallet of a party with several owners.
+A dApp connects to it over WalletConnect, takes the party as its account and
+reads the ledger as the party. A dApp can also send transactions. Once the
+transaction path is wired in, the DecMan dApp holds each transaction until
+the owners have signed it. It then tells the dApp the outcome.
+
+**This build cannot propose a dApp's transactions to the owners yet.** No
+transaction that a connected dApp asks for runs. The connection review and
+the **dApp requests** page say so. On that page, **Propose to the owners**
+stays off, and you can only reject a transaction. `proposerFor` in
+`frontend/src/walletconnect/proposerAdapter.ts` is where the transaction path
+plugs in.
+
+### Set the project id
+
+WalletConnect needs a project id from the WalletConnect dashboard,
+<https://dashboard.reown.com>. Create a project there and copy its id. The
+dApp reads it from `VITE_WALLETCONNECT_PROJECT_ID` when it builds or starts:
+
+```sh
+cd crates/decman-dapp/frontend
+VITE_WALLETCONNECT_PROJECT_ID=<your project id> npm run dev
+```
+
+Or put the line `VITE_WALLETCONNECT_PROJECT_ID=<your project id>` in
+`frontend/.env.local`. Git ignores that file. Never commit a project id.
+
+Without a project id, the WalletConnect pages say that WalletConnect is not
+configured. Everything else works, and the build leaves WalletConnect out.
+
+### Connect a dApp
+
+1. Log in, and make sure you have a party: every owner has signed its proposal.
+2. In the other dApp, choose WalletConnect and copy the connection URI. It
+   starts with `wc:`.
+3. On **Connected dApps**, paste the URI and press **Pair**.
+4. Review the request: the dApp's name, URL and icon, what WalletConnect's
+   Verify API says about its domain, the network and the methods it asks for.
+   Choose the party to offer, then press **Approve**, or press **Reject**.
+   The DecMan dApp offers the party only on your wallet's network, because
+   your node hosts the party there. A dApp that does not ask for that
+   network, or that requires another one, is refused at once.
+   If the party that you chose leaves your parties, choose a party again.
+   Until then, **Approve** stays off, even if that party comes back.
+5. The dApp now lists the party as its account. **Disconnect** ends the
+   connection.
+
+A dApp may list another namespace, such as `eip155`, as optional. It then
+gets only the Canton party, and the review names the namespaces that it does
+not get. A dApp that requires another namespace is refused at once with
+WalletConnect's error 5104, and the page says why. Current WalletConnect
+clients send every namespace as optional. Older clients can mark one as
+required.
+
+WalletKit keeps the connections and their keys in this browser's storage, one
+set per owner. Only one tab per owner runs WalletConnect. Another tab of the
+same owner says so. The tab takes a lock through the browser's Web Locks API.
+A browser offers that API only over HTTPS or on localhost. Without it,
+WalletConnect does not start, and the page says why.
+
+### What a connected dApp can do
+
+| Method                      | What the DecMan dApp does                                                          |
+| --------------------------- | ---------------------------------------------------------------------------------- |
+| `canton_status`             | Answers at once: connected, and whether your wallet is on the connection's network |
+| `canton_getActiveNetwork`   | Answers at once with the connection's network                                      |
+| `canton_listAccounts`       | Answers at once with the party                                                     |
+| `canton_getPrimaryAccount`  | Answers at once with the party                                                     |
+| `canton_ledgerApi`          | Sends a read to your node through your wallet, see below                           |
+| `canton_prepareSignExecute` | Waits for your review. This build cannot propose it yet                            |
+| `canton_signMessage`        | Refuses: the party has no single key that could sign                               |
+
+The party has several keys, so its account has an empty `publicKey`. The
+refusal of `canton_signMessage` also stops the SDK's Sign-In-With-Canton. A
+dApp that signs users in that way cannot log in a party with several owners.
+
+`canton_ledgerApi` takes only reads, and every read must name the connected
+party and no other. A read may hold only the fields that Canton documents for
+it and that the BitSafe wallet takes. The DecMan dApp refuses commands, reads
+for any party and unknown fields, and it writes each refused read to the dApp
+history. Your wallet sends the read with your rights, and may refuse a read
+as a party other than your own. A connection may have 4 reads running at
+once. A read that your wallet does not answer in 30 seconds fails with
+-32603.
+
+The dApp SDK sends the query parameters `limit` and `stream_idle_timeout_ms`
+on the active contracts and updates reads. The DecMan dApp takes them there
+and refuses any other query. It does not send them to your wallet, because
+the wallet refuses a query. It returns at most `limit` items itself. The
+wallet still returns at most 100 items for a read, whatever `limit` asks.
+
+While your wallet is on another network than the connection, the DecMan dApp
+answers reads and transactions with 4901. `canton_status` then says that the
+network is not connected. Switch your wallet back, or connect the dApp
+again.
+
+An answer may have at most 90,000 characters, because the relay refuses
+larger messages. A read of many holdings can pass that limit. The DecMan dApp
+and the BitSafe wallet both refuse paging, so such a read fails with -32603.
+A dApp can ask for fewer items with `limit`. Issue #766, a run with a real
+dApp, checks whether this matters.
+
+A transaction acts as the connected party only. The DecMan dApp refuses an
+`actAs` or `readAs` that names another party. Then it waits on **dApp
+requests** for your review. The page shows each command, its template, choice
+and arguments, and how long the dApp waits. **Reject** tells the dApp that
+you rejected it. Once the transaction path is wired in, **Propose to the
+owners** turns the transaction into a proposal that the owners sign. In this
+build, that button stays off and the page says why.
+
+### Outcomes and expiry
+
+The outcomes below need the transaction path. In this build, a dApp's
+transaction ends only when you reject it or when its request expires.
+
+- Once the ledger runs the transaction, the dApp gets the executed
+  transaction with its update id. If an owner rejects the proposal, its
+  proposer withdraws it or its deadline passes, the dApp gets error 4001 with
+  the reason. A failed execution gives error -32603.
+- A WalletConnect request expires 15 minutes after the dApp sends it, unless
+  the dApp sets another time. A request that expires before your review is
+  dropped, and nothing is proposed.
+- Owners may need longer than the dApp waits. When the dApp has stopped
+  waiting, it gets the outcome as a `txChanged` event instead, as long as
+  the connection lasts. On approval it also gets a `pending` event.
+- The DecMan dApp reads an outcome through your wallet's node. So it reads
+  the outcome only while your wallet is on the proposal's network.
+- If the answer does not go out while WalletConnect still holds the request,
+  the DecMan dApp sends it again at its next check, or after a reload. It
+  never offers that transaction for your review again.
+- **dApp history** lists the connections, the refused requests and the
+  transactions with their outcomes, and how the outcome went out. It keeps
+  nothing secret, in this browser's local storage, for you alone. Answered
+  reads are not listed. It keeps about 200 entries. It drops the oldest
+  refused requests first, then the oldest other settled entries. A
+  transaction that waits for the owners, or whose answer is still due, always
+  stays, also when you clear the history.
+
+### Not standardized yet
+
+No standard defines Canton over WalletConnect yet. The DecMan dApp follows
+the convention of Digital Asset's dApp SDK (`@canton-network/dapp-sdk`) and
+its example wallet: the `canton` namespace, chains such as `canton:devnet`,
+the party id URL-encoded in the account, and CIP-103 methods with a
+`canton_` prefix. This namespace is provisional and may change once the
+standard exists.
+
+WalletConnect support uses Reown WalletKit and `@walletconnect/core`, which
+come under the WalletConnect Community License, not an open source license.
+Portions © 2025 Reown, Inc. All Rights Reserved.
+
 ## Layout
 
 - `src/` holds the Rust code. `cargo test -p decman-dapp` runs its tests.
@@ -404,9 +557,13 @@ ledger and stay.
 - `frontend/src/registry.ts` calls a Token Standard registry.
 - `frontend/src/tokenStandard.ts` reads a shared party's holdings and
   proposes its sends and accepts.
+- `frontend/src/walletconnect/` makes the dApp a party's wallet over
+  WalletConnect. `walletKit.ts` is the only file that talks to WalletKit.
+  `walletconnect/transactions.ts` defines `TransactionProposer`, and
+  `proposerAdapter.ts` is where the transaction path plugs in.
 - `frontend/src/pages/` holds one file per page.
-- `npm test` runs the frontend tests in `frontend/src/*.test.ts`. They load
-  the WebAssembly module, so run `npm run build` first. A fake wallet
-  extension, fake participants and a fake ledger of proposal and token
-  contracts in `frontend/src/test/` stand in for real ones. The tests fake a
-  registry's HTTP API.
+- `npm test` runs the frontend tests in `frontend/src/**/*.test.ts` and
+  `*.test.tsx`. They load the WebAssembly module, so run `npm run build`
+  first. A fake wallet extension, fake participants and a fake ledger of
+  proposal and token contracts in `frontend/src/test/` stand in for real
+  ones. The tests fake a registry's HTTP API. The page tests render in jsdom.
