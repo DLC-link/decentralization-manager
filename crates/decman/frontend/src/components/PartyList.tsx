@@ -1,10 +1,6 @@
 import type { ReactNode } from "react";
 import { Box, IconButton, Tooltip, Typography } from "@mui/material";
-import ScienceIcon from "@mui/icons-material/ScienceOutlined";
-import StarIcon from "@mui/icons-material/Star";
-import StarBorderIcon from "@mui/icons-material/StarBorder";
-import VisibilityIcon from "@mui/icons-material/VisibilityOutlined";
-import VisibilityOffIcon from "@mui/icons-material/VisibilityOffOutlined";
+import { HiddenIcon, StarFilledIcon, StarOutlineIcon, TestModeIcon, VisibleIcon } from "./icons";
 import { StatusLabel, StatusMark, type StatusKind } from "./StatusMark";
 import { PartyIdText } from "./PartyIdText";
 import { RowCard } from "./RowCard";
@@ -55,7 +51,7 @@ const AUTH_STATUS: Partial<
   mock: {
     label: "Test",
     title: "Test mode (mock authentication)",
-    mark: <ScienceIcon sx={{ fontSize: 20 }} />,
+    mark: <TestModeIcon sx={{ fontSize: 20 }} />,
   },
   failed: { label: "Failed", title: "Authentication failed", mark: <StatusMark kind="failed" /> },
 };
@@ -204,9 +200,9 @@ export const PartyList = ({
                       }}
                     >
                       {starred ? (
-                        <StarIcon sx={{ fontSize: 18, color: "primary.main" }} />
+                        <StarFilledIcon sx={{ fontSize: 18, color: "primary.main" }} />
                       ) : (
-                        <StarBorderIcon sx={{ fontSize: 18 }} />
+                        <StarOutlineIcon sx={{ fontSize: 18 }} />
                       )}
                     </IconButton>
                   </Tooltip>
@@ -229,9 +225,9 @@ export const PartyList = ({
                       }}
                     >
                       {hidden ? (
-                        <VisibilityOffIcon sx={{ fontSize: 18 }} />
+                        <HiddenIcon sx={{ fontSize: 18 }} />
                       ) : (
-                        <VisibilityIcon sx={{ fontSize: 18 }} />
+                        <VisibleIcon sx={{ fontSize: 18 }} />
                       )}
                     </IconButton>
                   </Tooltip>

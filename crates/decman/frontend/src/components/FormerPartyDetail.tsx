@@ -22,7 +22,7 @@ import {
 import ArrowBackIcon from "@mui/icons-material/ArrowBack";
 import DeleteSweepIcon from "@mui/icons-material/DeleteSweep";
 import ExpandMoreIcon from "@mui/icons-material/ExpandMore";
-import VisibilityOffIcon from "@mui/icons-material/VisibilityOff";
+import { HiddenIcon } from "./icons";
 import { CopyableText } from "./CopyableText";
 import { GovernanceAuditTrail } from "./GovernanceAuditTrail";
 import { StatCard } from "./StatCard";
@@ -319,7 +319,7 @@ export const FormerPartyDetail = ({
                 dismissing ? (
                   <CircularProgress size={16} />
                 ) : (
-                  <VisibilityOffIcon fontSize="small" />
+                  <HiddenIcon fontSize="small" />
                 )
               }
               onClick={handleDismiss}

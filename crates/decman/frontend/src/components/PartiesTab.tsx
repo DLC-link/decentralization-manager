@@ -14,8 +14,7 @@ import {
 import AddIcon from "@mui/icons-material/Add";
 import FilterListIcon from "@mui/icons-material/FilterList";
 import SearchIcon from "@mui/icons-material/Search";
-import VisibilityIcon from "@mui/icons-material/VisibilityOutlined";
-import VisibilityOffIcon from "@mui/icons-material/VisibilityOffOutlined";
+import { HiddenIcon, VisibleIcon } from "./icons";
 import { ADMIN_ACCESS } from "../constants";
 import { participantName } from "../sharedParties";
 import { columnSx } from "../styles";
@@ -199,7 +198,7 @@ export const PartiesTab = ({
                       color={showHidden ? "primary" : "default"}
                       sx={{ mt: "1px" }}
                     >
-                      {showHidden ? <VisibilityIcon /> : <VisibilityOffIcon />}
+                      {showHidden ? <VisibleIcon /> : <HiddenIcon />}
                     </IconButton>
                   </span>
                 </Tooltip>

@@ -10,7 +10,7 @@ import {
   type ChipProps,
 } from "@mui/material";
 import HelpOutlineIcon from "@mui/icons-material/HelpOutlineOutlined";
-import ScienceIcon from "@mui/icons-material/ScienceOutlined";
+import { TestModeIcon } from "./icons";
 import RefreshIcon from "@mui/icons-material/Refresh";
 import SettingsIcon from "@mui/icons-material/Settings";
 import VpnKeyIcon from "@mui/icons-material/VpnKey";
@@ -95,7 +95,7 @@ export const getAuthStatusIcon = (
     case "mock":
       return (
         <Tooltip title="Test mode (mock authentication)">
-          <ScienceIcon fontSize="small" />
+          <TestModeIcon fontSize="small" />
         </Tooltip>
       );
     case "failed":

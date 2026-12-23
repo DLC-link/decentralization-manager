@@ -8,10 +8,7 @@ import {
   Tooltip,
   Typography,
 } from "@mui/material";
-import PeopleIcon from "@mui/icons-material/PeopleAltOutlined";
-import Inventory2Icon from "@mui/icons-material/Inventory2Outlined";
-import NotificationsIcon from "@mui/icons-material/NotificationsNoneOutlined";
-import TuneIcon from "@mui/icons-material/TuneOutlined";
+import { ApprovalsIcon, ConfigurationIcon, PackagesIcon, PartiesIcon } from "./icons";
 import LogoutIcon from "@mui/icons-material/Logout";
 import ChevronLeftIcon from "@mui/icons-material/ChevronLeft";
 import ChevronRightIcon from "@mui/icons-material/ChevronRight";
@@ -43,10 +40,10 @@ interface SidebarProps {
 }
 
 const navItems = [
-  { label: "Parties", icon: <PeopleIcon />, index: 0 },
-  { label: "Packages", icon: <Inventory2Icon />, index: 1 },
-  { label: "Configuration", icon: <TuneIcon />, index: 2 },
-  { label: "Approvals", icon: <NotificationsIcon />, index: 3 },
+  { label: "Parties", icon: <PartiesIcon />, index: 0 },
+  { label: "Packages", icon: <PackagesIcon />, index: 1 },
+  { label: "Configuration", icon: <ConfigurationIcon />, index: 2 },
+  { label: "Approvals", icon: <ApprovalsIcon />, index: 3 },
 ];
 
 // Build stamp shown at the bottom of the expanded sidebar. Prefers the identity

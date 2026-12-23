@@ -14,8 +14,7 @@ import {
 import FilterListIcon from "@mui/icons-material/FilterList";
 import AddIcon from "@mui/icons-material/Add";
 import SearchIcon from "@mui/icons-material/Search";
-import VisibilityIcon from "@mui/icons-material/VisibilityOutlined";
-import VisibilityOffIcon from "@mui/icons-material/VisibilityOffOutlined";
+import { HiddenIcon, VisibleIcon } from "./icons";
 import { Header } from "./Header";
 import { LoadingSkeleton } from "./LoadingSkeleton";
 import { PageHeader } from "./PageHeader";
@@ -205,7 +204,7 @@ export const AppFrame = ({
                     disabled={hiddenCount === 0 && !showHidden}
                     color={showHidden ? "primary" : "default"}
                   >
-                    {showHidden ? <VisibilityIcon /> : <VisibilityOffIcon />}
+                    {showHidden ? <VisibleIcon /> : <HiddenIcon />}
                   </IconButton>
                 </span>
               </Tooltip>
