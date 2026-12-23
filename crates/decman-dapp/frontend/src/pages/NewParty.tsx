@@ -6,7 +6,7 @@ import { createProposal } from '../onboarding'
 import type { Owner } from '../session'
 import { useCovalidators } from '../settings'
 import { checkOtherOwner, parseSigningInfo, type SigningInfo } from '../signingInfo'
-import { ErrorText, Hex, PartyId, Person, Section, Uid, useAction } from '../ui'
+import { ErrorText, Hex, Notice, PartyId, Person, Section, Uid, useAction } from '../ui'
 
 // The Rust side reads thresholds as u32. A whole number in that range always
 // parses, so the form shows the Rust range check rather than a parse error.
@@ -164,9 +164,9 @@ export function NewParty({ owner, onCreated }: { owner: Owner; onCreated: () => 
               onBlur={() => setSigningThreshold(threshold(signingThreshold))}
             />
             {owners.length > 1 && proposal.signingThreshold === owners.length && (
-              <span className="warning">
+              <Notice kind="warning" inline>
                 Every owner must sign each transaction, so one unavailable owner blocks them all.
-              </span>
+              </Notice>
             )}
           </label>
           <label>
@@ -183,16 +183,16 @@ export function NewParty({ owner, onCreated }: { owner: Owner; onCreated: () => 
               follows the signing threshold until you change it.
             </span>
             {owners.length > 1 && proposal.namespaceThreshold === 1 && (
-              <span className="warning">Any single owner can change the owners and the party's keys.</span>
+              <Notice kind="warning" inline>Any single owner can change the owners and the party's keys.</Notice>
             )}
             {owners.length > 1 && proposal.namespaceThreshold === owners.length && (
-              <span className="warning">One lost owner key blocks replacing an owner.</span>
+              <Notice kind="warning" inline>One lost owner key blocks replacing an owner.</Notice>
             )}
             {proposal.namespaceThreshold < proposal.signingThreshold && (
-              <span className="warning">
+              <Notice kind="warning" inline>
                 Owners at the namespace threshold can rewrite the signing keys, so the signing threshold protects no
                 more than this one.
-              </span>
+              </Notice>
             )}
           </label>
           <label>
@@ -210,9 +210,9 @@ export function NewParty({ owner, onCreated }: { owner: Owner; onCreated: () => 
               </span>
             )}
             {hostCount > 1 && proposal.confirmationThreshold === hostCount && (
-              <span className="warning">
+              <Notice kind="warning" inline>
                 Every host must confirm each transaction, so one offline host blocks them all.
-              </span>
+              </Notice>
             )}
           </label>
         </div>
@@ -220,7 +220,7 @@ export function NewParty({ owner, onCreated }: { owner: Owner; onCreated: () => 
       <Section title="Check">
         <p className="hint">The Rust checks run in the browser on every change.</p>
         {'error' in check ? (
-          <p className="error">{check.error}</p>
+          <Notice kind="failed">{check.error}</Notice>
         ) : (
           <dl>
             <dt>Party id</dt>

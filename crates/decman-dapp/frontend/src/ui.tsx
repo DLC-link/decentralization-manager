@@ -18,8 +18,10 @@ export function Uid({ value }: { value: string }) {
   if (namespace === undefined) return <Hex value={value} />
   return (
     <span title={value} className="uid">
-      {name}
-      <span className="muted">::</span>
+      <span>
+        {name}
+        <span className="muted">::</span>
+      </span>
       <Hex value={namespace} />
     </span>
   )
@@ -53,7 +55,7 @@ export function useAction(): [string | null, (action: () => unknown) => Promise<
 }
 
 export function ErrorText({ error }: { error: string | null }) {
-  return error ? <p className="error">{error}</p> : null
+  return error ? <Notice kind="failed">{error}</Notice> : null
 }
 
 export function Section({ title, children }: { title: string; children: ReactNode }) {
@@ -65,34 +67,132 @@ export function Section({ title, children }: { title: string; children: ReactNod
   )
 }
 
+/**
+ * What a status square says. A lime check means success, a red cross a
+ * failure, a yellow exclamation mark a warning and a dash a stop. A solid
+ * square is in progress or done, and an outline is not yet. The shapes differ
+ * too, so colour is never the only sign.
+ */
+export type StatusKind = 'ok' | 'failed' | 'warning' | 'stopped' | 'solid' | 'pending'
+
+const GLYPH: Partial<Record<StatusKind, string>> = {
+  ok: 'M5.5 10.5 8.5 13.5 14.5 7',
+  failed: 'M7 7 13 13 M13 7 7 13',
+  warning: 'M10 5.5 V11 M10 13 V15',
+  stopped: 'M6.5 10 H13.5',
+}
+
+/** A status square. Without a label it is decoration, and the text beside it says the status. */
+export function StatusMark({ kind, label }: { kind: StatusKind; label?: string }) {
+  return (
+    <svg
+      className="mark"
+      viewBox="0 0 20 20"
+      data-status-mark={kind}
+      role={label ? 'img' : undefined}
+      aria-label={label}
+      aria-hidden={label ? undefined : true}
+    >
+      <rect x={1} y={1} width={18} height={18} />
+      {GLYPH[kind] && <path d={GLYPH[kind]} />}
+    </svg>
+  )
+}
+
+/** A status square with its label. */
+export function Status({ kind, children }: { kind: StatusKind; children: ReactNode }) {
+  return (
+    <span className="status">
+      <StatusMark kind={kind} />
+      <span>{children}</span>
+    </span>
+  )
+}
+
+/**
+ * A warning, an error or a stop, after its status square. Inside a label it
+ * is a span, since a label holds no paragraph.
+ */
+export function Notice({ kind, inline, children }: { kind: StatusKind; inline?: boolean; children: ReactNode }) {
+  const Tag = inline ? 'span' : 'p'
+  return (
+    <Tag className="notice">
+      <StatusMark kind={kind} />
+      <span>{children}</span>
+    </Tag>
+  )
+}
+
+type Member = { key: string; name: string; done: boolean }
+
+/**
+ * Signatures or approvals, one square per member, as in the DecMan frontend.
+ * A solid square is a member who has signed or approved, and an outline is
+ * one still to come. A check follows once `threshold` of them have. `verb`
+ * says what they do, such as "signed".
+ */
+export function Confirmations({
+  label,
+  members,
+  threshold,
+  verb,
+}: {
+  label?: string
+  members: Member[]
+  threshold: number
+  verb: string
+}) {
+  const count = members.filter((m) => m.done).length
+  const met = count >= threshold
+  // The members who are in come first, so the squares fill up from the left.
+  const ordered = [...members.filter((m) => m.done), ...members.filter((m) => !m.done)]
+  return (
+    <div className="confirmations">
+      {label && <span className="muted">{label}</span>}
+      <span className="squares">
+        {ordered.map((m) => {
+          const text = m.done ? `${m.name} ${verb}` : `${m.name} has not ${verb}`
+          return (
+            <span key={m.key} title={text}>
+              <StatusMark kind={m.done ? 'solid' : 'pending'} label={text} />
+            </span>
+          )
+        })}
+      </span>
+      <span className="status">
+        {met && <StatusMark kind="ok" />}
+        <span>{met ? `Enough ${verb} (${threshold} of ${threshold})` : `${count} of ${threshold} ${verb}`}</span>
+      </span>
+    </div>
+  )
+}
+
 const ICON_PATHS = {
-  wallet: 'M3 7a2 2 0 0 1 2-2h12v4M3 7v10a2 2 0 0 0 2 2h14V9H5a2 2 0 0 1-2-2Zm13 6h.01',
-  plus: 'M12 5v14M5 12h14',
-  signature: 'M4 20h16M6 16l9.5-9.5a2.1 2.1 0 0 1 3 3L9 19H6v-3Z',
-  party: 'M12 3l8 4v5c0 4.5-3.4 8.3-8 9-4.6-.7-8-4.5-8-9V7l8-4Z',
-  check: 'M5 12.5l4.5 4.5L19 7.5',
-  clock: 'M12 7v5l3 2M21 12a9 9 0 1 1-18 0 9 9 0 0 1 18 0Z',
-  cross: 'M6 6l12 12M18 6L6 18',
-  key: 'M14.5 4a5.5 5.5 0 1 1-4.9 8H8v2H6v2H3v-3.4l6.6-6.6A5.5 5.5 0 0 1 14.5 4Zm1.5 4h.01',
-  gear: 'M4 6h16M4 12h16M4 18h16M9 4v4M15 10v4M7 16v4',
+  wallet: 'M2 6.5H18V17H2Z M3.5 6.5 14.5 3V6.5 M13 11.75H15.5',
+  plus: 'M10 3V17 M3 10H17',
+  signature: 'M4.5 15.5V12.5L13 4 16 7 7.5 15.5Z M2.5 18H17.5',
+  party: 'M4 4H9V9H4Z M13 6H17V10H13Z M2 16V13H11V16 M14 13H18V16',
+  request: 'M5 15V4H15V15 M3 15H17 M8.5 18H11.5',
+  clock: 'M17.5 10A7.5 7.5 0 1 1 2.5 10 7.5 7.5 0 1 1 17.5 10Z M10 5.5V10H13.5',
+  key: 'M2.5 7H8.5V13H2.5Z M8.5 10H17.5 M14.5 10V13 M17.5 10V13',
+  gear: 'M2 6H11 M15 6H18 M11 4H15V8H11Z M2 14H5 M9 14H18 M5 12H9V16H5Z',
 } as const
 
 export type IconName = keyof typeof ICON_PATHS
 
+/** A line icon on a 20px grid with square corners, as in the DecMan frontend. */
 export function Icon({ name }: { name: IconName }) {
   return (
-    <svg className="icon" viewBox="0 0 24 24" aria-hidden="true">
+    <svg className="icon" viewBox="0 0 20 20" aria-hidden="true">
       <path d={ICON_PATHS[name]} />
     </svg>
   )
 }
 
-/** A round badge with a name's first letter, in a color derived from the name. */
+/** A square with a name's first letter. */
 export function Avatar({ name }: { name: string }) {
-  let hue = 0
-  for (const char of name) hue = (hue * 31 + char.charCodeAt(0)) % 360
   return (
-    <span className="avatar" style={{ background: `hsl(${hue} 55% 46%)` }} aria-hidden="true">
+    <span className="avatar" aria-hidden="true">
       {name.trim().charAt(0).toUpperCase() || '?'}
     </span>
   )
@@ -108,23 +208,23 @@ export function Person({ name, title }: { name: string; title?: string }) {
   )
 }
 
-export type Tone = 'ok' | 'warn' | 'error' | 'muted' | 'accent'
-
-export function Badge({ tone, children }: { tone: Tone; children: ReactNode }) {
-  return <span className={`badge ${tone}`}>{children}</span>
+const STEP: Record<'done' | 'current' | 'failed' | 'todo', [StatusKind, string]> = {
+  done: ['ok', 'Done'],
+  current: ['solid', 'Current step'],
+  failed: ['failed', 'Failed'],
+  todo: ['pending', 'Not yet'],
 }
 
-/** Numbered steps. Steps before `current` are done; `failed` marks the current one as failed. */
+/** Steps as squares. Steps before `current` are done; `failed` marks the current one as failed. */
 export function Stepper({ steps, current, failed }: { steps: string[]; current: number; failed?: boolean }) {
   return (
     <ol className="stepper">
       {steps.map((step, index) => {
         const state = index < current ? 'done' : index === current ? (failed ? 'failed' : 'current') : 'todo'
+        const [kind, label] = STEP[state]
         return (
           <li key={step} className={state}>
-            <span className="dot">
-              {state === 'done' ? <Icon name="check" /> : state === 'failed' ? <Icon name="cross" /> : index + 1}
-            </span>
+            <StatusMark kind={kind} label={label} />
             {step}
           </li>
         )

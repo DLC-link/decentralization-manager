@@ -1,23 +1,23 @@
 import { useSyncExternalStore } from 'react'
 
 import { partyHint } from '../format'
-import { Badge, EmptyState, Hex, Section, type Tone } from '../ui'
+import { EmptyState, Hex, Section, Status, type StatusKind } from '../ui'
 import { WalletConnectGate } from '../walletconnect/components'
 import type { HistoryStatus, Reported } from '../walletconnect/history'
 import { useWalletConnectState, type WalletConnect } from '../walletconnect/useWalletConnect'
 
-const STATUS: Record<HistoryStatus, [Tone, string]> = {
+const STATUS: Record<HistoryStatus, [StatusKind, string]> = {
   connected: ['ok', 'Connected'],
-  'connection rejected': ['muted', 'Connection rejected'],
-  'connection refused': ['error', 'Connection refused'],
-  disconnected: ['muted', 'Disconnected'],
-  refused: ['error', 'Refused'],
-  rejected: ['muted', 'Rejected by you'],
-  expired: ['muted', 'Expired'],
-  proposed: ['accent', 'Waiting for the owners'],
+  'connection rejected': ['stopped', 'Connection rejected'],
+  'connection refused': ['failed', 'Connection refused'],
+  disconnected: ['stopped', 'Disconnected'],
+  refused: ['failed', 'Refused'],
+  rejected: ['stopped', 'Rejected by you'],
+  expired: ['stopped', 'Expired'],
+  proposed: ['pending', 'Waiting for the owners'],
   executed: ['ok', 'Executed'],
-  'not executed': ['warn', 'Not executed'],
-  failed: ['error', 'Failed'],
+  'not executed': ['warning', 'Not executed'],
+  failed: ['failed', 'Failed'],
 }
 
 // How the DecMan dApp sent the outcome, as it recorded it. The record does
@@ -66,22 +66,22 @@ function Entries({ wc }: { wc: WalletConnect }) {
           </thead>
           <tbody>
             {entries.map((e) => {
-              const [tone, label] = STATUS[e.status]
+              const [kind, label] = STATUS[e.status]
               return (
                 <tr key={e.id}>
-                  <td className="short">{new Date(e.at).toLocaleString(undefined, WHEN)}</td>
-                  <td className="short" title={e.dapp.url}>
+                  <td data-label="When" className="short">{new Date(e.at).toLocaleString(undefined, WHEN)}</td>
+                  <td data-label="dApp" className="short" title={e.dapp.url}>
                     {e.dapp.name || 'Unnamed dApp'}
                   </td>
-                  <td className="short" title={e.party ?? undefined}>
+                  <td data-label="Party" className="short" title={e.party ?? undefined}>
                     {e.party ? partyHint(e.party) : <span className="muted">none</span>}
                   </td>
-                  <td>
+                  <td data-label="What">
                     {e.summary}
                     {e.method && e.method !== e.summary && <div className="muted">{e.method}</div>}
                   </td>
-                  <td>
-                    <Badge tone={tone}>{label}</Badge>
+                  <td data-label="Outcome">
+                    <Status kind={kind}>{label}</Status>
                     {e.updateId && (
                       <div className="muted">
                         Update <Hex value={e.updateId} />
@@ -89,7 +89,7 @@ function Entries({ wc }: { wc: WalletConnect }) {
                     )}
                     {e.detail && <div className="muted">{e.detail}</div>}
                   </td>
-                  <td className="short" title={e.reported ? REPORTED[e.reported][1] : undefined}>
+                  <td data-label="dApp told" className="short" title={e.reported ? REPORTED[e.reported][1] : undefined}>
                     {e.reported ? REPORTED[e.reported][0] : ''}
                   </td>
                 </tr>

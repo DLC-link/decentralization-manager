@@ -1,7 +1,7 @@
 // Small pieces that the WalletConnect pages share.
-import type { ReactNode } from 'react'
+import { useState, type ReactNode } from 'react'
 
-import { EmptyState } from '../ui'
+import { Avatar, EmptyState, Notice } from '../ui'
 import type { WalletConnectState } from './controller'
 import type { WalletConnect } from './useWalletConnect'
 
@@ -28,46 +28,49 @@ export function WalletConnectGate({
       return <p className="hint">Starting WalletConnect…</p>
     case 'other tab':
       return (
-        <p className="warning">
+        <Notice kind="warning">
           WalletConnect runs in another tab of this browser for this owner, so dApps reach you there. Use that tab, or
           close it and reload this one.
-        </p>
+        </Notice>
       )
     case 'failed':
-      return <p className="error">WalletConnect did not start: {state.error}</p>
+      return <Notice kind="failed">WalletConnect did not start: {state.error}</Notice>
     case 'stopped':
-      return <p className="hint">WalletConnect stopped. Reload the page to start it again.</p>
+      return <Notice kind="stopped">WalletConnect stopped. Reload the page to start it again.</Notice>
     case 'ready':
       return <>{children}</>
   }
 }
 
-/** A dApp's icon, if it has one over HTTPS. The request sends no referrer. An icon that fails to load hides. */
-function DappIcon({ icons }: { icons: string[] }) {
+/**
+ * A dApp's icon, if it has one over HTTPS. The request sends no referrer. Without an icon, or when the icon fails
+ * to load, the first letter of the dApp's name stands in.
+ */
+function DappIcon({ name, icons }: { name: string; icons: string[] }) {
   const icon = icons.find((url) => url.startsWith('https://'))
-  if (!icon) return null
+  const [failed, setFailed] = useState<string | null>(null)
+  if (!icon || failed === icon) return <Avatar name={name} />
   return (
     <img
       className="dapp-icon"
       src={icon}
       alt=""
       referrerPolicy="no-referrer"
-      width={20}
-      height={20}
-      onError={(e) => {
-        e.currentTarget.hidden = true
-      }}
+      width={24}
+      height={24}
+      onError={() => setFailed(icon)}
     />
   )
 }
 
 /** A dApp's name and icon, with its URL below. The dApp names itself, so the URL is what to check. */
 export function DappName({ dapp }: { dapp: { name: string; url: string; icons?: string[] } }) {
+  const name = dapp.name || 'Unnamed dApp'
   return (
     <span className="dapp">
-      <DappIcon icons={dapp.icons ?? []} />
+      <DappIcon name={name} icons={dapp.icons ?? []} />
       <span>
-        <strong>{dapp.name || 'Unnamed dApp'}</strong>
+        <strong>{name}</strong>
         <br />
         <span className="muted">{dapp.url || 'no URL'}</span>
       </span>

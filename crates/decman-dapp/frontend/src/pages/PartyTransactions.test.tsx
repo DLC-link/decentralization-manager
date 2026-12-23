@@ -61,6 +61,21 @@ describe('the transaction request cards', { timeout: 20_000 }, () => {
     expect(buttonNames()).toEqual(['Sign in your wallet', 'Reject'])
   })
 
+  test('each owner is a square, solid once their signature verifies, and a check follows at the threshold', async () => {
+    const { bob } = await proposedTransfer()
+
+    render(<PartyTransactions owner={bob} partyId={tab.partyId} />)
+
+    expect(screen.getByRole('img', { name: 'alice signed' })).toBeTruthy()
+    expect(screen.getByRole('img', { name: 'bob (you) has not signed' })).toBeTruthy()
+    expect(screen.getByText('1 of 2 signed')).toBeTruthy()
+
+    await signAsBob()
+
+    expect(screen.getByRole('img', { name: 'bob (you) signed' })).toBeTruthy()
+    expect(screen.getByText('Enough signed (2 of 2)')).toBeTruthy()
+  })
+
   test("the card's title is the summary, and the proposer's note follows with its label", async () => {
     const { bob } = await proposedTransfer('Pay the March invoice')
 

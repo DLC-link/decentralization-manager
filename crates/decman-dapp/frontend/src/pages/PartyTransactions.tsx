@@ -18,7 +18,7 @@ import {
   withdrawTransaction,
   type TransactionOutcome,
 } from '../transactions'
-import { Badge, EmptyState, ErrorText, Hex, Person, Section, useAction, type Tone } from '../ui'
+import { Confirmations, EmptyState, ErrorText, Hex, Person, Section, Status, useAction, type StatusKind } from '../ui'
 
 /** The requests of `partyId` that `owner` has not signed or rejected and can still sign. */
 export function requestsToSign(transactions: TransactionRequest[], partyId: string, owner: Owner): number {
@@ -32,18 +32,18 @@ export function requestsToSign(transactions: TransactionRequest[], partyId: stri
   ).length
 }
 
-function outcomeBadge(outcome: TransactionOutcome): [Tone, string] {
+function outcomeStatus(outcome: TransactionOutcome): [StatusKind, string] {
   switch (outcome.state) {
     case 'signing':
-      return ['accent', `Signed ${outcome.signed} of ${outcome.threshold}`]
+      return ['pending', `Signed ${outcome.signed} of ${outcome.threshold}`]
     case 'ready':
       return ['ok', 'Ready to run']
     case 'executed':
       return ['ok', outcome.marked ? 'Ran' : 'Ran, not recorded on the request']
     case 'expired':
-      return ['warn', 'Expired']
+      return ['warning', 'Expired']
     case 'gone':
-      return ['muted', 'No longer open']
+      return ['stopped', 'No longer open']
   }
 }
 
@@ -100,11 +100,11 @@ export function PartyTransactions({ owner, partyId }: { owner: Owner; partyId: s
             <tbody>
               {ran.map(([requestId, run]) => (
                 <tr key={requestId}>
-                  <td title={requestId}>{requestText(run.description).summary ?? requestId}</td>
-                  <td>
+                  <td data-label="Request" title={requestId}>{requestText(run.description).summary ?? requestId}</td>
+                  <td data-label="Update id">
                     <Hex value={run.updateId} />
                   </td>
-                  <td>{new Date(run.at).toLocaleString()}</td>
+                  <td data-label="Ran">{new Date(run.at).toLocaleString()}</td>
                 </tr>
               ))}
             </tbody>
@@ -129,7 +129,7 @@ function RequestCard({ request, owner, hosted }: { request: TransactionRequest; 
       }
     })
   const outcome = transactionOutcome(request.requestId)
-  const [tone, label] = outcomeBadge(outcome)
+  const [kind, label] = outcomeStatus(outcome)
   const verified = verifiedSigners(request)
   const open = request.completedBy === null && !isPastDeadline(request)
   const decided = hasSignedTransaction(request, owner) || request.rejections.includes(owner.partyId)
@@ -139,9 +139,7 @@ function RequestCard({ request, owner, hosted }: { request: TransactionRequest; 
     <article className="card">
       <div className="card-head">
         <h3>{summary ?? 'No description'}</h3>
-        <span className="badges">
-          <Badge tone={tone}>{label}</Badge>
-        </span>
+        <Status kind={kind}>{label}</Status>
       </div>
       <p className="hint">
         The dApp does not check this summary{note !== null && ' or the note'} against the transaction. Your wallet shows
@@ -170,6 +168,15 @@ function RequestCard({ request, owner, hosted }: { request: TransactionRequest; 
       <p className="signs">
         <span className="muted">Every owner signs</span> <Hex value={request.hash} />
       </p>
+      <Confirmations
+        members={plan.owners.map((o) => ({
+          key: o.publicKey,
+          name: o.publicKey === owner.publicKey ? `${partyHint(o.partyId)} (you)` : partyHint(o.partyId),
+          done: verified.has(o.publicKey),
+        }))}
+        threshold={request.signingThreshold}
+        verb="signed"
+      />
       <table>
         <thead>
           <tr>
@@ -183,18 +190,18 @@ function RequestCard({ request, owner, hosted }: { request: TransactionRequest; 
             const signature = request.signatures.find((s) => s.publicKey === o.publicKey)
             return (
               <tr key={o.publicKey}>
-                <td>
+                <td data-label="Owner">
                   <Person name={o.publicKey === owner.publicKey ? `${name} (you)` : name} title={o.partyId} />
                 </td>
-                <td>
+                <td data-label="Signature">
                   {request.rejections.includes(o.partyId) ? (
-                    <Badge tone="error">Rejected</Badge>
+                    <Status kind="failed">Rejected</Status>
                   ) : !signature ? (
-                    <Badge tone="muted">Waiting</Badge>
+                    <Status kind="pending">Waiting</Status>
                   ) : verified.has(o.publicKey) ? (
-                    <Badge tone="ok">Verified in the browser</Badge>
+                    <Status kind="ok">Verified in the browser</Status>
                   ) : (
-                    <Badge tone="error">Does not verify</Badge>
+                    <Status kind="failed">Does not verify</Status>
                   )}
                 </td>
               </tr>

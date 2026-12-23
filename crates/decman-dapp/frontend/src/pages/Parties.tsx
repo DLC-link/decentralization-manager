@@ -2,7 +2,7 @@ import { partyHint } from '../format'
 import { TOPOLOGY_NOTE, hostStep, hostedByOwnNode, isComplete, proposalsOf, roleOf } from '../onboarding'
 import { useSnapshot, type Proposal } from '../proposalStore'
 import type { Owner } from '../session'
-import { Avatar, Badge, EmptyState, Hex, PartyId, Person, Section, Uid } from '../ui'
+import { Avatar, EmptyState, Hex, PartyId, Person, Section, Status, Uid } from '../ui'
 import { PartyAssets } from './PartyAssets'
 import { PartyTransactions, requestsToSign } from './PartyTransactions'
 import { HOST_STEP } from './Proposals'
@@ -12,11 +12,11 @@ function useParties(owner: Owner): Proposal[] {
   return proposalsOf(useSnapshot().proposals, owner).filter(isComplete)
 }
 
-function HostingBadge({ party, owner }: { party: Proposal; owner: Owner }) {
+function HostingStatus({ party, owner }: { party: Proposal; owner: Owner }) {
   return hostedByOwnNode(party, owner) ? (
-    <Badge tone="ok">Your node hosts it</Badge>
+    <Status kind="ok">Your node hosts it</Status>
   ) : (
-    <Badge tone="warn">Your node does not host it yet</Badge>
+    <Status kind="warning">Your node does not host it yet</Status>
   )
 }
 
@@ -32,7 +32,7 @@ export function Parties({ owner, onOpenParty }: { owner: Owner; onOpenParty: (pa
         {parties.map((party) => (
           <button key={party.contractId} className="tile" onClick={() => onOpenParty(party.plan.partyId)}>
             <PartyId value={party.plan.partyId} />
-            <HostingBadge party={party} owner={owner} />
+            <HostingStatus party={party} owner={owner} />
             <ToSign count={requestsToSign(transactions, party.plan.partyId, owner)} />
             <span className="avatars">
               {party.plan.owners.map((o) => (
@@ -52,7 +52,7 @@ export function Parties({ owner, onOpenParty }: { owner: Owner; onOpenParty: (pa
 
 function ToSign({ count }: { count: number }) {
   if (count === 0) return null
-  return <Badge tone="accent">{count === 1 ? '1 request to sign' : `${count} requests to sign`}</Badge>
+  return <span className="tag">{count === 1 ? '1 request to sign' : `${count} requests to sign`}</span>
 }
 
 export function PartyDetail({ owner, partyId }: { owner: Owner; partyId: string }) {
@@ -75,9 +75,7 @@ function Overview({ owner, party }: { owner: Owner; party: Proposal }) {
         <h3>
           <PartyId value={plan.partyId} />
         </h3>
-        <span className="badges">
-          <HostingBadge party={party} owner={owner} />
-        </span>
+        <HostingStatus party={party} owner={owner} />
       </div>
       <p className="hint">{TOPOLOGY_NOTE}</p>
       <div className="chips">
@@ -104,13 +102,13 @@ function Overview({ owner, party }: { owner: Owner; party: Proposal }) {
         <tbody>
           {plan.owners.map((o) => (
             <tr key={o.publicKey}>
-              <td>
+              <td data-label="Owner">
                 <Person name={partyHint(o.partyId)} title={o.partyId} />
               </td>
-              <td>
+              <td data-label="Key fingerprint">
                 <Hex value={o.namespace} />
               </td>
-              <td>
+              <td data-label="Node">
                 <Uid value={o.participant} />
               </td>
             </tr>
@@ -130,19 +128,17 @@ function Overview({ owner, party }: { owner: Owner; party: Proposal }) {
         <tbody>
           {plan.hosts.map((participant) => {
             const ownerHost = roleOf(plan, participant) === 'owner'
-            const [tone, label] = HOST_STEP[hostStep(party, participant, owner)]
+            const [kind, label] = HOST_STEP[hostStep(party, participant, owner)]
             return (
               <tr key={participant}>
-                <td>
+                <td data-label="Participant">
                   <Uid value={participant} />
                 </td>
-                <td>
-                  <Badge tone={ownerHost ? 'accent' : 'muted'}>{ownerHost ? 'Owner' : 'Covalidator'}</Badge>
+                <td data-label="Role" className="short">{ownerHost ? 'Owner' : 'Covalidator'}</td>
+                <td data-label="Hosting">
+                  <Status kind={kind}>{label}</Status>
                 </td>
-                <td>
-                  <Badge tone={tone}>{label}</Badge>
-                </td>
-                <td>
+                <td data-label="Hosting approval">
                   {ownerHost
                     ? "Its own consent, sent through an owner's wallet."
                     : "Sent by the dApp. This stands in for the covalidator's DecMan approval."}
