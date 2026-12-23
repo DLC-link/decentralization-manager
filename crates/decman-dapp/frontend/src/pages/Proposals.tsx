@@ -28,6 +28,7 @@ import { useSnapshot, type HostStep, type Proposal } from '../proposalStore'
 import type { Owner } from '../session'
 import { useCovalidators } from '../settings'
 import {
+  Confirmations,
   EmptyState,
   ErrorText,
   Hex,
@@ -79,6 +80,9 @@ export const HOST_STEP: Record<HostStep | 'waiting' | 'unknown', [StatusKind, st
   failed: ['failed', 'Failed'],
   unknown: ['pending', 'Not visible from this browser'],
 }
+
+/** The host steps at which a host has approved hosting the party. */
+const APPROVED: string[] = ['approved', 'submitted', 'hosted']
 
 function statusOf(proposal: Proposal, owner: Owner): [StatusKind, string] {
   if (isInvalid(proposal)) return ['failed', 'Invalid']
@@ -133,7 +137,8 @@ function ProposalCard({
   if (isClosable(proposal)) return <ExpiredCard proposal={proposal} owner={owner} />
   const { plan, onboarding } = proposal
   const signatureOf = (publicKey: string) => proposal.signatures.find((s) => s.publicKey === publicKey)
-  const verified = verifiedOwners(plan, onboarding, proposal.signatures).size
+  const verifiedKeys = verifiedOwners(plan, onboarding, proposal.signatures)
+  const verified = verifiedKeys.size
   const complete = isComplete(proposal)
   const open = proposal.completedBy === null
   const signed = hasSigned(proposal, owner)
@@ -193,6 +198,15 @@ function ProposalCard({
       <p className="signs">
         <span className="muted">Every owner signs</span> <Hex value={onboarding.combinedHash} />
       </p>
+      <Confirmations
+        members={plan.owners.map((o) => ({
+          key: o.publicKey,
+          name: isYou(o, owner) ? `${partyHint(o.partyId)} (you)` : partyHint(o.partyId),
+          done: verifiedKeys.has(o.publicKey),
+        }))}
+        threshold={plan.owners.length}
+        verb="signed"
+      />
       <details>
         <summary>{onboarding.transactions.length} topology transactions</summary>
         <table>
@@ -324,8 +338,21 @@ function HostResults({ proposal, owner, ownNode }: { proposal: Proposal; owner: 
           .map((o) => partyHint(o.partyId))
           .join(', ')
       : (covalidators.find((c) => c.participantId === participant)?.name ?? 'Covalidator')
+  const covalidatorHosts = plan.hosts.filter((h) => roleOf(plan, h) === 'covalidator')
   return (
     <>
+      {covalidatorHosts.length > 0 && (
+        <Confirmations
+          label="Covalidator approvals"
+          members={covalidatorHosts.map((participant) => ({
+            key: participant,
+            name: nameOf(participant),
+            done: APPROVED.includes(hostStep(proposal, participant, owner)),
+          }))}
+          threshold={covalidatorHosts.length}
+          verb="approved"
+        />
+      )}
       <table>
         <thead>
           <tr>

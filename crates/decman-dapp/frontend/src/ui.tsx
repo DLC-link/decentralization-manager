@@ -121,6 +121,50 @@ export function Notice({ kind, inline, children }: { kind: StatusKind; inline?: 
   )
 }
 
+type Member = { key: string; name: string; done: boolean }
+
+/**
+ * Signatures or approvals, one square per member, as in the DecMan frontend.
+ * A solid square is a member who has signed or approved, and an outline is
+ * one still to come. A check follows once `threshold` of them have. `verb`
+ * says what they do, such as "signed".
+ */
+export function Confirmations({
+  label,
+  members,
+  threshold,
+  verb,
+}: {
+  label?: string
+  members: Member[]
+  threshold: number
+  verb: string
+}) {
+  const count = members.filter((m) => m.done).length
+  const met = count >= threshold
+  // The members who are in come first, so the squares fill up from the left.
+  const ordered = [...members.filter((m) => m.done), ...members.filter((m) => !m.done)]
+  return (
+    <div className="confirmations">
+      {label && <span className="muted">{label}</span>}
+      <span className="squares">
+        {ordered.map((m) => {
+          const text = m.done ? `${m.name} ${verb}` : `${m.name} has not ${verb}`
+          return (
+            <span key={m.key} title={text}>
+              <StatusMark kind={m.done ? 'solid' : 'pending'} label={text} />
+            </span>
+          )
+        })}
+      </span>
+      <span className="status">
+        {met && <StatusMark kind="ok" />}
+        <span>{met ? `Enough ${verb} (${threshold} of ${threshold})` : `${count} of ${threshold} ${verb}`}</span>
+      </span>
+    </div>
+  )
+}
+
 const ICON_PATHS = {
   wallet: 'M2 6.5H18V17H2Z M3.5 6.5 14.5 3V6.5 M13 11.75H15.5',
   plus: 'M10 3V17 M3 10H17',

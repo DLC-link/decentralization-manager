@@ -485,6 +485,27 @@ td .status {
   white-space: nowrap;
 }
 
+/* Signatures or approvals: one square per member, and a check once enough are in. */
+.confirmations {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px 12px;
+  align-items: center;
+  margin: 8px 0;
+}
+
+.squares {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 3px;
+}
+
+.squares .mark {
+  display: block;
+  width: 16px;
+  height: 16px;
+}
+
 /* App shell: sidebar, title bar and the page. */
 .app {
   display: grid;

@@ -18,7 +18,7 @@ import {
   withdrawTransaction,
   type TransactionOutcome,
 } from '../transactions'
-import { EmptyState, ErrorText, Hex, Person, Section, Status, useAction, type StatusKind } from '../ui'
+import { Confirmations, EmptyState, ErrorText, Hex, Person, Section, Status, useAction, type StatusKind } from '../ui'
 
 /** The requests of `partyId` that `owner` has not signed or rejected and can still sign. */
 export function requestsToSign(transactions: TransactionRequest[], partyId: string, owner: Owner): number {
@@ -168,6 +168,15 @@ function RequestCard({ request, owner, hosted }: { request: TransactionRequest; 
       <p className="signs">
         <span className="muted">Every owner signs</span> <Hex value={request.hash} />
       </p>
+      <Confirmations
+        members={plan.owners.map((o) => ({
+          key: o.publicKey,
+          name: o.publicKey === owner.publicKey ? `${partyHint(o.partyId)} (you)` : partyHint(o.partyId),
+          done: verified.has(o.publicKey),
+        }))}
+        threshold={request.signingThreshold}
+        verb="signed"
+      />
       <table>
         <thead>
           <tr>
