@@ -268,7 +268,6 @@ const ExecuteForm = ({
         <Button
           onClick={() => onExecute(disclosedContracts)}
           variant="contained"
-          color="success"
           disabled={loading}
         >
           {loading ? <CircularProgress size={20} color="inherit" /> : "Execute"}

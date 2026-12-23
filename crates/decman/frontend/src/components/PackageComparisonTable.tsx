@@ -1,15 +1,11 @@
 import { Typography, Box, Table, TableHead, TableBody, TableRow, TableCell, Tooltip, IconButton } from "@mui/material";
 import SignalWifiOffIcon from "@mui/icons-material/SignalWifiOff";
-import CheckCircleIcon from "@mui/icons-material/CheckCircle";
-import ErrorIcon from "@mui/icons-material/Error";
-import SyncProblemIcon from "@mui/icons-material/SyncProblem";
 import HelpOutlineIcon from "@mui/icons-material/HelpOutlineOutlined";
 import SendIcon from "@mui/icons-material/Send";
 import { ADMIN_ACCESS } from "../constants";
-import { alpha } from "@mui/material/styles";
-import { fault } from "../brand";
+import { StatusMark } from "./StatusMark";
 import { zebraRow, zebraStripe } from "../styles";
-import { compareCell, participantLabel, type CellStatus, type PeerIndex, canDistribute } from "../packageCompare";
+import { compareCell, participantLabel, type PeerIndex, canDistribute } from "../packageCompare";
 import type { ExpectedVersionsResponse, PackageInfo, PeerPackageResult } from "../types";
 import { PEER_COL_WIDTH, VERSION_COL_WIDTH, PACKAGE_MIN_WIDTH } from "./packageColumns";
 import { peerErrorTooltip } from "./peerErrorTooltip";
@@ -24,20 +20,6 @@ const pinnedCellSx = (index: number) => ({
   zIndex: 1,
   backgroundColor: zebraStripe(index),
 });
-
-const statusColor = (status: CellStatus): string => {
-  switch (status) {
-    case "match":
-      return "transparent";
-    case "other_version":
-      return alpha(fault.warning, 0.1);
-    case "missing":
-      return alpha(fault.error, 0.1);
-    case "unknown":
-    case "unreachable":
-      return "transparent";
-  }
-};
 
 interface PackageComparisonTableProps {
   peerIndexes: PeerIndex[];
@@ -208,7 +190,6 @@ const PackageComparisonTable = ({
                     variant="body2"
                     component="span"
                     sx={{
-                      color: want === pkg.version ? "success.main" : "text.secondary",
                       fontWeight: want === pkg.version ? 600 : 400,
                     }}
                   >
@@ -233,14 +214,11 @@ const PackageComparisonTable = ({
                   sx={{
                     py: 1,
                     textAlign: "center",
-                    bgcolor: statusColor(status),
                   }}
                 >
                   {status === "match" && (
                     <Tooltip title="Matches local package" arrow>
-                      <CheckCircleIcon
-                        sx={{ fontSize: 16, color: "success.main" }}
-                      />
+                      <StatusMark kind="ok" size={16} />
                     </Tooltip>
                   )}
                   {status === "other_version" && (
@@ -254,14 +232,13 @@ const PackageComparisonTable = ({
                           display: "inline-flex",
                           alignItems: "center",
                           gap: 0.5,
-                          color: "warning.main",
                           // Shrinks to the peer column so a long
                           // version ends in an ellipsis; the
                           // tooltip carries the full list.
                           maxWidth: "100%",
                         }}
                       >
-                        <SyncProblemIcon sx={{ fontSize: 16, flexShrink: 0 }} />
+                        <StatusMark kind="warning" size={16} />
                         <Typography variant="caption" noWrap sx={{ minWidth: 0 }}>
                           {versions.join(", ")}
                         </Typography>
@@ -273,9 +250,7 @@ const PackageComparisonTable = ({
                       title={`No version of this package is vetted.${missingHint}`}
                       arrow
                     >
-                      <ErrorIcon
-                        sx={{ fontSize: 16, color: "error.main" }}
-                      />
+                      <StatusMark kind="failed" size={16} />
                     </Tooltip>
                   )}
                   {canDistribute(status) && ADMIN_ACCESS && (

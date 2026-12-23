@@ -50,7 +50,7 @@ export const LoginPage = ({ onLogin }: LoginPageProps) => (
         <Typography sx={{ mt: 3, fontSize: { xs: 18, md: 22 }, lineHeight: 1.45 }}>
           No member acts alone. Nothing executes.
         </Typography>
-        <Button variant="contained" color="success" size="large" onClick={onLogin} sx={{ mt: 5, minWidth: 200 }}>
+        <Button variant="contained" size="large" onClick={onLogin} sx={{ mt: 5, minWidth: 200 }}>
           Log in
         </Button>
       </Box>

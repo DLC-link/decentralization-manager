@@ -39,7 +39,7 @@ export const LatencySpark = ({
 }: LatencySparkProps) => {
   const theme = useTheme();
   const stroke = {
-    ok: theme.palette.success.main,
+    ok: theme.palette.text.primary,
     warn: theme.palette.warning.main,
     bad: theme.palette.error.main,
   }[tone];

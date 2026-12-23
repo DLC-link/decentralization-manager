@@ -25,6 +25,7 @@ import { API_BASE, PAGE_SIZE } from "../constants";
 import { getJson } from "../api";
 import { brand } from "../brand";
 import { cardTableSx, zebraRow } from "../styles";
+import { StatusLabel } from "./StatusMark";
 import { CopyableText } from "./CopyableText";
 import { CursorPagination } from "./Pagination";
 import type {
@@ -155,7 +156,7 @@ const eventTypeColor = (
     case "confirm":
       return "info";
     case "execute":
-      return "success";
+      return "primary";
     case "expire":
       return "warning";
     case "cancel":
@@ -577,11 +578,9 @@ export const GovernanceAuditTrail = ({
                         sx={{ py: 1, fontSize: "0.8rem", whiteSpace: "nowrap" }}
                       >
                         {row.metaTone ? (
-                          <Chip
+                          <StatusLabel
+                            kind={row.metaTone === "success" ? "ok" : "failed"}
                             label={row.meta}
-                            size="small"
-                            color={row.metaTone}
-                            variant="outlined"
                           />
                         ) : (
                           row.meta

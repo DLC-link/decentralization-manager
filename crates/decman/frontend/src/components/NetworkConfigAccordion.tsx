@@ -35,7 +35,7 @@ import { StatusDot } from "./StatusDot";
 import { SharedPartiesChip } from "./SharedPartiesChip";
 import { useSharedPartyCounts } from "../usePeerLinks";
 import { workflowKindLabel } from "../workflowSteps";
-import { peerStatusTooltip, peerVersionLabel } from "../peerStatus";
+import { CONNECTION_LABEL, peerStatusTooltip, peerVersionLabel } from "../peerStatus";
 import { cantonIdName } from "../cantonId";
 import { PeersCsvDialog, type PeersCsvMode } from "./PeersCsvDialog";
 import { parsePeersCsv, peerToCsvRow } from "../peerCsv";
@@ -458,7 +458,7 @@ export const NetworkConfigAccordion = ({
             >
               <TableHead>
                 <TableRow>
-                  <TableCell sx={{ py: 1, width: 50 }}>Status</TableCell>
+                  <TableCell sx={{ py: 1, width: 170 }}>Status</TableCell>
                   <TableCell sx={{ py: 1, whiteSpace: "nowrap" }}>Name</TableCell>
                   <TableCell sx={{ py: 1, whiteSpace: "nowrap" }}>Address</TableCell>
                   <TableCell sx={{ py: 1, whiteSpace: "nowrap" }}>Public Key</TableCell>
@@ -531,7 +531,10 @@ export const NetworkConfigAccordion = ({
                     sx={zebraRow(idx)}
                   >
                     <TableCell sx={{ py: 1 }}>
-                      <StatusDot status={st?.status} title={peerStatusTooltip(st, selfWireVersion)} />
+                      <Box sx={{ display: "flex", alignItems: "center", gap: 1, whiteSpace: "nowrap" }}>
+                        <StatusDot status={st?.status} title={peerStatusTooltip(st, selfWireVersion)} />
+                        {st?.status ? CONNECTION_LABEL[st.status] : "Unknown"}
+                      </Box>
                     </TableCell>
                     <TableCell sx={{ py: 1, whiteSpace: "nowrap" }}>
                       {p.name || truncateParticipantId(p.participant_id)}

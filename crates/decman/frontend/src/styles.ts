@@ -59,7 +59,7 @@ export const EXPANDER_SLOT = 18;
 // legend above them. These widths are shared by the legend, the cards and the
 // loading skeleton to keep all three aligned. A phone has room for the icons but
 // not for their labels.
-export const AUTH_SLOT = { xs: 28, sm: 56 };
+export const AUTH_SLOT = { xs: 28, sm: 104 };
 export const STAR_SLOT = { xs: 30, sm: 56 };
 export const VISIBILITY_SLOT = { xs: 30, sm: 84 };
 /** The star and visibility columns and the gap between them. */

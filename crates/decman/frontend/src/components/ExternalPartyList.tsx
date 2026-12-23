@@ -11,6 +11,7 @@ import {
 import HistoryIcon from "@mui/icons-material/History";
 import LinkOffIcon from "@mui/icons-material/LinkOff";
 import { ADMIN_ACCESS } from "../constants";
+import { StatusLabel } from "./StatusMark";
 import { CopyableText } from "./CopyableText";
 import { StopHostingDialog } from "./unhost/StopHostingDialog";
 import { UnhostHistoryDialog } from "./unhost/UnhostHistoryDialog";
@@ -299,12 +300,9 @@ export const ExternalPartyList = ({
                 * carries Canton's onboarding marker, so it holds none of them
                 * and confirms nothing — listing that as a normal row is how an
                 * operator concludes a replication finished when it has not. */}
-              <Chip
+              <StatusLabel
+                kind={party.onboarding ? "warning" : "ok"}
                 label={party.onboarding ? "Onboarding" : "Live"}
-                size="small"
-                color={party.onboarding ? "warning" : "success"}
-                variant="outlined"
-                sx={{ flexShrink: 0 }}
               />
               <Typography
                 component="span"

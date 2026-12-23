@@ -1,78 +1,27 @@
 import { useState, type ReactNode } from "react";
 import { Box, Button } from "@mui/material";
 import type { WorkflowProgress } from "../../types";
-import { pulse, REDUCED } from "./motion";
+import { StatusLabel, type StatusKind } from "../StatusMark";
 
-type PillTone = "accent" | "neutral" | "success" | "danger";
-
-const PILL_TONE: Record<PillTone, object> = {
-  accent: { borderColor: "primary.main", bgcolor: "primary.main", color: "primary.contrastText" },
-  success: { borderColor: "success.main", color: "success.main" },
-  danger: { borderColor: "error.main", color: "error.main" },
-  neutral: { borderColor: "text.primary" },
+const RUN_STATUS: Record<
+  WorkflowProgress,
+  { label: string; kind: StatusKind; live?: boolean }
+> = {
+  inprogress: { label: "Running", kind: "solid", live: true },
+  idle: { label: "Queued", kind: "pending" },
+  completed: { label: "Completed", kind: "ok" },
+  failed: { label: "Failed", kind: "failed" },
+  cancelled: { label: "Cancelled", kind: "stopped" },
 };
 
-/** Status label. `live` adds a pulsing square for items that are running. */
-export const Pill = ({
-  label,
-  tone = "neutral",
-  live = false,
-}: {
-  label: string;
-  tone?: PillTone;
-  live?: boolean;
-}) => (
-  <Box
-    sx={{
-      display: "inline-flex",
-      alignItems: "center",
-      gap: 0.75,
-      px: 1,
-      py: 0.4,
-      border: "1px solid",
-      fontFamily: "var(--font-mono)",
-      fontSize: 11,
-      fontWeight: 500,
-      letterSpacing: "0.08em",
-      textTransform: "uppercase",
-      whiteSpace: "nowrap",
-      ...PILL_TONE[tone],
-    }}
-  >
-    {live && (
-      <Box
-        sx={{
-          width: 6,
-          height: 6,
-          bgcolor: "currentColor",
-          animation: `${pulse} 1.4s ease-in-out infinite`,
-          [REDUCED]: { animation: "none" },
-        }}
-      />
-    )}
-    {label}
-  </Box>
-);
-
-/** Workflow status → pill. */
+/** Workflow status as a status square with its label. */
 export const StatusPill = ({ status }: { status: WorkflowProgress }) => {
-  const map: Record<
-    WorkflowProgress,
-    { label: string; tone: PillTone; live: boolean }
-  > = {
-    inprogress: { label: "Running", tone: "accent", live: true },
-    idle: { label: "Queued", tone: "neutral", live: false },
-    completed: { label: "Completed", tone: "success", live: false },
-    failed: { label: "Failed", tone: "danger", live: false },
-    cancelled: { label: "Cancelled", tone: "neutral", live: false },
-  };
-  const cfg = map[status] ?? { label: status, tone: "neutral", live: false };
-  return <Pill label={cfg.label} tone={cfg.tone} live={cfg.live} />;
+  return <StatusLabel {...(RUN_STATUS[status] ?? { label: status, kind: "pending" })} />;
 };
 
 /**
- * Shared card chrome for every approvals item: glyph + type eyebrow, a status
- * pill and relative time, a human title, key facts, a footer (ring/info on the
+ * Shared card chrome for every approvals item: a status and
+ * relative time, a human title, key facts, a footer (progress on the
  * left, actions on the right) and an optional inline "Review" expander.
  */
 export const ApprovalCard = ({

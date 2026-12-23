@@ -1,5 +1,6 @@
 import type { ReactNode } from "react";
 import { Box, Typography } from "@mui/material";
+import { brand } from "../brand";
 import { BANNER_OFFSET } from "./VersionBanner";
 
 /** The header height the brand sets for web pages. The sidebar's logo block matches it. */
@@ -32,7 +33,7 @@ export const PageHeader = ({
       ...(sticky && { position: "sticky", top: BANNER_OFFSET, zIndex: 1050 }),
     }}
   >
-    <Typography variant="h4" component="h1" sx={{ color: "primary.main" }}>
+    <Typography variant="h4" component="h1" sx={{ color: brand.green }}>
       {title}
     </Typography>
     {children}

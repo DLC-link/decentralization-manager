@@ -1,5 +1,4 @@
 import { render, screen } from "@testing-library/react";
-import { createTheme } from "@mui/material";
 import { describe, expect, it } from "vitest";
 
 import { SnackbarProvider } from "../contexts";
@@ -19,16 +18,6 @@ const config = {
   version: "1.0.0",
 } as unknown as NodeConfig;
 
-const { palette } = createTheme();
-
-// jsdom normalizes a color when it is assigned, so run the expected value
-// through the same path as the rendered one before comparing.
-const normalized = (color: string) => {
-  const probe = document.createElement("div");
-  probe.style.backgroundColor = color;
-  return probe.style.backgroundColor;
-};
-
 const renderCard = (
   health: NodeHealthResponse | null,
   selfLatency: { ms?: number; seq: number },
@@ -39,17 +28,15 @@ const renderCard = (
     </SnackbarProvider>,
   );
 
-// An unreachable square is only an outline, so the border carries the colour.
-const dotColor = (label: string) => {
-  return window.getComputedStyle(screen.getByLabelText(label)).borderTopColor;
-};
+const mark = (label: string) =>
+  screen.getByLabelText(label).getAttribute("data-status-mark");
 
 describe("NodeHealthCard browser link", () => {
   it("shows a connected dot when the browser ping answers", () => {
     renderCard(null, { ms: 89, seq: 1 });
 
-    expect(dotColor("GET /healthz — round-trip from this browser to your node")).toBe(
-      normalized(palette.success.main),
+    expect(mark("GET /healthz — round-trip from this browser to your node")).toBe(
+      "ok",
     );
     expect(screen.getByText("89 ms")).toBeTruthy();
   });
@@ -57,15 +44,15 @@ describe("NodeHealthCard browser link", () => {
   it("shows an unreachable dot when the browser ping gets no reply", () => {
     renderCard(null, { seq: 1 });
 
-    expect(dotColor("GET /healthz — no reply from your node")).toBe(
-      normalized(palette.error.main),
+    expect(mark("GET /healthz — no reply from your node")).toBe(
+      "failed",
     );
     expect(screen.getByText("no reply")).toBeTruthy();
   });
 });
 
 describe("NodeHealthCard participant links", () => {
-  it("colors each dot by whether its probe reached the participant", () => {
+  it("marks each link by whether its probe reached the participant", () => {
     const health: NodeHealthResponse = {
       status: "Degraded",
       checked_at: new Date().toISOString(),
@@ -75,11 +62,11 @@ describe("NodeHealthCard participant links", () => {
     };
     renderCard(health, { ms: 89, seq: 1 });
 
-    expect(dotColor("participant:5002 · ParticipantStatus — round-trip of the last probe")).toBe(
-      normalized(palette.success.main),
+    expect(mark("participant:5002 · ParticipantStatus — round-trip of the last probe")).toBe(
+      "ok",
     );
-    expect(dotColor("participant:5001 · GetLedgerApiVersion — connection refused")).toBe(
-      normalized(palette.error.main),
+    expect(mark("participant:5001 · GetLedgerApiVersion — connection refused")).toBe(
+      "failed",
     );
   });
 });

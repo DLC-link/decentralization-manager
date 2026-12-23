@@ -7,7 +7,8 @@ import { copyToClipboard } from "../../clipboard";
 import { useSnackbar } from "../../contexts";
 import { formatActionDetails, formatActionType } from "../../governanceFormat";
 import { ExecuteDialog } from "../ExecuteDialog";
-import { ApprovalCard, Pill } from "../viz/ApprovalCard";
+import { StatusLabel } from "../StatusMark";
+import { ApprovalCard } from "../viz/ApprovalCard";
 import { Confirmations } from "../viz/Confirmations";
 import { FullPayload } from "../viz/FullPayload";
 import type { CancelConfirmationRequest, ConfirmActionRequest, DisclosedContractInput, ExecuteActionRequest, GovernanceAction } from "../../types";
@@ -149,7 +150,7 @@ const ActionCard = ({
         // "Awaiting others" is the one state no button accounts for.
         pill={
           !action.can_execute && ownConfirmation ? (
-            <Pill label="Awaiting others" tone="neutral" />
+            <StatusLabel label="Awaiting others" kind="pending" />
           ) : undefined
         }
         time={
@@ -259,7 +260,6 @@ const ActionCard = ({
               <Button
                 size="small"
                 variant="contained"
-                color="success"
                 onClick={() => {
                   setExecuteError(null);
                   setExecuteDialogOpen(true);

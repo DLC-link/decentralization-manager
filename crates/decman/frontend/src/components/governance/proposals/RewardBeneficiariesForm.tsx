@@ -131,7 +131,7 @@ export const RewardBeneficiariesForm = ({ state }: Props) => {
                   return (
                     <Typography
                       variant="caption"
-                      color={sum === "1" ? "success.main" : "text.secondary"}
+                      color="text.secondary"
                     >
                       Sum: {sum}
                     </Typography>

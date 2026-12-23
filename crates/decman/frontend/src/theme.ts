@@ -1,5 +1,7 @@
 import { createTheme } from "@mui/material/styles";
-import { brand, fault } from "./brand";
+import { createElement } from "react";
+import { brand } from "./brand";
+import { StatusMark } from "./components/StatusMark";
 
 // Both read the tokens in index.css, so the font stacks live in one place.
 const FONT_DISPLAY = "var(--font-display)";
@@ -40,18 +42,17 @@ const fill = (background: string) => ({
 });
 
 /**
- * Ink carries the interface, and green only ever reports something: a check
- * passed, a node is healthy, enough members have agreed. Outside the logo and
- * the login page, green is reached through the `success` colour alone.
+ * Ink carries the interface. Errors and warnings are ink too: a shape and a
+ * label tell them apart, never a second hue. See `StatusMark`.
  */
 export const theme = createTheme({
   palette: {
     mode: "light",
     primary: { main: brand.ink, contrastText: brand.paper },
     secondary: { main: brand.ink, contrastText: brand.paper },
-    success: { main: brand.green, contrastText: brand.paper },
-    error: { main: fault.error, contrastText: brand.paper },
-    warning: { main: fault.warning, contrastText: brand.paper },
+    success: { main: brand.lime, contrastText: brand.ink },
+    error: { main: brand.ink, contrastText: brand.paper },
+    warning: { main: brand.ink, contrastText: brand.paper },
     info: { main: brand.ink, contrastText: brand.paper },
     background: { default: brand.paper, paper: brand.paper },
     text: { primary: brand.ink, secondary: brand.ink, disabled: brand.ink },
@@ -146,9 +147,8 @@ export const theme = createTheme({
       },
       variants: [
         { props: { variant: "contained", color: "primary" }, style: fill(brand.ink) },
-        { props: { variant: "contained", color: "success" }, style: fill(brand.green) },
-        { props: { variant: "contained", color: "error" }, style: fill(fault.error) },
-        { props: { variant: "contained", color: "warning" }, style: fill(fault.warning) },
+        { props: { variant: "contained", color: "error" }, style: fill(brand.ink) },
+        { props: { variant: "contained", color: "warning" }, style: fill(brand.ink) },
         { props: { variant: "contained", color: "secondary" }, style: fill(brand.ink) },
         {
           props: { variant: "outlined" },
@@ -157,11 +157,6 @@ export const theme = createTheme({
             color: brand.ink,
             "&:hover": { borderColor: brand.ink, backgroundColor: brand.ink, color: brand.paper },
           },
-        },
-        // Declining or cancelling stays quiet until the pointer is on it.
-        {
-          props: { variant: "outlined", color: "error" },
-          style: { "&:hover": { borderColor: fault.error, backgroundColor: fault.error } },
         },
       ],
     },
@@ -195,12 +190,6 @@ export const theme = createTheme({
           props: { color: "primary", variant: "filled" },
           style: { borderColor: brand.ink, backgroundColor: brand.ink, color: brand.paper },
         },
-        {
-          props: { color: "success", variant: "filled" },
-          style: { borderColor: brand.green, backgroundColor: brand.green, color: brand.paper },
-        },
-        { props: { color: "warning" }, style: { borderColor: fault.warning, color: fault.warning } },
-        { props: { color: "error" }, style: { borderColor: fault.error, color: fault.error } },
       ],
     },
     MuiBadge: {
@@ -209,17 +198,21 @@ export const theme = createTheme({
       },
     },
     MuiAlert: {
+      defaultProps: {
+        iconMapping: {
+          success: createElement(StatusMark, { kind: "ok" }),
+          error: createElement(StatusMark, { kind: "failed" }),
+          warning: createElement(StatusMark, { kind: "warning" }),
+        },
+      },
       styleOverrides: {
         root: { alignItems: "center", color: brand.ink, backgroundColor: brand.paper, border: outline },
       },
       variants: [
-        { props: { severity: "success" }, style: { borderColor: brand.green } },
         { props: { severity: "info" }, style: { backgroundColor: brand.band } },
-        { props: { severity: "warning" }, style: { borderColor: fault.warning } },
-        { props: { severity: "error" }, style: { borderColor: fault.error } },
         {
           props: { severity: "error", variant: "filled" },
-          style: { backgroundColor: fault.error, color: brand.paper },
+          style: { backgroundColor: brand.ink, color: brand.paper },
         },
       ],
     },

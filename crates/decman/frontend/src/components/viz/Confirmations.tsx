@@ -1,29 +1,12 @@
 import { Box, Tooltip, Typography } from "@mui/material";
+import { StatusMark } from "../StatusMark";
 
 /** Squares drawn before the rest collapse into a "+N". */
 const MAX_SQUARES = 10;
 
-const initials = (partyId: string) =>
-  (partyId.split("::")[0] || partyId)
-    .replace(/[^a-zA-Z0-9]/g, "")
-    .slice(0, 2)
-    .toUpperCase();
-
-const squareSx = {
-  width: 26,
-  height: 26,
-  flexShrink: 0,
-  display: "grid",
-  placeItems: "center",
-  border: "1.5px solid",
-  fontFamily: "var(--font-mono)",
-  fontSize: 10,
-  fontWeight: 500,
-} as const;
-
 /**
  * M-of-N confirmation progress, one square per member. An outline is a place
- * still open, ink is a member who confirmed, and every square turns green once
+ * still open and a solid square is a member who agreed. A check follows once
  * enough of them have.
  */
 export const Confirmations = ({
@@ -45,7 +28,6 @@ export const Confirmations = ({
     ? 0
     : Math.max(0, Math.min(MAX_SQUARES, threshold) - confirmed.length);
   const overflow = Math.max(confirmations.length, met ? 0 : threshold) - confirmed.length - open;
-  const filled = met ? "success.main" : "text.primary";
   return (
     <Box sx={{ display: "flex", alignItems: "center", flexWrap: "wrap", gap: 1.5 }}>
       <Box sx={{ display: "flex", alignItems: "center", gap: "3px" }}>
@@ -56,22 +38,13 @@ export const Confirmations = ({
               key={c.confirming_party + i}
               title={own ? `${c.confirming_party} (you)` : c.confirming_party}
             >
-              <Box
-                sx={{
-                  ...squareSx,
-                  bgcolor: filled,
-                  borderColor: filled,
-                  color: "background.paper",
-                }}
-              >
-                {own ? "ME" : initials(c.confirming_party)}
-              </Box>
+              <StatusMark kind="solid" size={16} aria-label={c.confirming_party} />
             </Tooltip>
           );
         })}
         {Array.from({ length: open }).map((_, i) => (
           <Tooltip key={`open-${i}`} title="Awaiting confirmation">
-            <Box sx={{ ...squareSx, borderColor: "text.primary" }} />
+            <StatusMark kind="pending" size={16} aria-label="Awaiting confirmation" />
           </Tooltip>
         ))}
         {overflow > 0 && (
@@ -80,10 +53,19 @@ export const Confirmations = ({
           </Typography>
         )}
       </Box>
-      <Typography sx={{ fontFamily: "var(--font-mono)", fontSize: 13, whiteSpace: "nowrap" }}>
-        {met
-          ? `${threshold} of ${threshold} confirmed · enough have agreed`
-          : `${count} of ${threshold} confirmed`}
+      <Typography
+        sx={{
+          display: "flex",
+          alignItems: "center",
+          gap: 1,
+          fontFamily: "var(--font-mono)",
+          fontSize: 13,
+          fontWeight: 500,
+          whiteSpace: "nowrap",
+        }}
+      >
+        {met && <StatusMark kind="ok" />}
+        {met ? `Enough agreed (${threshold} of ${threshold})` : `${count} of ${threshold} agreed`}
       </Typography>
     </Box>
   );

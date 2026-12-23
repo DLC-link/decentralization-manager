@@ -123,7 +123,7 @@ export const AcsTransferMeter = ({
 };
 
 /**
- * Live step pipeline for a running workflow, one square per step: green is
+ * Live step pipeline for a running workflow, one square per step: lime is
  * done, pulsing ink is running, an outline has not started. `steps` labels the
  * dots on hover; without it they stay bare, which is what a run whose step list
  * the frontend cannot vouch for falls back to.
@@ -170,9 +170,9 @@ export const WorkflowPipeline = ({
                 height: 18,
                 display: "grid",
                 placeItems: "center",
-                color: "background.paper",
+                color: "text.primary",
                 border: "1.5px solid",
-                borderColor: done ? "success.main" : "text.primary",
+                borderColor: "text.primary",
                 ...(done && { bgcolor: "success.main" }),
                 ...(active && {
                   bgcolor: "text.primary",
@@ -198,7 +198,7 @@ export const WorkflowPipeline = ({
                     minWidth: 12,
                     height: "1.5px",
                     mx: 0.5,
-                    bgcolor: i <= current ? "success.main" : "divider",
+                    bgcolor: i <= current ? "text.primary" : "divider",
                   }}
                 />
               )}

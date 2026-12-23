@@ -5,7 +5,8 @@ import { API_BASE } from "../../constants";
 import { authenticatedFetch } from "../../api";
 import { copyToClipboard } from "../../clipboard";
 import { useSnackbar } from "../../contexts";
-import { ApprovalCard, Pill } from "../viz/ApprovalCard";
+import { StatusLabel } from "../StatusMark";
+import { ApprovalCard } from "../viz/ApprovalCard";
 import { Confirmations } from "../viz/Confirmations";
 import { FullPayload } from "../viz/FullPayload";
 import type { DomainGovernanceAction } from "../../types";
@@ -223,11 +224,11 @@ const DomainActionCard = ({
       // not a step.
       pill={
         domainAction.orphaned ? (
-          <Pill label="Orphaned" tone="danger" />
+          <StatusLabel label="Orphaned" kind="failed" />
         ) : domainAction.proposer_not_authorized ? (
-          <Pill label="Proposer not authorized" tone="danger" />
+          <StatusLabel label="Proposer not authorized" kind="failed" />
         ) : !domainAction.can_execute && ownConfirmation ? (
-          <Pill label="Awaiting others" tone="neutral" />
+          <StatusLabel label="Awaiting others" kind="pending" />
         ) : undefined
       }
       time={latestConfirm > 0 ? formatRelativeTime(latestConfirm) : undefined}
@@ -366,7 +367,6 @@ const DomainActionCard = ({
               <Button
                 size="small"
                 variant="contained"
-                color="success"
                 onClick={handleExecute}
                 disabled={busy || !party.rulesContractId}
               >

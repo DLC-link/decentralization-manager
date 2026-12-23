@@ -3,7 +3,6 @@ import {
   Alert,
   Box,
   Button,
-  Chip,
   CircularProgress,
   Table,
   TableBody,
@@ -13,6 +12,7 @@ import {
   Typography,
 } from "@mui/material";
 import RefreshIcon from "@mui/icons-material/Refresh";
+import { StatusLabel } from "./StatusMark";
 import { CopyableText } from "./CopyableText";
 import { TextHelp } from "./FieldHelp";
 import { API_BASE } from "../constants";
@@ -196,10 +196,9 @@ export const HoldingsSection = ({
                   )}
                 </TableCell>
                 <TableCell sx={{ py: 1 }}>
-                  <Chip
+                  <StatusLabel
+                    kind={h.preapproval_set_up ? "ok" : "pending"}
                     label={h.preapproval_set_up ? "Yes" : "No"}
-                    size="small"
-                    color={h.preapproval_set_up ? "success" : "default"}
                   />
                 </TableCell>
               </TableRow>

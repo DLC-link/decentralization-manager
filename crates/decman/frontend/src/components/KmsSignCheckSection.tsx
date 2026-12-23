@@ -2,14 +2,15 @@ import { useState } from "react";
 import { Alert, Box, Button, CircularProgress, Typography } from "@mui/material";
 import { API_BASE } from "../constants";
 import { authenticatedFetch } from "../api";
+import { StatusLabel, type StatusKind } from "./StatusMark";
 import { PartyIdText } from "./PartyIdText";
 import type { KmsSignCheck, KmsSignCheckResponse, KmsSignOutcome } from "../types";
 
-const OUTCOME: Record<KmsSignOutcome, { label: string; color: string }> = {
-  signed: { label: "Signed", color: "success.main" },
-  refused: { label: "Refused", color: "error.main" },
-  not_in_kms: { label: "Not in KMS", color: "text.secondary" },
-  failed: { label: "Failed", color: "warning.main" },
+const OUTCOME: Record<KmsSignOutcome, { label: string; kind: StatusKind }> = {
+  signed: { label: "Signed", kind: "ok" },
+  refused: { label: "Refused", kind: "failed" },
+  not_in_kms: { label: "Not in KMS", kind: "stopped" },
+  failed: { label: "Failed", kind: "warning" },
 };
 
 /**
@@ -88,7 +89,7 @@ export function KmsSignCheckSection() {
           data-testid="kms-check-row"
           sx={{
             display: "grid",
-            gridTemplateColumns: { xs: "minmax(0, 1fr)", md: "minmax(0, 1fr) 7rem minmax(0, 1.5fr)" },
+            gridTemplateColumns: { xs: "minmax(0, 1fr)", md: "minmax(0, 1fr) 9rem minmax(0, 1.5fr)" },
             alignItems: "center",
             gap: 1,
             py: 0.75,
@@ -97,9 +98,7 @@ export function KmsSignCheckSection() {
           }}
         >
           <PartyIdText partyId={check.party_id} />
-          <Typography variant="body2" sx={{ color: OUTCOME[check.outcome].color, fontWeight: 500 }}>
-            {OUTCOME[check.outcome].label}
-          </Typography>
+          <StatusLabel {...OUTCOME[check.outcome]} />
           <Box sx={{ minWidth: 0, overflowWrap: "anywhere" }}>
             {check.detail && (
               <Typography variant="body2" color="text.secondary">

@@ -45,13 +45,12 @@ const VERDICT: Record<
   NodeHealthStatus,
   {
     label: string;
-    color: "success" | "warning" | "error";
     dot: "Connected" | "HandshakeFailed" | "Unreachable";
   }
 > = {
-  Healthy: { label: "Healthy", color: "success", dot: "Connected" },
-  Degraded: { label: "Degraded", color: "warning", dot: "HandshakeFailed" },
-  Down: { label: "Down", color: "error", dot: "Unreachable" },
+  Healthy: { label: "Healthy", dot: "Connected" },
+  Degraded: { label: "Degraded", dot: "HandshakeFailed" },
+  Down: { label: "Down", dot: "Unreachable" },
 };
 
 const COMPONENT_COLOR: Record<ComponentHealth["state"], "default" | "warning" | "error"> = {
@@ -105,8 +104,8 @@ const LinkRow = ({ label, probe, link, token, bands }: LinkRowProps) => {
       sx={{
         display: "grid",
         gridTemplateColumns: {
-          xs: "12px minmax(0, 1fr) auto",
-          sm: "12px minmax(0, 1fr) auto 92px",
+          xs: "16px minmax(0, 1fr) auto",
+          sm: "16px minmax(0, 1fr) auto 92px",
         },
         alignItems: "center",
         gap: 1.25,
@@ -136,9 +135,7 @@ const LinkRow = ({ label, probe, link, token, bands }: LinkRowProps) => {
           fontVariantNumeric: "tabular-nums",
           textAlign: "right",
           whiteSpace: "nowrap",
-          color:
-            tone === "ok" ? "success.main" : tone === "warn" ? "warning.main" : "error.main",
-        }}
+                  }}
       >
         {reading}
       </Typography>
@@ -216,8 +213,7 @@ export const NodeHealthCard = ({ config, health, selfLatency }: NodeHealthCardPr
                 px: 1.25,
                 py: 0.4,
                 border: "1px solid",
-                borderColor: `${verdict.color}.main`,
-                color: `${verdict.color}.main`,
+                borderColor: "text.primary",
                 bgcolor: "action.hover",
                 fontFamily: "var(--font-mono)",
                 fontSize: "0.68rem",
@@ -317,8 +313,8 @@ export const NodeHealthCard = ({ config, health, selfLatency }: NodeHealthCardPr
               sx={{
                 display: "grid",
                 gridTemplateColumns: {
-                  xs: "12px minmax(0, 1fr) auto",
-                  sm: "12px minmax(0, 1fr) auto 92px",
+                  xs: "16px minmax(0, 1fr) auto",
+                  sm: "16px minmax(0, 1fr) auto 92px",
                 },
                 alignItems: "center",
                 gap: 1.25,
@@ -352,14 +348,6 @@ export const NodeHealthCard = ({ config, health, selfLatency }: NodeHealthCardPr
                   fontVariantNumeric: "tabular-nums",
                   textAlign: "right",
                   whiteSpace: "nowrap",
-                  color:
-                    selfLatency.ms == null
-                      ? "error.main"
-                      : selfTone === "ok"
-                        ? "success.main"
-                        : selfTone === "warn"
-                          ? "warning.main"
-                          : "error.main",
                 }}
               >
                 {selfLatency.ms != null ? `${selfLatency.ms} ms` : "no reply"}

@@ -114,20 +114,18 @@ describe("PartyList former parties", () => {
       caption.compareDocumentPosition(rows[0]) & Node.DOCUMENT_POSITION_FOLLOWING,
     ).toBeTruthy();
 
-    const chips: [string, string][] = [
-      ["Removed", "MuiChip-colorWarning"],
-      ["Purging…", "MuiChip-colorInfo"],
-      ["Purge failed", "MuiChip-colorError"],
-      ["Purged", "MuiChip-colorSuccess"],
+    const marks: [string, string][] = [
+      ["Removed", "warning"],
+      ["Purging…", "solid"],
+      ["Purge failed", "failed"],
+      ["Purged", "ok"],
     ];
     rows.forEach((row, i) => {
-      const [label, colorClass] = chips[i];
+      const [label, kind] = marks[i];
       expect(row.textContent).toContain(formers[i].party_id.split("::")[0]);
-      const chip = within(row).getByText(label).closest(".MuiChip-root");
-      expect(chip?.classList.contains(colorClass)).toBe(true);
+      expect(within(row).getByText(label)).toBeTruthy();
+      expect(row.querySelector("[data-status-mark]")?.getAttribute("data-status-mark")).toBe(kind);
     });
-    const purged = within(rows[3]).getByText("Purged").closest(".MuiChip-root");
-    expect(purged?.classList.contains("MuiChip-outlined")).toBe(true);
   });
 
   it("opens a former party through the select callback", () => {

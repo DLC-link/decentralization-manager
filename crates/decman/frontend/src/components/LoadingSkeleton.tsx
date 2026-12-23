@@ -25,7 +25,7 @@ export const LoadingSkeleton = () => (
       </Box>
       <Box
         component="span"
-        sx={{ ...slotLegendSx, width: AUTH_SLOT }}
+        sx={{ ...slotLegendSx, width: AUTH_SLOT, textAlign: "left" }}
       >
         Auth
       </Box>
@@ -58,7 +58,7 @@ export const LoadingSkeleton = () => (
               width: AUTH_SLOT,
               flexShrink: 0,
               display: "flex",
-              justifyContent: "flex-end",
+              justifyContent: "flex-start",
               minHeight: 30,
               alignItems: "center",
             }}

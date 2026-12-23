@@ -1,4 +1,4 @@
-import type { ParticipantStatus } from "./types";
+import type { ConnectionStatus, ParticipantStatus } from "./types";
 import { currentStepLabel, workflowKindLabel } from "./workflowSteps";
 
 const HANDSHAKE_FAILED = "Noise handshake failed - check if the public key is correct";
@@ -24,6 +24,14 @@ const handshakeFailedText = (peer: number | undefined, self: number | undefined)
         "the peer must upgrade decman"
     : `Protocol version mismatch: the peer runs a newer decman protocol (${versions}) — ` +
         "upgrade this node";
+};
+
+/** A connection state in a word or two, shown next to its square. */
+export const CONNECTION_LABEL: Record<ConnectionStatus, string> = {
+  Connected: "Connected",
+  CurrentNode: "This node",
+  Unreachable: "Unreachable",
+  HandshakeFailed: "Handshake failed",
 };
 
 const statusText = (
