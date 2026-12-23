@@ -18,8 +18,10 @@ export function Uid({ value }: { value: string }) {
   if (namespace === undefined) return <Hex value={value} />
   return (
     <span title={value} className="uid">
-      {name}
-      <span className="muted">::</span>
+      <span>
+        {name}
+        <span className="muted">::</span>
+      </span>
       <Hex value={namespace} />
     </span>
   )

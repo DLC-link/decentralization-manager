@@ -146,7 +146,7 @@ function Waiting({ wc }: { wc: WalletConnect }) {
         <tbody>
           {entries.map((e) => (
             <tr key={e.id}>
-              <td>
+              <td className="dapp-cell">
                 <DappName dapp={e.dapp} />
               </td>
               <td>{e.summary}</td>

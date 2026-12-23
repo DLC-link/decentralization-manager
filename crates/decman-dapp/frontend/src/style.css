@@ -146,7 +146,7 @@ tbody tr:hover {
 
 dl {
   display: grid;
-  grid-template-columns: max-content 1fr;
+  grid-template-columns: max-content minmax(0, 1fr);
   gap: 8px 24px;
   align-items: baseline;
   margin: 8px 0 16px;
@@ -355,6 +355,7 @@ button.ghost:hover:not(:disabled) {
 
 .detail {
   white-space: pre-line;
+  overflow-wrap: anywhere;
 }
 
 .hosts,
@@ -378,7 +379,11 @@ pre {
   white-space: nowrap;
 }
 
+/* A node id wraps between its name and its fingerprint, never inside them. */
 .uid {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: baseline;
   white-space: nowrap;
 }
 
@@ -897,7 +902,12 @@ button.tile:hover:not(:disabled) {
 /* Short cells keep their words whole. Long ids still wrap anywhere. */
 td.short {
   overflow-wrap: normal;
-  white-space: nowrap;
+}
+
+/* A dApp's name and URL take a quarter of the table, so a usual URL stays
+   on one line. A long URL still wraps. */
+td.dapp-cell {
+  width: 25%;
 }
 
 /* A participant's answer can hold a long URL. Its column takes almost half
@@ -992,6 +1002,16 @@ td.short {
   section {
     padding: 16px;
   }
+
+  /* A term stands above its value, which then has the full width. */
+  dl {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 2px;
+  }
+
+  dd + dt {
+    margin-top: 8px;
+  }
 }
 
 /* A narrow page has no room for columns, on a phone or beside the sidebar.
@@ -1019,6 +1039,7 @@ td.short {
   }
 
   td,
+  td.dapp-cell,
   .host-results td.detail {
     width: auto;
     height: auto;
