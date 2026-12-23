@@ -367,7 +367,7 @@ export const DarsDialog = ({
                         Configuration first.
                       </Typography>
                     ) : (
-                      <FormGroup>
+                      <FormGroup sx={{ gap: 1 }}>
                         {selectablePeers.map((peer) => (
                           <FormControlLabel
                             key={peer.participant_id}

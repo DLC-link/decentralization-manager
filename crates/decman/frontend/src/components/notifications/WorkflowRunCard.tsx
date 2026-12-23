@@ -241,7 +241,7 @@ const WorkflowRunCard = ({
                 : fromLine || "")}
           </Typography>
         )}
-        <Box sx={{ width: 96, flexShrink: 0 }}>
+        <Box sx={{ width: 124, flexShrink: 0 }}>
           <StatusPill status={run.status} />
         </Box>
         <Typography

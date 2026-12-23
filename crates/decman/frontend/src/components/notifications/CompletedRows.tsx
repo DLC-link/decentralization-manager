@@ -62,7 +62,7 @@ const CompletedProposalRow = ({ proposal }: { proposal: CompletedProposal }) => 
         {truncatePartyId(proposal.partyId)}
         {endedElsewhere && " · no longer pending"}
       </Typography>
-      <Box sx={{ width: 96, flexShrink: 0 }}>
+      <Box sx={{ width: 124, flexShrink: 0 }}>
         <Pill label={pill.label} tone={pill.tone} />
       </Box>
       <Typography
@@ -130,7 +130,7 @@ const HandledInvitationRow = ({ handled }: { handled: HandledInvitation }) => {
         {invitation.prefix ||
           (invitation.dec_party_id ? truncatePartyId(invitation.dec_party_id) : from)}
       </Typography>
-      <Box sx={{ width: 96, flexShrink: 0 }}>
+      <Box sx={{ width: 124, flexShrink: 0 }}>
         {outcome === "accepted" ? (
           <Pill label="Accepted" tone="success" />
         ) : (

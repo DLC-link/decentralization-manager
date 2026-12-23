@@ -295,8 +295,8 @@ export const PackagesPanel = ({
 
   return (
     <Box sx={{ display: "flex", flexDirection: "column", flex: 1, minHeight: 0 }}>
-      <Box sx={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 2, mb: 2, flexShrink: 0, px: "var(--content-pad)", pt: 2 }}>
-        <Box sx={{ display: "flex", alignItems: "center", gap: 2, flex: 1, minWidth: 0 }}>
+      <Box sx={{ display: "flex", flexWrap: { xs: "wrap", md: "nowrap" }, justifyContent: "space-between", alignItems: "center", gap: 2, mb: 2, flexShrink: 0, px: "var(--content-pad)", pt: 2 }}>
+        <Box sx={{ display: "flex", flexWrap: { xs: "wrap", md: "nowrap" }, alignItems: "center", gap: 2, flex: { xs: "1 1 100%", md: 1 }, minWidth: 0 }}>
           <TextField
             size="small"
             multiline
@@ -313,7 +313,7 @@ export const PackagesPanel = ({
                 ),
               },
             }}
-            sx={{ width: 320 }}
+            sx={{ width: { xs: "100%", md: 320 } }}
             data-testid="package-filter"
           />
           {PACKAGE_GROUPS.map((g) => (
@@ -331,7 +331,7 @@ export const PackagesPanel = ({
             />
           ))}
         </Box>
-        <Box sx={{ display: "flex", gap: 1 }}>
+        <Box sx={{ display: "flex", flexWrap: { xs: "wrap", md: "nowrap" }, gap: 1 }}>
           <Button
             variant="outlined"
             size="small"
@@ -400,7 +400,7 @@ export const PackagesPanel = ({
               slotProps={{ ...params.slotProps, inputLabel: { ...params.slotProps.inputLabel, shrink: true } }}
             />
           )}
-          sx={{ minWidth: 360, flex: 1, maxWidth: 720 }}
+          sx={{ minWidth: { xs: "100%", md: 360 }, flex: 1, maxWidth: 720 }}
           data-testid="participant-filter"
         />
         {party && (
