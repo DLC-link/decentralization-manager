@@ -185,7 +185,7 @@ export const PartyList = ({
                     width: STAR_SLOT,
                     flexShrink: 0,
                     display: "flex",
-                    justifyContent: "flex-end",
+                    justifyContent: "center",
                   }}
                 >
                   <Tooltip title={starred ? "Unstar party" : "Star party"}>
@@ -212,7 +212,7 @@ export const PartyList = ({
                     width: VISIBILITY_SLOT,
                     flexShrink: 0,
                     display: "flex",
-                    justifyContent: "flex-end",
+                    justifyContent: "center",
                   }}
                 >
                   <Tooltip title={hidden ? "Unhide party" : "Hide party"}>

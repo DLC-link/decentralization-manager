@@ -33,6 +33,8 @@ interface ExternalPartyListProps {
 }
 
 // Shared by the legend and the cards so the columns line up.
+/** Fits "Onboarding", the longest status. */
+const STATUS_SLOT = 112;
 const HOSTS_SLOT = 72;
 const CONFIRMATIONS_SLOT = 108;
 // Wide enough for "YYYY-MM-DD HH:MM UTC" on one line at the mono fact size.
@@ -237,7 +239,10 @@ export const ExternalPartyList = ({
             Party ID
           </Typography>
           <Tooltip title="Live means this node holds the party's contracts and confirms for it. Onboarding means it is assigned here but still carries Canton's onboarding marker, so its contracts have not been replicated yet.">
-            <Typography component="span" sx={{ ...legendSx, cursor: "help" }}>
+            <Typography
+              component="span"
+              sx={{ ...legendSx, width: STATUS_SLOT, flexShrink: 0, cursor: "help" }}
+            >
               Status
             </Typography>
           </Tooltip>
@@ -300,10 +305,12 @@ export const ExternalPartyList = ({
                 * carries Canton's onboarding marker, so it holds none of them
                 * and confirms nothing — listing that as a normal row is how an
                 * operator concludes a replication finished when it has not. */}
-              <StatusLabel
-                kind={party.onboarding ? "warning" : "ok"}
-                label={party.onboarding ? "Onboarding" : "Live"}
-              />
+              <Box sx={{ width: STATUS_SLOT, flexShrink: 0 }}>
+                <StatusLabel
+                  kind={party.onboarding ? "warning" : "ok"}
+                  label={party.onboarding ? "Onboarding" : "Live"}
+                />
+              </Box>
               <Typography
                 component="span"
                 sx={{

@@ -65,10 +65,10 @@ export const VISIBILITY_SLOT = { xs: 30, sm: 84 };
 /** The star and visibility columns and the gap between them. */
 export const TRAILING_SLOTS = { xs: 68, sm: 156 };
 
-/** The label above an icon column. */
+/** The label above an icon column, centred like the icons under it. */
 export const slotLegendSx = {
   ...legendSx,
-  textAlign: "right" as const,
+  textAlign: "center" as const,
   flexShrink: 0,
   visibility: { xs: "hidden", sm: "visible" },
   overflow: "hidden",

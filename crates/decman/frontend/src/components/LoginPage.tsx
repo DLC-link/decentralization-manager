@@ -21,17 +21,18 @@ export const LoginPage = ({ onLogin }: LoginPageProps) => (
   >
     <Box
       sx={{
-        display: "flex",
-        flexDirection: "column",
-        justifyContent: "space-between",
+        // Equal outer rows keep the title block on the panel's centre line,
+        // level with the drawing.
+        display: "grid",
+        gridTemplateRows: "1fr auto 1fr",
         gap: 7,
         p: { xs: 3, md: 7 },
       }}
     >
       {BITSAFE_BRANDING ? (
-        <Box component="img" src={BitSafeLockup} alt="BitSafe" sx={{ height: 40, alignSelf: "flex-start" }} />
+        <Box component="img" src={BitSafeLockup} alt="BitSafe" sx={{ height: 40, justifySelf: "start", alignSelf: "start" }} />
       ) : (
-        <Box component="img" src={BitSafeMark} alt="" sx={{ height: 48, alignSelf: "flex-start" }} />
+        <Box component="img" src={BitSafeMark} alt="" sx={{ height: 48, justifySelf: "start", alignSelf: "start" }} />
       )}
 
       <Box>
@@ -58,7 +59,7 @@ export const LoginPage = ({ onLogin }: LoginPageProps) => (
       {BITSAFE_BRANDING ? (
         <Box />
       ) : (
-        <Box sx={{ display: "flex", alignItems: "center", gap: 2 }}>
+        <Box sx={{ display: "flex", alignItems: "center", alignSelf: "end", gap: 2 }}>
           <Typography variant="subtitle2" component="span">
             Powered by
           </Typography>

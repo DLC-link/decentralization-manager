@@ -39,10 +39,8 @@ export const PartyIdText = ({
           sx={{
             display: "flex",
             alignItems: "baseline",
-            // Takes the whole id column rather than sizing to the text, so the
-            // copy buttons line up down the list instead of following each id
-            // to wherever it happens to end.
-            flex: 1,
+            // Sized to the text, so the copy button follows the id directly.
+            flex: "0 1 auto",
             minWidth: 0,
             fontFamily: "var(--font-mono)",
             fontSize: 14,

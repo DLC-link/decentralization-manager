@@ -222,7 +222,12 @@ export const PartiesTab = ({
             onChange={(_e, v) => setPartiesView(v)}
             variant="scrollable"
             scrollButtons={false}
-            sx={{ ...columnSx, mb: 1 }}
+            sx={{
+              ...columnSx,
+              mb: 1,
+              // The labels start on the same edge as the title and the list.
+              "& .MuiTab-root": { px: 0, mr: 4, minWidth: 0 },
+            }}
           >
             <Tab value="decentralized" label="Decentralized Parties" />
             <Tab value="external" label="External Parties" />

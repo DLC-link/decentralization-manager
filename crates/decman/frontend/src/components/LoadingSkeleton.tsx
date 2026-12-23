@@ -70,7 +70,7 @@ export const LoadingSkeleton = () => (
               width: STAR_SLOT,
               flexShrink: 0,
               display: "flex",
-              justifyContent: "flex-end",
+              justifyContent: "center",
             }}
           >
             <Skeleton variant="circular" width={18} height={18} />
@@ -80,7 +80,7 @@ export const LoadingSkeleton = () => (
               width: VISIBILITY_SLOT,
               flexShrink: 0,
               display: "flex",
-              justifyContent: "flex-end",
+              justifyContent: "center",
             }}
           >
             <Skeleton variant="circular" width={18} height={18} />

@@ -21,7 +21,6 @@ import DeleteIcon from "@mui/icons-material/Delete";
 import AddIcon from "@mui/icons-material/Add";
 import SaveIcon from "@mui/icons-material/Save";
 import CancelIcon from "@mui/icons-material/Cancel";
-import PersonIcon from "@mui/icons-material/Person";
 import ContentCopyIcon from "@mui/icons-material/ContentCopy";
 import ContentPasteIcon from "@mui/icons-material/ContentPaste";
 import DownloadIcon from "@mui/icons-material/Download";
@@ -473,9 +472,10 @@ export const NetworkConfigAccordion = ({
                   sx={{ bgcolor: "action.selected" }}
                 >
                   <TableCell sx={{ py: 1 }}>
-                    <Tooltip title="This is your node" arrow>
-                      <PersonIcon sx={{ fontSize: 14, color: "primary.main" }} />
-                    </Tooltip>
+                    <Box sx={{ display: "flex", alignItems: "center", gap: 1, whiteSpace: "nowrap" }}>
+                      <StatusDot status="CurrentNode" title="This is your node" />
+                      {CONNECTION_LABEL.CurrentNode}
+                    </Box>
                   </TableCell>
                   <TableCell sx={{ py: 1, whiteSpace: "nowrap" }}>
                     <Typography
