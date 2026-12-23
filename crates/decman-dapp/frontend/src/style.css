@@ -899,6 +899,17 @@ td.short {
   white-space: nowrap;
 }
 
+/* A participant's answer can hold a long URL. Its column takes almost half
+   the table, and the other cells wrap at spaces to make room, so the answer
+   stays a few lines. */
+.host-results td.detail {
+  width: 45%;
+}
+
+.host-results .status {
+  white-space: normal;
+}
+
 @media (max-width: 900px) {
   .login {
     grid-template-columns: 1fr;

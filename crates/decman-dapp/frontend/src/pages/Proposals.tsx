@@ -353,7 +353,7 @@ function HostResults({ proposal, owner, ownNode }: { proposal: Proposal; owner: 
           verb="approved"
         />
       )}
-      <table>
+      <table className="host-results">
         <thead>
           <tr>
             <th>Host</th>
