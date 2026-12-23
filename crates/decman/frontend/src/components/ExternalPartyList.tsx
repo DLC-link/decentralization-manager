@@ -35,7 +35,7 @@ interface ExternalPartyListProps {
 // Shared by the legend and the cards so the columns line up.
 /** Fits "Onboarding", the longest status. */
 const STATUS_SLOT = 112;
-const HOSTS_SLOT = 72;
+const HOSTS_SLOT = 52;
 const CONFIRMATIONS_SLOT = 108;
 // Wide enough for "YYYY-MM-DD HH:MM UTC" on one line at the mono fact size.
 const CREATED_SLOT = 160;
@@ -124,7 +124,7 @@ const SnapshotStatus = ({
           color: "text.disabled",
           textAlign: "right",
           px: "16px",
-          pt: 1,
+          pb: 1.5,
         }}
       >
         {formatAge(fetchedAt)}
@@ -305,7 +305,7 @@ export const ExternalPartyList = ({
                 * carries Canton's onboarding marker, so it holds none of them
                 * and confirms nothing — listing that as a normal row is how an
                 * operator concludes a replication finished when it has not. */}
-              <Box sx={{ width: STATUS_SLOT, flexShrink: 0 }}>
+              <Box sx={{ width: STATUS_SLOT, flexShrink: 0, display: "flex" }}>
                 <StatusLabel
                   kind={party.onboarding ? "warning" : "ok"}
                   label={party.onboarding ? "Onboarding" : "Live"}

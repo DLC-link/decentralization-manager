@@ -32,7 +32,15 @@ export const PartyIdText = ({
 
   return (
     <Box
-      sx={{ display: "flex", alignItems: "center", gap: 1, flex: 1, minWidth: 0 }}
+      sx={{
+        display: "flex",
+        alignItems: "center",
+        gap: 1,
+        flex: 1,
+        minWidth: 0,
+        // Keeps the copy button apart from the status in the next column.
+        pr: { xs: 0, sm: 2 },
+      }}
     >
       <Tooltip title={partyId}>
         <Box
