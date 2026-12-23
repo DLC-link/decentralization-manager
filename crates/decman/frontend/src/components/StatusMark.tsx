@@ -4,8 +4,9 @@ import { brand } from "../brand";
 import { pulse, REDUCED } from "./viz/motion";
 
 /**
- * What a status square says. Lime with a check is the only colour, and it means
- * success. Every other state is ink, told apart by its shape.
+ * What a status square says. Lime with a check means success, red with a cross
+ * means failure and yellow with an exclamation mark means a warning. Every
+ * other state is ink. The shapes differ too, so colour is never the only sign.
  */
 export type StatusKind =
   | "ok"
@@ -15,6 +16,13 @@ export type StatusKind =
   /** A member who agreed, or a step that is running. */
   | "solid"
   | "pending";
+
+const FILL: Partial<Record<StatusKind, string>> = {
+  ok: brand.lime,
+  failed: brand.red,
+  warning: brand.yellow,
+  solid: brand.ink,
+};
 
 const GLYPH: Partial<Record<StatusKind, string>> = {
   ok: "M5.5 10.5 8.5 13.5 14.5 7",
@@ -58,7 +66,7 @@ export const StatusMark = ({ kind, size = 18, live = false, sx, ...rest }: Statu
       y={1}
       width={18}
       height={18}
-      fill={kind === "ok" ? brand.lime : kind === "solid" ? brand.ink : brand.paper}
+      fill={FILL[kind] ?? brand.paper}
       stroke={brand.ink}
       strokeWidth={2}
     />

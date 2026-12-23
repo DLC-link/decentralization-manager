@@ -42,8 +42,8 @@ const fill = (background: string) => ({
 });
 
 /**
- * Ink carries the interface. Errors and warnings are ink too: a shape and a
- * label tell them apart, never a second hue. See `StatusMark`.
+ * Ink carries the interface. Errors and warnings are ink too: only their
+ * status square has a colour. See `StatusMark`.
  */
 export const theme = createTheme({
   palette: {
