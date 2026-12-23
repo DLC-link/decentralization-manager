@@ -199,7 +199,6 @@ const InvitationCard = ({
           </Button>
           <Button
             variant="contained"
-            color="success"
             size="small"
             onClick={() => respond("accept")}
             disabled={busy}
@@ -219,7 +218,6 @@ const InvitationCard = ({
               px: 1.25,
               py: 1,
               bgcolor: "action.hover",
-              borderRadius: 1,
             }}
           >
           {invitation.prefix && (
@@ -253,7 +251,7 @@ const InvitationCard = ({
                   fontFamily: "var(--font-mono)",
                   color: "primary.main",
                   cursor: "pointer",
-                  "&:hover": { textDecoration: "underline" },
+                  textDecoration: "underline",
                 }}
               >
                 {truncatePartyId(invitation.dec_party_id)}

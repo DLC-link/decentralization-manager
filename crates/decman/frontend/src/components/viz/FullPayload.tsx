@@ -25,7 +25,7 @@ export const FullPayload = ({ value }: { value: unknown }) => {
           sx={{
             fontFamily: "var(--font-mono)",
             fontSize: 10,
-            letterSpacing: "0.12em",
+            letterSpacing: "0.08em",
             textTransform: "uppercase",
             color: "text.secondary",
           }}
@@ -59,7 +59,6 @@ export const FullPayload = ({ value }: { value: unknown }) => {
           maxHeight: 320,
           overflow: "auto",
           bgcolor: "action.hover",
-          borderRadius: 1,
           fontFamily: "var(--font-mono)",
           fontSize: 12,
           lineHeight: 1.5,

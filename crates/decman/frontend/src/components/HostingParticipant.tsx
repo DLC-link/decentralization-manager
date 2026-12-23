@@ -45,7 +45,6 @@ export const HostingParticipant = ({
         <Link
           component="button"
           variant="body2"
-          underline="hover"
           onClick={() => onOpenPeerConfig(participantId)}
           sx={{ fontWeight: 500 }}
         >

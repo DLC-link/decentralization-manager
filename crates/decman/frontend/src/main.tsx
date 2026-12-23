@@ -1,10 +1,11 @@
-import "@fontsource/space-grotesk/300.css";
-import "@fontsource/space-grotesk/400.css";
-import "@fontsource/space-grotesk/500.css";
-import "@fontsource/space-grotesk/600.css";
-import "@fontsource/space-grotesk/700.css";
-import "@fontsource/roboto-mono/400.css";
-import "@fontsource/roboto-mono/500.css";
+import "@fontsource/vend-sans/latin-600.css";
+import "@fontsource/google-sans/latin-400.css";
+import "@fontsource/google-sans/latin-500.css";
+import "@fontsource/google-sans/latin-700.css";
+import "@fontsource/google-sans/latin-ext-400.css";
+import "@fontsource/google-sans-code/latin-400.css";
+import "@fontsource/google-sans-code/latin-500.css";
+import "@fontsource/google-sans-code/latin-700.css";
 
 import { StrictMode, useEffect, useState, type ReactNode } from "react";
 import { createRoot } from "react-dom/client";

@@ -1,5 +1,4 @@
 import {
-  Badge,
   Box,
   IconButton,
   List,
@@ -8,7 +7,6 @@ import {
   ListItemText,
   Tooltip,
   Typography,
-  useTheme,
 } from "@mui/material";
 import GroupsIcon from "@mui/icons-material/Groups";
 import Inventory2Icon from "@mui/icons-material/Inventory2";
@@ -18,15 +16,14 @@ import LogoutIcon from "@mui/icons-material/Logout";
 import ChevronLeftIcon from "@mui/icons-material/ChevronLeft";
 import ChevronRightIcon from "@mui/icons-material/ChevronRight";
 
-import BitSafeLogoB from "../assets/bitsafe-logo-b.svg";
-import BitSafeLogoDark from "../assets/bitsafe-logo-dark.svg";
-import BitSafeLogoLight from "../assets/bitsafe-logo-light.svg";
+import BitSafeLockup from "../assets/bitsafe-lockup-primary.svg";
+import BitSafeMark from "../assets/bitsafe-mark-green.svg";
 
 import { useAuth } from "../contexts";
 import { BITSAFE_BRANDING } from "../constants";
 import type { Network } from "../types";
 import { Logo, type BuildInfo } from "./Logo";
-import { ThemeSwitcher } from "./ThemeSwitcher";
+import { HEADER_HEIGHT } from "./PageHeader";
 
 export const SIDEBAR_WIDTH = 260;
 export const SIDEBAR_WIDTH_COLLAPSED = 56;
@@ -44,14 +41,6 @@ interface SidebarProps {
   /** Canton network the node is connected to (devnet / testnet / mainnet). */
   network?: Network;
 }
-
-// Network indicator colors — mainnet stands out (production), testnet warns,
-// devnet is informational.
-const NETWORK_COLOR: Record<Network, string> = {
-  mainnet: "success.main",
-  testnet: "warning.main",
-  devnet: "info.main",
-};
 
 const navItems = [
   { label: "Parties", icon: <GroupsIcon />, index: 0 },
@@ -92,19 +81,10 @@ export const Sidebar = ({
   onToggleCollapsed,
   network,
 }: SidebarProps) => {
-  const theme = useTheme();
   const { token, logout } = useAuth();
-  const poweredByLogo =
-    theme.palette.mode === "light" ? BitSafeLogoDark : BitSafeLogoLight;
 
   const countFor = (index: number) =>
     index === 0 ? partyCount : index === 1 ? packageCount : index === 3 ? notificationCount : 0;
-  // A selected nav item has an accent background, so its badge flips to
-  // `secondary` (white on dark) for contrast. Unselected: notifications red,
-  // the rest accent.
-  const badgeColor = (index: number): "primary" | "secondary" | "error" =>
-    activeTab === index ? "secondary" : index === 3 ? "error" : "primary";
-
   return (
     <Box
       sx={{
@@ -116,8 +96,9 @@ export const Sidebar = ({
         transition: "width 0.15s ease-out",
         display: "flex",
         flexDirection: "column",
-        borderRight: `1px solid ${theme.palette.divider}`,
-        backgroundColor: theme.palette.background.paper,
+        borderRight: "1px solid",
+        borderColor: "divider",
+        bgcolor: "background.paper",
         zIndex: 1100,
         overflowX: "hidden",
       }}
@@ -127,12 +108,15 @@ export const Sidebar = ({
         sx={{
           display: "flex",
           flexDirection: collapsed ? "column" : "row",
-          alignItems: collapsed ? "center" : "flex-start",
-          justifyContent: "space-between",
-          gap: 1,
-          px: collapsed ? 1 : 3,
-          pt: 3,
-          pb: 1,
+          alignItems: "center",
+          justifyContent: collapsed ? "center" : "space-between",
+          gap: collapsed ? 0.5 : 1,
+          pl: collapsed ? 0 : 3,
+          pr: collapsed ? 0 : 1,
+          height: HEADER_HEIGHT,
+          flexShrink: 0,
+          borderBottom: "1px solid",
+          borderColor: "divider",
         }}
       >
         {collapsed ? (
@@ -145,9 +129,9 @@ export const Sidebar = ({
           >
             <Box
               component="img"
-              src={BitSafeLogoB}
+              src={BitSafeMark}
               alt=""
-              sx={{ height: 28, display: "block" }}
+              sx={{ height: 24, display: "block" }}
             />
           </IconButton>
         ) : (
@@ -158,53 +142,82 @@ export const Sidebar = ({
           placement="right"
           arrow
         >
-          <IconButton size="small" onClick={onToggleCollapsed} sx={{ mt: collapsed ? 0.5 : -0.5 }}>
+          <IconButton size="small" onClick={onToggleCollapsed}>
             {collapsed ? <ChevronRightIcon fontSize="small" /> : <ChevronLeftIcon fontSize="small" />}
           </IconButton>
         </Tooltip>
       </Box>
 
       {/* Navigation */}
-      <List sx={{ flex: 1, px: collapsed ? 1 : 1.5, pt: 2 }}>
+      <List sx={{ flex: 1, p: 0 }}>
         {navItems.map((item) => {
           const count = countFor(item.index);
+          const selected = activeTab === item.index;
+          // Approvals are work waiting for the operator, so that count alone is
+          // a filled square. The others only say how long a list is.
+          const waiting = item.index === 3;
           const button = (
             <ListItemButton
               key={item.index}
-              selected={activeTab === item.index}
+              selected={selected}
               onClick={() => onTabChange(item.index)}
               sx={{
-                borderRadius: 1.5,
-                mb: 0.5,
-                px: collapsed ? 1 : 2,
+                position: "relative",
+                height: 56,
+                px: collapsed ? 0 : 3,
                 justifyContent: collapsed ? "center" : "flex-start",
-                "&.Mui-selected": {
-                  backgroundColor: "primary.main",
-                  color: "white",
-                  "& .MuiListItemIcon-root": { color: "white" },
-                  "&:hover": { backgroundColor: "primary.dark" },
+                borderBottom: "1px solid",
+                borderColor: "divider",
+                "&:focus-visible": { outlineOffset: -2 },
+                "&.Mui-selected, &.Mui-selected:hover": {
+                  bgcolor: "primary.main",
+                  borderColor: "primary.main",
+                  color: "primary.contrastText",
+                  "& .MuiListItemIcon-root": { color: "inherit" },
                 },
               }}
             >
-              <ListItemIcon sx={{ minWidth: collapsed ? 0 : 40, justifyContent: "center" }}>
-                {collapsed ? (
-                  // Number badges would clip on the narrow rail — show a small
-                  // dot instead (count is visible when expanded).
-                  <Badge
-                    variant="dot"
-                    color={badgeColor(item.index)}
-                    invisible={count === 0}
-                    overlap="circular"
-                  >
-                    {item.icon}
-                  </Badge>
-                ) : (
-                  item.icon
-                )}
+              <ListItemIcon
+                sx={{ minWidth: collapsed ? 0 : 36, "& svg": { fontSize: 20 } }}
+              >
+                {item.icon}
               </ListItemIcon>
-              {!collapsed && <ListItemText primary={item.label} />}
+              {!collapsed && (
+                <ListItemText
+                  primary={item.label}
+                  slotProps={{ primary: { variant: "button" } }}
+                />
+              )}
               {!collapsed && count > 0 && (
-                <Badge badgeContent={count} max={999} color={badgeColor(item.index)} sx={{ mr: 1 }} />
+                <Box
+                  component="span"
+                  sx={{
+                    fontFamily: "var(--font-mono)",
+                    fontSize: 13,
+                    fontWeight: 500,
+                    lineHeight: "22px",
+                    ...(waiting && {
+                      px: 0.75,
+                      bgcolor: selected ? "background.paper" : "primary.main",
+                      color: selected ? "text.primary" : "primary.contrastText",
+                    }),
+                  }}
+                >
+                  {count > 999 ? "999+" : count}
+                </Box>
+              )}
+              {/* A count would clip on the narrow rail, so a square stands in. */}
+              {collapsed && waiting && count > 0 && (
+                <Box
+                  sx={{
+                    position: "absolute",
+                    top: 12,
+                    right: 10,
+                    width: 8,
+                    height: 8,
+                    bgcolor: selected ? "background.paper" : "primary.main",
+                  }}
+                />
               )}
             </ListItemButton>
           );
@@ -222,93 +235,69 @@ export const Sidebar = ({
       {!BITSAFE_BRANDING && !collapsed && (
         <Box
           sx={{
-            px: 2,
-            pt: 1.5,
-            pb: 1,
-            borderTop: `1px solid ${theme.palette.divider}`,
+            px: 3,
+            py: 2,
+            borderTop: "1px solid",
+            borderColor: "divider",
             display: "flex",
-            flexDirection: "column",
             alignItems: "center",
-            gap: 0.5,
+            justifyContent: "space-between",
           }}
         >
-          <Typography variant="caption" color="text.secondary" sx={{ lineHeight: 1 }}>
+          <Typography variant="subtitle2" component="span" sx={{ fontSize: 11 }}>
             Powered by
           </Typography>
-          <img src={poweredByLogo} alt="BitSafe" style={{ height: 18, opacity: 0.85 }} />
+          <img src={BitSafeLockup} alt="BitSafe" style={{ height: 16 }} />
         </Box>
       )}
 
-      {/* Network badge + build version — expanded only, centered */}
-      {!collapsed && (
-        <Box
-          sx={{
-            px: 2,
-            pt: 1.5,
-            display: "flex",
-            flexDirection: "column",
-            alignItems: "center",
-            gap: 0.75,
-            ...(BITSAFE_BRANDING && { borderTop: `1px solid ${theme.palette.divider}` }),
-          }}
-        >
-          {network && (
-            <Box
-              sx={{
-                display: "inline-flex",
-                alignItems: "center",
-                gap: 0.75,
-                px: 1,
-                py: 0.25,
-                borderRadius: 1,
-                border: 1,
-                borderColor: "divider",
-              }}
-            >
-              <Box
-                sx={{
-                  width: 7,
-                  height: 7,
-                  borderRadius: "50%",
-                  bgcolor: NETWORK_COLOR[network] ?? "text.disabled",
-                }}
-              />
+      {/* Network, build version and logout */}
+      <Box
+        sx={{
+          display: "flex",
+          alignItems: "center",
+          justifyContent: collapsed ? "center" : "space-between",
+          gap: 1,
+          pl: collapsed ? 0 : 3,
+          pr: collapsed ? 0 : 1,
+          py: 2,
+          minHeight: 72,
+          borderTop: "1px solid",
+          borderColor: "divider",
+        }}
+      >
+        {!collapsed && (
+          <Box sx={{ minWidth: 0 }}>
+            {network && (
               <Typography
+                variant="subtitle2"
+                component="span"
                 sx={{
-                  fontFamily: "var(--font-mono)",
-                  fontSize: "0.62rem",
-                  letterSpacing: "0.12em",
-                  textTransform: "uppercase",
-                  color: "text.secondary",
+                  display: "inline-block",
+                  mb: 0.75,
+                  px: 0.75,
+                  fontSize: 11,
+                  lineHeight: "18px",
+                  border: "1px solid",
+                  // Production is the only filled one, so it cannot be taken
+                  // for a test network.
+                  ...(network === "mainnet" && {
+                    bgcolor: "primary.main",
+                    borderColor: "primary.main",
+                    color: "primary.contrastText",
+                  }),
                 }}
               >
                 {network}
               </Typography>
-            </Box>
-          )}
-          <Typography
-            variant="caption"
-            color="text.secondary"
-            sx={{ fontFamily: "var(--font-mono)", fontSize: "0.66rem", letterSpacing: "0.02em" }}
-          >
-            {buildStamp(buildInfo)}
-          </Typography>
-        </Box>
-      )}
-
-      {/* Theme switcher + Logout — centered */}
-      <Box
-        sx={{
-          p: collapsed ? 1 : 2,
-          pt: collapsed ? 1 : 1.5,
-          display: "flex",
-          flexDirection: collapsed ? "column" : "row",
-          alignItems: "center",
-          justifyContent: "center",
-          gap: 1,
-        }}
-      >
-        <ThemeSwitcher orientation={collapsed ? "vertical" : "horizontal"} />
+            )}
+            <Typography
+              sx={{ fontFamily: "var(--font-mono)", fontSize: 11, lineHeight: 1.4 }}
+            >
+              {buildStamp(buildInfo)}
+            </Typography>
+          </Box>
+        )}
         {token && (
           <Tooltip title="Log out" placement="right" arrow>
             <IconButton size="small" onClick={logout} color="inherit">

@@ -79,7 +79,7 @@ export const LatencySpark = ({
         strokeLinejoin="round"
         strokeLinecap="round"
       />
-      <circle cx={lastX.toFixed(2)} cy={lastY.toFixed(2)} r={1.9} fill={stroke} />
+      <rect x={lastX - 2} y={lastY - 2} width={4} height={4} fill={stroke} />
     </svg>
   );
 };

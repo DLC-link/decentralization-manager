@@ -6,8 +6,9 @@ import SyncProblemIcon from "@mui/icons-material/SyncProblem";
 import HelpOutlineIcon from "@mui/icons-material/HelpOutlineOutlined";
 import SendIcon from "@mui/icons-material/Send";
 import { ADMIN_ACCESS } from "../constants";
-import type { Theme } from "@mui/material/styles";
-import { finderTableSx, ROW_HOVER_TINT, zebraRow, zebraStripe } from "../styles";
+import { alpha } from "@mui/material/styles";
+import { fault } from "../brand";
+import { zebraRow, zebraStripe } from "../styles";
 import { compareCell, participantLabel, type CellStatus, type PeerIndex, canDistribute } from "../packageCompare";
 import type { ExpectedVersionsResponse, PackageInfo, PeerPackageResult } from "../types";
 import { PEER_COL_WIDTH, VERSION_COL_WIDTH, PACKAGE_MIN_WIDTH } from "./packageColumns";
@@ -16,35 +17,25 @@ import { VersionCell } from "./VersionCell";
 
 // The comparison table's package column stays in view while the peer columns
 // scroll sideways. A pinned cell must be opaque, or the columns scrolling under
-// it show through, so it paints the row's stripe and hover tint as layers over
-// the page background instead of relying on the translucent row colour.
-const layer = (color: string) => `linear-gradient(${color}, ${color})`;
+// it show through.
 const pinnedCellSx = (index: number) => ({
   position: "sticky",
   left: 0,
   zIndex: 1,
-  backgroundImage: (theme: Theme) =>
-    `${layer(zebraStripe(theme, index))}, ${layer(theme.palette.background.default)}`,
-  // A hovered row's other cells show the tint twice over the page, with no
-  // stripe, so this one layers it the same way.
-  "tr:hover > &": {
-    backgroundImage: (theme: Theme) =>
-      `${layer(ROW_HOVER_TINT)}, ${layer(ROW_HOVER_TINT)}, ${layer(theme.palette.background.default)}`,
-  },
+  backgroundColor: zebraStripe(index),
 });
 
-const statusColor = (status: CellStatus, rowIndex: number): string => {
-  const even = rowIndex % 2 === 0;
+const statusColor = (status: CellStatus): string => {
   switch (status) {
     case "match":
-      return even ? "rgba(76, 175, 80, 0.08)" : "rgba(76, 175, 80, 0.15)";
+      return "transparent";
     case "other_version":
-      return even ? "rgba(255, 152, 0, 0.10)" : "rgba(255, 152, 0, 0.18)";
+      return alpha(fault.warning, 0.1);
     case "missing":
-      return even ? "rgba(244, 67, 54, 0.08)" : "rgba(244, 67, 54, 0.15)";
+      return alpha(fault.error, 0.1);
     case "unknown":
     case "unreachable":
-      return even ? "transparent" : "action.hover";
+      return "transparent";
   }
 };
 
@@ -82,7 +73,6 @@ const PackageComparisonTable = ({
       // edge while the column itself painted full width. The Finder
       // rule replaces both with a fixed gutter, so the package name
       // stays at the left of the pane at any window width.
-      ...finderTableSx,
       // Grows with the peer count, so the columns keep their width
       // and the table overflows into the scroller instead of every
       // column shrinking as peers are added.
@@ -134,6 +124,8 @@ const PackageComparisonTable = ({
               fontWeight: "bold",
               textAlign: "center",
               whiteSpace: "nowrap",
+              // A peer's name is an identifier, so it keeps its own case.
+              "&.MuiTableCell-head": { textTransform: "none", letterSpacing: 0 },
             }}
           >
             {/* Dim the contents, not the cell: the header is sticky,
@@ -241,7 +233,7 @@ const PackageComparisonTable = ({
                   sx={{
                     py: 1,
                     textAlign: "center",
-                    bgcolor: statusColor(status, idx),
+                    bgcolor: statusColor(status),
                   }}
                 >
                   {status === "match" && (

@@ -12,7 +12,7 @@ import { OnboardingDialog } from "./components/OnboardingDialog";
 import { useExternalParties } from "./useExternalParties";
 import { NotificationsView } from "./components/NotificationsView";
 import { useSnackbar } from "./contexts";
-import { API_BASE } from "./constants";
+import { ADMIN_ACCESS, API_BASE } from "./constants";
 import { authenticatedFetch } from "./api";
 import { useHiddenParties } from "./useHiddenParties";
 import { favoritesFirst, useFavoriteParties } from "./useFavoriteParties";
@@ -93,7 +93,6 @@ const App = () => {
   const [configPeerId, setConfigPeerId] = useState<string | null>(
     INITIAL_ROUTE.configPeerId,
   );
-  const [showSearchBar, setShowSearchBar] = useState(true);
   const [showHidden, setShowHidden] = useState(false);
   const { toggle: toggleHidden, isHidden } = useHiddenParties();
   const { favorites, toggle: toggleFavorite, isFavorite } = useFavoriteParties();
@@ -128,7 +127,6 @@ const App = () => {
       (p) => p.party_id.startsWith(loadedPrefix) && !hosted.has(p.party_id),
     );
   }, [formerParties, parties, loadedPrefix, sharedWith]);
-  const lastScrollY = useRef(0);
   const savedScrollY = useRef(0);
   const partiesLoaded = useRef(INITIAL_ROUTE.tab === 0);
   // The prefix the loaded list was read with, or null before the first read.
@@ -192,21 +190,6 @@ const App = () => {
       history.scrollRestoration = "manual";
     }
     window.scrollTo(0, 0);
-  }, []);
-
-  useEffect(() => {
-    const handleScroll = () => {
-      const currentScrollY = window.scrollY;
-      if (currentScrollY > lastScrollY.current && currentScrollY > 100) {
-        setShowSearchBar(false);
-      } else {
-        setShowSearchBar(true);
-      }
-      lastScrollY.current = currentScrollY;
-    };
-
-    window.addEventListener("scroll", handleScroll, { passive: true });
-    return () => window.removeEventListener("scroll", handleScroll);
   }, []);
 
   useEffect(() => {
@@ -465,7 +448,7 @@ const App = () => {
       error={error}
       setError={setError}
       showingDetail={showingDetail}
-      showSearchBar={showSearchBar}
+      onCreateParty={ADMIN_ACCESS ? () => setOnboardingDialogOpen(true) : undefined}
       filter={filterControls}
     >
       <Container
@@ -593,7 +576,6 @@ const App = () => {
       {/* Tab 2: Configuration — edge-to-edge */}
       {activeTab === 2 && !loading && !error && (
         <ConfigurationTab
-          isLargeScreen={isLargeScreen}
           nodeConfig={nodeConfig}
           nodeHealth={nodeHealth}
           selfLatency={selfLatency}

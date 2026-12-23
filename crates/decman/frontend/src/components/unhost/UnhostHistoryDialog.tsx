@@ -28,7 +28,6 @@ const AuditRow = ({ entry }: { entry: UnhostAuditEntry }) => {
       sx={{
         border: "1px solid",
         borderColor: "divider",
-        borderRadius: "8px",
         p: 1.5,
         display: "flex",
         flexDirection: "column",

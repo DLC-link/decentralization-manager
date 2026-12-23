@@ -39,11 +39,9 @@ const renderCard = (
     </SnackbarProvider>,
   );
 
-// The tooltip labels the dot's wrapper; the last child is the solid dot (a
-// live dot also renders a halo before it).
+// An unreachable square is only an outline, so the border carries the colour.
 const dotColor = (label: string) => {
-  const dot = screen.getByLabelText(label).lastElementChild as HTMLElement;
-  return window.getComputedStyle(dot).backgroundColor;
+  return window.getComputedStyle(screen.getByLabelText(label)).borderTopColor;
 };
 
 describe("NodeHealthCard browser link", () => {

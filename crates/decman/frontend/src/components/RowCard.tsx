@@ -1,5 +1,4 @@
 import { Box, Collapse } from "@mui/material";
-import { alpha } from "@mui/material/styles";
 import ExpandMoreIcon from "@mui/icons-material/ExpandMore";
 import { useState, type ReactNode } from "react";
 import { EXPANDER_SLOT } from "../styles";
@@ -46,35 +45,28 @@ export const RowCard = ({
     <Box
       {...dataAttrs}
       sx={{
+        position: "relative",
         border: "1px solid",
-        borderColor: warning
-          ? (t) => alpha(t.palette.warning.main, 0.5)
-          : "divider",
-        // An inset shadow rather than a wider left border, so the row's
-        // columns stay aligned with the rows around it.
+        borderColor: warning ? "warning.main" : "divider",
+        // Rows stack like courses of one block: each shares its edge with the
+        // row above, and the row under the pointer draws its own on top.
+        "& + &": { mt: "-1px" },
         ...(warning && {
-          boxShadow: (t) => `inset 3px 0 0 ${t.palette.warning.main}`,
+          zIndex: 1,
+          "&::before": {
+            content: '""',
+            position: "absolute",
+            inset: "-1px auto -1px -1px",
+            width: 4,
+            bgcolor: "warning.main",
+          },
         }),
-        borderRadius: "8px",
         bgcolor: "background.paper",
-        opacity: dimmed ? 0.45 : 1,
-        transition:
-          "border-color 0.15s ease-out, background-color 0.15s ease-out, opacity 0.15s ease-out",
-        // Every row lifts on hover, whether or not it is clickable: the lists
-        // are read across, and the tint is what tracks the eye along one row.
-        "&:hover": {
-          borderColor: warning
-            ? "warning.main"
-            : (t) => (t.palette.mode === "dark" ? "#3A332E" : "#C9C2BE"),
-          bgcolor: (t) =>
-            t.palette.mode === "dark"
-              ? "rgba(255, 255, 255, 0.035)"
-              : "rgba(0, 0, 0, 0.022)",
-        },
-        "&:focus-within": {
-          borderColor: warning
-            ? "warning.main"
-            : (t) => (t.palette.mode === "dark" ? "#3A332E" : "#C9C2BE"),
+        "& > *": { opacity: dimmed ? 0.45 : 1 },
+        "&:hover, &:focus-within": {
+          zIndex: 2,
+          borderColor: warning ? "warning.main" : "text.primary",
+          bgcolor: "action.hover",
         },
       }}
     >
@@ -101,13 +93,12 @@ export const RowCard = ({
         sx={{
           display: "flex",
           alignItems: "center",
-          gap: 2,
+          gap: { xs: 1, sm: 2 },
           p: "9px 16px",
-          borderRadius: "8px",
           // One height for every card list, whatever a row happens to carry: the
           // parties rows hold 30px icon buttons while the external-parties rows are
           // text only, and left alone the two lists would sit at different heights.
-          minHeight: 48,
+          minHeight: 52,
           ...(activate && { cursor: "pointer" }),
           "&:focus-visible": {
             outline: "2px solid var(--accent)",

@@ -172,7 +172,6 @@ const ExecuteForm = ({
                       p: 2,
                       border: 1,
                       borderColor: "divider",
-                      borderRadius: 1,
                     }}
                   >
                     <Box

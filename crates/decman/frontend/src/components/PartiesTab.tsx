@@ -120,7 +120,7 @@ export const PartiesTab = ({
     // bar can sit at the bottom of the view on a short page.
     <Box
       sx={{
-        pt: isLargeScreen ? 4 : 0,
+        pt: isLargeScreen ? (showingDetail ? 2 : 1) : 0,
         flex: 1,
         display: "flex",
         flexDirection: "column",
@@ -152,9 +152,7 @@ export const PartiesTab = ({
         />
       ) : (
         <>
-          {isLargeScreen ? (
-            <Box sx={{ height: 48 }} />
-          ) : (
+          {!isLargeScreen && (
             <Box sx={{ mt: 2, mb: 2, px: 2 }}>
               <Box
                 sx={{
@@ -215,7 +213,7 @@ export const PartiesTab = ({
                 </IconButton>
               </Box>
               {refreshingParties && (
-                <LinearProgress sx={{ mt: 1, borderRadius: 1 }} />
+                <LinearProgress sx={{ mt: 1 }} />
               )}
             </Box>
           )}
@@ -223,6 +221,8 @@ export const PartiesTab = ({
           <Tabs
             value={partiesView}
             onChange={(_e, v) => setPartiesView(v)}
+            variant="scrollable"
+            scrollButtons={false}
             sx={{ ...columnSx, mb: 1 }}
           >
             <Tab value="decentralized" label="Decentralized Parties" />
@@ -268,7 +268,7 @@ export const PartiesTab = ({
         </>
       )}
 
-      {ADMIN_ACCESS && !showingDetail && partiesView === "decentralized" && (
+      {ADMIN_ACCESS && !isLargeScreen && !showingDetail && partiesView === "decentralized" && (
         <Tooltip title="Create Party" arrow>
           <Fab
             color="primary"

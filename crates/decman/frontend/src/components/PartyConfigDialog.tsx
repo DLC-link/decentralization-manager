@@ -338,9 +338,8 @@ export const PartyConfigDialog = ({
                 top: 0,
                 left: 0,
                 right: 0,
-                height: 16,
-                background:
-                  "linear-gradient(to bottom, rgba(0,0,0,0.08), transparent)",
+                height: "1px",
+                bgcolor: "text.primary",
                 pointerEvents: "none",
                 opacity: canScrollUp ? 1 : 0,
                 transition: "opacity 0.2s",
@@ -670,9 +669,8 @@ export const PartyConfigDialog = ({
                 bottom: 0,
                 left: 0,
                 right: 0,
-                height: 16,
-                background:
-                  "linear-gradient(to top, rgba(0,0,0,0.08), transparent)",
+                height: "1px",
+                bgcolor: "text.primary",
                 pointerEvents: "none",
                 opacity: canScrollDown ? 1 : 0,
                 transition: "opacity 0.2s",

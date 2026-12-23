@@ -63,9 +63,6 @@ const PartyParticipantsTable = ({
               <Chip
                 label={p.permission}
                 size="small"
-                color={
-                  p.permission === "submission" ? "success" : "default"
-                }
               />
             </TableCell>
             <TableCell sx={{ py: 1 }} align="right">

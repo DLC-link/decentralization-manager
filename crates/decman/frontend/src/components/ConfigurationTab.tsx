@@ -13,7 +13,6 @@ import type {
 } from "../types";
 
 interface ConfigurationTabProps {
-  isLargeScreen: boolean;
   nodeConfig: NodeConfig | null;
   nodeHealth: NodeHealthResponse | null;
   selfLatency: { ms?: number; seq: number };
@@ -31,7 +30,6 @@ interface ConfigurationTabProps {
  * configuration.
  */
 export const ConfigurationTab = ({
-  isLargeScreen,
   nodeConfig,
   nodeHealth,
   selfLatency,
@@ -43,7 +41,7 @@ export const ConfigurationTab = ({
   configPeerId,
   showSharedParties,
 }: ConfigurationTabProps) => (
-  <Box sx={{ pt: isLargeScreen ? 4 : 0 }}>
+  <Box>
     {nodeConfig ? (
       <>
         <Box sx={{ px: "var(--content-pad)", py: 2 }}>

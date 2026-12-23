@@ -8,7 +8,7 @@ import { useSnackbar } from "../../contexts";
 import { formatActionDetails, formatActionType } from "../../governanceFormat";
 import { ExecuteDialog } from "../ExecuteDialog";
 import { ApprovalCard, Pill } from "../viz/ApprovalCard";
-import { ConfirmAvatars, ConfirmRing } from "../viz/ConfirmRing";
+import { Confirmations } from "../viz/Confirmations";
 import { FullPayload } from "../viz/FullPayload";
 import type { CancelConfirmationRequest, ConfirmActionRequest, DisclosedContractInput, ExecuteActionRequest, GovernanceAction } from "../../types";
 import { formatRelativeTime, truncatePartyId } from "./format";
@@ -200,11 +200,10 @@ const ActionCard = ({
                   fontSize: 12,
                   color: "text.primary",
                   bgcolor: "action.hover",
-                  borderRadius: "6px",
                   px: 0.75,
                   py: 0.25,
                   cursor: "pointer",
-                  "&:hover": { color: "primary.main" },
+                  "&:hover": { textDecoration: "underline" },
                 }}
               >
                 {truncatePartyId(party.partyId)}
@@ -224,18 +223,13 @@ const ActionCard = ({
           </Box>
         }
         footerLeft={
-          <Box sx={{ display: "flex", alignItems: "center", gap: 1.5 }}>
-            <ConfirmRing
+          <Confirmations
               count={action.confirmation_count}
               threshold={party.threshold}
               canExecute={action.can_execute}
-            />
-            <ConfirmAvatars
-              confirmations={action.confirmations}
-              memberPartyId={party.memberPartyId}
-              threshold={party.threshold}
-            />
-          </Box>
+            confirmations={action.confirmations}
+            memberPartyId={party.memberPartyId}
+          />
         }
         actions={
           <>
@@ -254,7 +248,6 @@ const ActionCard = ({
                 <Button
                   size="small"
                   variant="contained"
-                  color="success"
                   onClick={handleConfirm}
                   disabled={busy || !party.rulesContractId}
                 >
@@ -284,7 +277,7 @@ const ActionCard = ({
               sx={{
                 fontFamily: "var(--font-mono)",
                 fontSize: 10,
-                letterSpacing: "0.12em",
+                letterSpacing: "0.08em",
                 textTransform: "uppercase",
                 color: "text.secondary",
                 mb: 1,
@@ -300,7 +293,6 @@ const ActionCard = ({
                 px: 1.25,
                 py: 1,
                 bgcolor: "action.hover",
-                borderRadius: 1,
               }}
             >
               {details.map((d, i) => (
@@ -376,7 +368,7 @@ const ActionCard = ({
                 </Typography>
                 <Typography
                   variant="body2"
-                  sx={{ mt: 0.5, px: 1.25, py: 1, bgcolor: "action.hover", borderRadius: 1 }}
+                  sx={{ mt: 0.5, px: 1.25, py: 1, bgcolor: "action.hover" }}
                 >
                   {cancelledProposal.description}
                 </Typography>

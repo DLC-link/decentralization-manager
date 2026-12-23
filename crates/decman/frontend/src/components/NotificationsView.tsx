@@ -66,7 +66,6 @@ const NotificationSkeleton = () => (
       p: 2,
       border: 1,
       borderColor: "divider",
-      borderRadius: 2,
       display: "flex",
       flexDirection: "column",
       gap: 1.25,
@@ -351,7 +350,7 @@ export const NotificationsView = ({
           borderColor: "divider",
         }}
       >
-        <Box sx={{ display: "flex", flexWrap: "wrap", gap: 1 }}>
+        <Box sx={{ display: "flex", flexWrap: "wrap" }}>
           {statusChips.map((c) => {
             const active = statusFilter === c.key;
             return (
@@ -362,37 +361,32 @@ export const NotificationsView = ({
                 sx={{
                   display: "inline-flex",
                   alignItems: "center",
-                  gap: 0.75,
-                  fontFamily: "inherit",
-                  fontSize: 13,
+                  gap: 1,
+                  minHeight: 36,
+                  fontFamily: "var(--font-mono)",
+                  fontSize: 12,
                   fontWeight: 500,
-                  color: active ? "text.primary" : "text.secondary",
-                  bgcolor: active
-                    ? "rgba(214, 58, 15, 0.08)"
-                    : "background.paper",
+                  letterSpacing: "0.05em",
+                  textTransform: "uppercase",
+                  color: active ? "background.paper" : "text.primary",
+                  bgcolor: active ? "text.primary" : "background.paper",
                   border: "1px solid",
-                  borderColor: active ? "var(--accent)" : "divider",
-                  borderRadius: "8px",
+                  borderColor: "text.primary",
+                  "& + &": { ml: "-1px" },
                   px: 1.5,
-                  py: 0.75,
                   cursor: "pointer",
-                  transition: "color .15s, border-color .15s, background .15s",
-                  "&:hover": { color: "text.primary" },
+                  ...(!active && { "&:hover": { bgcolor: "action.hover" } }),
                 }}
               >
                 {c.label}
                 <Box
                   component="span"
                   sx={{
-                    fontFamily: "var(--font-mono)",
-                    fontSize: 12,
-                    fontWeight: 600,
-                    color:
-                      c.key === "you"
-                        ? "var(--accent)"
-                        : active
-                          ? "text.primary"
-                          : "text.disabled",
+                    ...(c.key === "you" && {
+                      px: 0.5,
+                      bgcolor: "primary.main",
+                      color: "primary.contrastText",
+                    }),
                   }}
                 >
                   {groupCount[c.key]}
@@ -412,20 +406,22 @@ export const NotificationsView = ({
                 component="button"
                 key={c.key}
                 onClick={() => setTypeFilter(c.key)}
+                aria-pressed={active}
                 sx={{
+                  minHeight: 36,
                   fontFamily: "var(--font-mono)",
                   fontSize: 12,
-                  letterSpacing: "0.04em",
+                  fontWeight: active ? 500 : 400,
+                  letterSpacing: "0.05em",
                   textTransform: "uppercase",
-                  color: active ? "text.primary" : "text.disabled",
-                  bgcolor: active ? "background.paper" : "transparent",
-                  border: "1px solid",
-                  borderColor: active ? "text.disabled" : "divider",
-                  borderRadius: "6px",
-                  px: 1.1,
-                  py: 0.65,
+                  color: active ? "primary.main" : "text.primary",
+                  bgcolor: "transparent",
+                  border: 0,
+                  borderBottom: "2px solid",
+                  borderColor: active ? "primary.main" : "transparent",
+                  px: 0.75,
                   cursor: "pointer",
-                  transition: "color .15s, border-color .15s",
+                  "&:hover": { bgcolor: "action.hover" },
                 }}
               >
                 {c.label}
@@ -483,16 +479,8 @@ export const NotificationsView = ({
               )}
               <Typography
                 component="h2"
-                sx={{
-                  fontFamily: "var(--font-mono)",
-                  fontSize: 11,
-                  fontWeight: 500,
-                  letterSpacing: "0.12em",
-                  textTransform: "uppercase",
-                  m: 0,
-                  lineHeight: 1,
-                  color: group === "you" ? "var(--accent)" : "text.secondary",
-                }}
+                variant="h6"
+                sx={{ color: "text.primary" }}
               >
                 {label}
               </Typography>
@@ -500,11 +488,9 @@ export const NotificationsView = ({
                 component="span"
                 sx={{
                   fontFamily: "var(--font-mono)",
-                  fontSize: 11,
-                  fontWeight: 600,
-                  color: "text.secondary",
+                  fontSize: 13,
+                  fontWeight: 500,
                   bgcolor: "action.hover",
-                  borderRadius: "20px",
                   px: 1,
                   py: 0.25,
                 }}

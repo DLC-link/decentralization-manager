@@ -14,10 +14,12 @@ import { usePagination } from "../usePagination";
 import {
   AUTH_SLOT,
   STAR_SLOT,
+  TRAILING_SLOTS,
   VISIBILITY_SLOT,
   columnSx,
   fabGutterSx,
   legendSx,
+  slotLegendSx,
 } from "../styles";
 import type {
   DecentralizedParty,
@@ -108,7 +110,7 @@ export const PartyList = ({
           sx={{
             display: "flex",
             alignItems: "center",
-            gap: 2,
+            gap: { xs: 1, sm: 2 },
             px: "16px",
             pb: 1,
           }}
@@ -121,34 +123,19 @@ export const PartyList = ({
           </Typography>
           <Typography
             component="span"
-            sx={{
-              ...legendSx,
-              width: AUTH_SLOT,
-              textAlign: "right",
-              flexShrink: 0,
-            }}
+            sx={{ ...slotLegendSx, width: AUTH_SLOT }}
           >
             Auth
           </Typography>
           <Typography
             component="span"
-            sx={{
-              ...legendSx,
-              width: STAR_SLOT,
-              textAlign: "right",
-              flexShrink: 0,
-            }}
+            sx={{ ...slotLegendSx, width: STAR_SLOT }}
           >
             Star
           </Typography>
           <Typography
             component="span"
-            sx={{
-              ...legendSx,
-              width: VISIBILITY_SLOT,
-              textAlign: "right",
-              flexShrink: 0,
-            }}
+            sx={{ ...slotLegendSx, width: VISIBILITY_SLOT }}
           >
             Visibility
           </Typography>
@@ -165,7 +152,7 @@ export const PartyList = ({
           </Typography>
         )}
 
-        <Box sx={{ display: "flex", flexDirection: "column", gap: 1 }}>
+        <Box sx={{ display: "flex", flexDirection: "column" }}>
           {pageItems.map((party) => {
             const auth = authStatuses.find(
               (a) => a.dec_party_id === party.party_id,
@@ -211,7 +198,7 @@ export const PartyList = ({
                       }}
                     >
                       {starred ? (
-                        <StarIcon sx={{ fontSize: 18, color: "warning.main" }} />
+                        <StarIcon sx={{ fontSize: 18, color: "primary.main" }} />
                       ) : (
                         <StarBorderIcon sx={{ fontSize: 18 }} />
                       )}
@@ -257,7 +244,7 @@ export const PartyList = ({
             >
               No longer hosted by this node
             </Typography>
-            <Box sx={{ display: "flex", flexDirection: "column", gap: 1 }}>
+            <Box sx={{ display: "flex", flexDirection: "column" }}>
               {formerParties.map((party) => {
                 const chip = PURGE_CHIP[party.purge_status];
                 return (
@@ -271,11 +258,9 @@ export const PartyList = ({
                   >
                     <PartyIdText partyId={party.party_id} />
                     <Box sx={{ width: AUTH_SLOT, flexShrink: 0 }} />
-                    {/* Spans the star and visibility columns and the gap
-                      * between them, so the chip ends where they do. */}
                     <Box
                       sx={{
-                        width: STAR_SLOT + 16 + VISIBILITY_SLOT,
+                        width: TRAILING_SLOTS,
                         flexShrink: 0,
                         display: "flex",
                         justifyContent: "flex-end",

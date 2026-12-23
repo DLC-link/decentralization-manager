@@ -1,6 +1,6 @@
 import { Skeleton, Table, TableHead, TableBody, TableRow, TableCell } from "@mui/material";
 import { CopyableText } from "./CopyableText";
-import { finderTableSx, zebraRow } from "../styles";
+import { zebraRow } from "../styles";
 import type { VettedPackageInfo } from "../types";
 import { VERSION_COL_WIDTH, PACKAGE_ID_COL_WIDTH, LOCAL_TABLE_MIN_WIDTH } from "./packageColumns";
 import { VersionCell } from "./VersionCell";
@@ -17,7 +17,7 @@ const LocalPackagesSkeleton = () => (
   <Table
     size="small"
     stickyHeader
-    sx={{ minWidth: LOCAL_TABLE_MIN_WIDTH, tableLayout: "fixed", ...finderTableSx }}
+    sx={{ minWidth: LOCAL_TABLE_MIN_WIDTH, tableLayout: "fixed" }}
   >
     {localColumns}
     <TableHead>
@@ -47,7 +47,7 @@ const LocalPackagesTable = ({ localPaging }: LocalPackagesTableProps) => (
   <Table
     size="small"
     stickyHeader
-    sx={{ minWidth: LOCAL_TABLE_MIN_WIDTH, tableLayout: "fixed", ...finderTableSx }}
+    sx={{ minWidth: LOCAL_TABLE_MIN_WIDTH, tableLayout: "fixed" }}
   >
     {localColumns}
     <TableHead>

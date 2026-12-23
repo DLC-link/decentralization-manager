@@ -474,7 +474,6 @@ export const ContractsDialog = ({
                               display: "flex",
                               alignItems: "center",
                               bgcolor: "action.hover",
-                              borderRadius: 1,
                               px: 1,
                               py: 0.5,
                             }}

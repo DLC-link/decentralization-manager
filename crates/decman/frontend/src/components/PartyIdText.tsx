@@ -52,9 +52,14 @@ export const PartyIdText = ({
             component="span"
             sx={{
               font: "inherit",
-              fontWeight: 500,
-              color: "text.primary",
+              fontWeight: 700,
+              color: "primary.main",
+              // Shrinks only once the namespace has given up all its room.
               flexShrink: 0,
+              maxWidth: "100%",
+              overflow: "hidden",
+              textOverflow: "ellipsis",
+              whiteSpace: "nowrap",
             }}
           >
             {prefix}
@@ -64,7 +69,6 @@ export const PartyIdText = ({
               component="span"
               sx={{
                 font: "inherit",
-                color: "text.disabled",
                 minWidth: 0,
                 overflow: "hidden",
                 textOverflow: "ellipsis",

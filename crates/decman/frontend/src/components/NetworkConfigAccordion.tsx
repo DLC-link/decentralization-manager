@@ -386,7 +386,7 @@ export const NetworkConfigAccordion = ({
   return (
     <Box>
       <Box sx={{ display: "flex", justifyContent: "space-between", alignItems: "center", px: "var(--content-pad)", py: 2 }}>
-            <Typography variant="subtitle1">Peers:</Typography>
+            <Typography variant="h6" component="h2">Peers</Typography>
             <Box sx={{ display: "flex", gap: 1 }}>
               {selfEntry && (
                 <Button

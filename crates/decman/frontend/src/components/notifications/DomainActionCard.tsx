@@ -6,7 +6,7 @@ import { authenticatedFetch } from "../../api";
 import { copyToClipboard } from "../../clipboard";
 import { useSnackbar } from "../../contexts";
 import { ApprovalCard, Pill } from "../viz/ApprovalCard";
-import { ConfirmAvatars, ConfirmRing } from "../viz/ConfirmRing";
+import { Confirmations } from "../viz/Confirmations";
 import { FullPayload } from "../viz/FullPayload";
 import type { DomainGovernanceAction } from "../../types";
 import { formatRelativeTime, formatTimeUntil, truncatePartyId } from "./format";
@@ -254,11 +254,10 @@ const DomainActionCard = ({
               fontSize: 12,
               color: "text.primary",
               bgcolor: "action.hover",
-              borderRadius: "6px",
               px: 0.75,
               py: 0.25,
               cursor: "pointer",
-              "&:hover": { color: "primary.main" },
+              "&:hover": { textDecoration: "underline" },
             }}
           >
             {truncatePartyId(party.partyId)}
@@ -266,18 +265,13 @@ const DomainActionCard = ({
         </Box>
       }
       footerLeft={
-        <Box sx={{ display: "flex", alignItems: "center", gap: 1.5 }}>
-          <ConfirmRing
+        <Confirmations
             count={domainAction.confirmation_count}
             threshold={party.threshold}
             canExecute={domainAction.can_execute}
-          />
-          <ConfirmAvatars
             confirmations={domainAction.confirmations}
             memberPartyId={party.memberPartyId}
-            threshold={party.threshold}
           />
-        </Box>
       }
       actions={
         domainAction.orphaned ? (
@@ -339,7 +333,6 @@ const DomainActionCard = ({
                 <Button
                   size="small"
                   variant="contained"
-                  color="success"
                   onClick={handleConfirm}
                   disabled={busy || !party.rulesContractId}
                 >
@@ -389,7 +382,7 @@ const DomainActionCard = ({
             sx={{
               fontFamily: "var(--font-mono)",
               fontSize: 10,
-              letterSpacing: "0.12em",
+              letterSpacing: "0.08em",
               textTransform: "uppercase",
               color: "text.secondary",
             }}
@@ -422,7 +415,7 @@ const DomainActionCard = ({
       {domainAction.description && (
         <Typography
           variant="body2"
-          sx={{ px: 1.25, py: 1, bgcolor: "action.hover", borderRadius: 1 }}
+          sx={{ px: 1.25, py: 1, bgcolor: "action.hover" }}
         >
           {domainAction.description}
         </Typography>
@@ -462,7 +455,6 @@ const DomainActionCard = ({
               px: 1.25,
               py: 1,
               bgcolor: "action.hover",
-              borderRadius: 1,
             }}
           >
             {rows.map((r) => (
@@ -530,7 +522,6 @@ const DomainActionCard = ({
               px: 1.25,
               py: 1,
               bgcolor: "action.hover",
-              borderRadius: 1,
             }}
           >
             {rows.map((r) => (
@@ -604,7 +595,6 @@ const DomainActionCard = ({
               px: 1.25,
               py: 1,
               bgcolor: "action.hover",
-              borderRadius: 1,
             }}
           >
             {rows.map((r) => (
@@ -700,7 +690,6 @@ const DomainActionCard = ({
             px: 1.25,
             py: 1,
             bgcolor: "action.hover",
-            borderRadius: 1,
           }}
         >
           {[

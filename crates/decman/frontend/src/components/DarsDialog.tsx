@@ -318,7 +318,6 @@ export const DarsDialog = ({
                     p: 1,
                     border: "1px solid",
                     borderColor: "divider",
-                    borderRadius: 1,
                   }}
                 >
                   {darFiles.map((file, index) => (
@@ -331,7 +330,6 @@ export const DarsDialog = ({
                         px: 1,
                         py: 0.5,
                         bgcolor: "action.hover",
-                        borderRadius: 1,
                       }}
                     >
                       <Typography variant="body2">{file.filename}</Typography>

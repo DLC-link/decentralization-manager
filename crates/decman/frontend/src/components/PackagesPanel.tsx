@@ -295,7 +295,7 @@ export const PackagesPanel = ({
 
   return (
     <Box sx={{ display: "flex", flexDirection: "column", flex: 1, minHeight: 0 }}>
-      <Box sx={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 2, mb: 2, flexShrink: 0, px: "24px", pt: 2 }}>
+      <Box sx={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 2, mb: 2, flexShrink: 0, px: "var(--content-pad)", pt: 2 }}>
         <Box sx={{ display: "flex", alignItems: "center", gap: 2, flex: 1, minWidth: 0 }}>
           <TextField
             size="small"
@@ -327,7 +327,7 @@ export const PackagesPanel = ({
               onClick={() => toggleGroup(g.key)}
               aria-pressed={groupKeys.includes(g.key)}
               data-testid={`package-group-${g.key}`}
-              sx={{ borderRadius: 999, px: 0.5 }}
+              sx={{ px: 0.5 }}
             />
           ))}
         </Box>
@@ -372,7 +372,7 @@ export const PackagesPanel = ({
         </Box>
       </Box>
 
-      <Box sx={{ display: "flex", alignItems: "center", gap: 2, mb: 2, flexShrink: 0, px: "24px", flexWrap: "wrap" }}>
+      <Box sx={{ display: "flex", alignItems: "center", gap: 2, mb: 2, flexShrink: 0, px: "var(--content-pad)", flexWrap: "wrap" }}>
         <Autocomplete
           multiple
           size="small"
@@ -430,24 +430,24 @@ export const PackagesPanel = ({
         </Typography>
       </Box>
       {comparison && selected.length === 0 && (
-        <Alert severity="info" sx={{ mx: "24px", mb: 2, flexShrink: 0 }}>
+        <Alert severity="info" sx={{ mx: "var(--content-pad)", mb: 2, flexShrink: 0 }}>
           Comparing with every configured peer. Select participants to narrow the comparison.
         </Alert>
       )}
       {comparison && expectedMissingHere.length > 0 && (
-        <Alert severity="warning" sx={{ mx: "24px", mb: 2, flexShrink: 0 }} data-testid="expected-not-held">
+        <Alert severity="warning" sx={{ mx: "var(--content-pad)", mb: 2, flexShrink: 0 }} data-testid="expected-not-held">
           {`This node does not hold the expected version of ${expectedMissingHere
             .map((e) => `${e.package_name} ${e.version}`)
             .join(", ")}.`}
         </Alert>
       )}
       {comparison && expectedError && (
-        <Alert severity="info" sx={{ mx: "24px", mb: 2, flexShrink: 0 }}>
+        <Alert severity="info" sx={{ mx: "var(--content-pad)", mb: 2, flexShrink: 0 }}>
           {`Expected versions are unavailable: ${expectedError}. Observed versions are still compared.`}
         </Alert>
       )}
       {summary && (
-        <Box sx={{ mx: "24px", mb: 2, flexShrink: 0 }} data-testid="comparison-summary">
+        <Box sx={{ mx: "var(--content-pad)", mb: 2, flexShrink: 0 }} data-testid="comparison-summary">
           {summary.differing === 0 && summary.missing === 0 ? (
             <Alert severity="success">
               No version differences found for the selected participants and package set.
@@ -499,9 +499,8 @@ export const PackagesPanel = ({
               bottom: 0,
               left: 0,
               right: 0,
-              height: 16,
-              background:
-                "linear-gradient(to top, rgba(0,0,0,0.08), transparent)",
+              height: "1px",
+              bgcolor: "text.primary",
               pointerEvents: "none",
               opacity: canScrollDown ? 1 : 0,
               transition: "opacity 0.2s",

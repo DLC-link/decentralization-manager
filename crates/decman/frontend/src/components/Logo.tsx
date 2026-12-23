@@ -1,9 +1,8 @@
 import { useRef, useState } from "react";
-import { Box, Typography, useTheme } from "@mui/material";
+import { Box, Typography } from "@mui/material";
 
-import BitSafeLogoB from "../assets/bitsafe-logo-b.svg";
-import BitSafeLogoDark from "../assets/bitsafe-logo-dark.svg";
-import BitSafeLogoLight from "../assets/bitsafe-logo-light.svg";
+import BitSafeLockup from "../assets/bitsafe-lockup-primary.svg";
+import BitSafeMark from "../assets/bitsafe-mark-green.svg";
 
 import { BITSAFE_BRANDING } from "../constants";
 
@@ -38,9 +37,6 @@ export const Logo = ({
   subtitle = "Decentralization Manager",
   buildInfo,
 }: LogoProps) => {
-  const theme = useTheme();
-  const wordmark =
-    theme.palette.mode === "light" ? BitSafeLogoDark : BitSafeLogoLight;
   const [showBuildInfo, setShowBuildInfo] = useState(false);
   const clickCount = useRef(0);
 
@@ -67,11 +63,11 @@ export const Logo = ({
 
   if (!BITSAFE_BRANDING) {
     // Co-brand mode: replace the "itsafe" wordmark with "Decentralization
-    // Manager" as the app name. Keep the orange "B" mark on its left.
+    // Manager" as the app name. Keep the "B" mark on its left.
     return (
       <Box sx={{ display: "flex", alignItems: "center", gap: 1.25 }}>
         <img
-          src={BitSafeLogoB}
+          src={BitSafeMark}
           alt=""
           onClick={() => window.location.reload()}
           style={{ height: 28, cursor: "pointer", flexShrink: 0 }}
@@ -80,7 +76,7 @@ export const Logo = ({
           variant="h6"
           onClick={handleSubtitleClick}
           sx={{
-            fontWeight: 600,
+            fontSize: 16,
             lineHeight: 1.15,
             cursor: "default",
             userSelect: "none",
@@ -95,16 +91,16 @@ export const Logo = ({
   return (
     <Box>
       <img
-        src={wordmark}
+        src={BitSafeLockup}
         alt="BitSafe"
         onClick={() => window.location.reload()}
-        style={{ height: 28, cursor: "pointer" }}
+        style={{ height: 24, display: "block", cursor: "pointer" }}
       />
       <Typography
-        variant="body2"
-        color="text.secondary"
+        variant="subtitle2"
+        component="p"
         onClick={handleSubtitleClick}
-        sx={{ mt: 0.5, cursor: "default", userSelect: "none" }}
+        sx={{ mt: 1.25, fontSize: 11, lineHeight: 1.3, letterSpacing: "0.04em", cursor: "default", userSelect: "none" }}
       >
         {showBuildInfo ? buildLabel : subtitle}
       </Typography>

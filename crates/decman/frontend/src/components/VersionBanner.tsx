@@ -3,6 +3,7 @@ import { Alert, Link } from "@mui/material";
 import SystemUpdateAltIcon from "@mui/icons-material/SystemUpdateAlt";
 import ReportIcon from "@mui/icons-material/Report";
 
+import { brand } from "../brand";
 import { releaseNotesUrl, type UpgradeNotice } from "../versionPolicy";
 
 const HEIGHT_VAR = "--version-banner-height";
@@ -13,11 +14,10 @@ const HEIGHT_VAR = "--version-banner-height";
  */
 export const BANNER_OFFSET = `var(${HEIGHT_VAR}, 0px)`;
 
-// Fixed in both themes: the banner must read as yellow or orange regardless of
-// mode. Both pairs pass WCAG AA contrast.
+// An ink bar for the notice an operator must act on, a light one for the rest.
 const COLORS = {
-  update: { bg: "#EAB308", fg: "#1A1714" },
-  critical: { bg: "#D63A0F", fg: "#FFFFFF" },
+  update: { bg: brand.hairline, fg: brand.ink },
+  critical: { bg: brand.ink, fg: brand.paper },
 } as const;
 
 interface VersionBannerProps {
@@ -53,7 +53,7 @@ export const VersionBanner = ({ notice, onDismiss }: VersionBannerProps) => {
       onClose={critical ? undefined : onDismiss}
       data-testid={`version-banner-${notice.kind}`}
       sx={{
-        borderRadius: 0,
+        border: 0,
         px: "var(--content-pad)",
         backgroundColor: bg,
         color: fg,
@@ -76,7 +76,7 @@ export const VersionBanner = ({ notice, onDismiss }: VersionBannerProps) => {
         target="_blank"
         rel="noopener noreferrer"
         color="inherit"
-        sx={{ fontWeight: 600 }}
+        sx={{ fontWeight: 700 }}
       >
         Release notes
       </Link>

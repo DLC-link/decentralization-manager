@@ -445,7 +445,7 @@ const WorkflowRunCard = ({
                   fontFamily: "var(--font-mono)",
                   color: "primary.main",
                   cursor: "pointer",
-                  "&:hover": { textDecoration: "underline" },
+                  textDecoration: "underline",
                 }}
               >
                 {truncatePartyId(run.dec_party_id)}

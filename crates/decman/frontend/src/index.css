@@ -1,24 +1,21 @@
 :root {
-  /* Space Grotesk carries the UI text; Roboto Mono every number, address and
-     machine-readable string. Declared as tokens so the theme and the components
-     that reach for a family by name share one definition. */
-  --font-sans: "Space Grotesk", system-ui, -apple-system, "Segoe UI", sans-serif;
-  --font-mono: "Roboto Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
+  /* Vend Sans sets titles, Google Sans the text, and Google Sans Code every
+     label, number, address and machine-readable string. */
+  --font-display: "Vend Sans", "Google Sans", sans-serif;
+  --font-sans: "Google Sans", system-ui, sans-serif;
+  --font-mono: "Google Sans Code", ui-monospace, SFMono-Regular, Menlo, monospace;
 
   font-family: var(--font-sans);
   line-height: 1.5;
   font-weight: 400;
 
-  /* BitSafe action accent — see the bitsafe-design skill. */
-  --accent: #d63a0f;
-  --accent-hover: #c03d10;
-  --accent-press: #a82e08;
+  /* Selection and focus. */
+  --accent: #171613;
 
-  /* Horizontal content inset. 24px on normal screens; on large monitors it
-     grows so content (tables AND surrounding UI) pulls together to ~1300px and
-     stays aligned, while full-bleed table rows keep their cell content lined up
-     with everything else. */
-  --content-pad: max(24px, calc((100vw - 1560px) / 2));
+  /* Horizontal content inset: 24px, growing once the content beside the 260px
+     sidebar passes the brand's 1760px maximum. Headers, tables and cards all
+     read it, so their edges line up. */
+  --content-pad: max(24px, calc((100vw - 260px - 1760px) / 2));
 
   font-synthesis: none;
   text-rendering: optimizeLegibility;
@@ -28,11 +25,7 @@
 
 html {
   scroll-behavior: smooth;
-  background-color: #faf9f8;
-}
-
-html.dark {
-  background-color: #0f0e0d;
+  background-color: #ffffff;
 }
 
 html, body {
