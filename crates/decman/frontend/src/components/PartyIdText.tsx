@@ -35,7 +35,7 @@ export const PartyIdText = ({
       sx={{
         display: "flex",
         alignItems: "center",
-        gap: 1,
+        gap: 0.5,
         flex: 1,
         minWidth: 0,
         // Keeps the copy button apart from the status in the next column.
