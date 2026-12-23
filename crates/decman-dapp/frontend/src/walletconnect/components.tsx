@@ -1,7 +1,7 @@
 // Small pieces that the WalletConnect pages share.
 import type { ReactNode } from 'react'
 
-import { EmptyState } from '../ui'
+import { EmptyState, Notice } from '../ui'
 import type { WalletConnectState } from './controller'
 import type { WalletConnect } from './useWalletConnect'
 
@@ -28,15 +28,15 @@ export function WalletConnectGate({
       return <p className="hint">Starting WalletConnect…</p>
     case 'other tab':
       return (
-        <p className="warning">
+        <Notice kind="warning">
           WalletConnect runs in another tab of this browser for this owner, so dApps reach you there. Use that tab, or
           close it and reload this one.
-        </p>
+        </Notice>
       )
     case 'failed':
-      return <p className="error">WalletConnect did not start: {state.error}</p>
+      return <Notice kind="failed">WalletConnect did not start: {state.error}</Notice>
     case 'stopped':
-      return <p className="hint">WalletConnect stopped. Reload the page to start it again.</p>
+      return <Notice kind="stopped">WalletConnect stopped. Reload the page to start it again.</Notice>
     case 'ready':
       return <>{children}</>
   }

@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react'
 
+import lockup from './assets/bitsafe-lockup-primary.svg'
 import { partyHint, shortUid } from './format'
 import { useHashRoute } from './hashRoute'
 import { backgroundPolls, hasSigned, isComplete, isExpired, proposalsOf } from './onboarding'
@@ -16,7 +17,7 @@ import { SigningInfo } from './pages/SigningInfo'
 import { ThirdPartyNotices } from './notices'
 import { loadOwner, logOut, type Owner } from './session'
 import { clearBrowserData } from './settings'
-import { Avatar, Icon, type IconName } from './ui'
+import { Avatar, Icon, Notice, type IconName } from './ui'
 import { useWalletConnect, useWalletConnectState } from './walletconnect/useWalletConnect'
 
 // While the tab is visible, it checks this often whether the ledger moved,
@@ -85,34 +86,32 @@ export function App() {
   const parties = mine.filter(isComplete).length
   const page = route.startsWith('party/') ? 'parties' : route
 
-  const tabs: [string, string, IconName, number][] = [
-    ['signing-info', 'Signing info', 'key', 0],
-    ['new', 'New party', 'plus', 0],
-    ['proposals', 'Proposals', 'signature', toSign],
-    ['parties', 'Parties', 'party', parties],
-    ['dapps', 'Connected dApps', 'wallet', wcState.proposals.length],
-    ['requests', 'dApp requests', 'check', wcState.transactions.length],
-    ['history', 'dApp history', 'clock', 0],
-    ['settings', 'Settings', 'gear', 0],
+  // The last field says whether the count is work that waits for the owner,
+  // rather than how long a list is.
+  const tabs: [string, string, IconName, number, boolean][] = [
+    ['signing-info', 'Signing info', 'key', 0, false],
+    ['new', 'New party', 'plus', 0, false],
+    ['proposals', 'Proposals', 'signature', toSign, true],
+    ['parties', 'Parties', 'party', parties, false],
+    ['dapps', 'Connected dApps', 'wallet', wcState.proposals.length, true],
+    ['requests', 'dApp requests', 'request', wcState.transactions.length, true],
+    ['history', 'dApp history', 'clock', 0, false],
+    ['settings', 'Settings', 'gear', 0, false],
   ]
 
   return (
     <div className="app">
       <aside className="sidebar">
         <div className="brand">
-          <span className="logo">
-            <Icon name="party" />
-          </span>
-          <span>
-            DecMan <span className="muted">dApp</span>
-          </span>
+          <img className="lockup" src={lockup} alt="BitSafe" />
+          <span>DecMan dApp</span>
         </div>
         <nav>
-          {tabs.map(([key, label, icon, count]) => (
+          {tabs.map(([key, label, icon, count, waiting]) => (
             <button key={key} className={page === key ? 'active' : ''} onClick={() => navigate(key)}>
               <Icon name={icon} />
               <span>{label}</span>
-              {count > 0 && <span className="count">{count}</span>}
+              {count > 0 && <span className={waiting ? 'count waiting' : 'count'}>{count}</span>}
             </button>
           ))}
         </nav>
@@ -160,12 +159,12 @@ export function App() {
             contracts on the ledger, so every owner sees them. What each host did stays in this tab. The covalidator
             approval buttons stand in for each covalidator's DecMan.
           </p>
-          {notice && <p className="warning">{notice}</p>}
+          {notice && <Notice kind="warning">{notice}</Notice>}
           {possiblyTruncated && (
-            <p className="warning">
+            <Notice kind="warning">
               Your node returned the most proposals that it returns at once. Some proposals may be missing. Close the
               expired ones to make room.
-            </p>
+            </Notice>
           )}
           {route === 'signing-info' && <SigningInfo owner={owner} />}
           {route === 'new' && <NewParty owner={owner} onCreated={() => navigate('proposals')} />}

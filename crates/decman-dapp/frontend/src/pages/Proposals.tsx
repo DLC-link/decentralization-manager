@@ -27,7 +27,20 @@ import {
 import { useSnapshot, type HostStep, type Proposal } from '../proposalStore'
 import type { Owner } from '../session'
 import { useCovalidators } from '../settings'
-import { Badge, EmptyState, ErrorText, Hex, PartyId, Person, Section, Stepper, Uid, useAction, type Tone } from '../ui'
+import {
+  EmptyState,
+  ErrorText,
+  Hex,
+  Notice,
+  PartyId,
+  Person,
+  Section,
+  Status,
+  Stepper,
+  Uid,
+  useAction,
+  type StatusKind,
+} from '../ui'
 
 export function Proposals({ owner, onOpenParty }: { owner: Owner; onOpenParty: (partyId: string) => void }) {
   const { proposals, invalid } = useSnapshot()
@@ -48,7 +61,7 @@ export function Proposals({ owner, onOpenParty }: { owner: Owner; onOpenParty: (
           <h3>
             Proposal contract <Hex value={contract.contractId} />
           </h3>
-          <p className="error">{contract.reason}</p>
+          <Notice kind="failed">{contract.reason}</Notice>
         </article>
       ))}
       {mine.map((proposal) => (
@@ -58,21 +71,21 @@ export function Proposals({ owner, onOpenParty }: { owner: Owner; onOpenParty: (
   )
 }
 
-export const HOST_STEP: Record<HostStep | 'waiting' | 'unknown', [Tone, string]> = {
-  waiting: ['muted', 'Waiting'],
-  approved: ['accent', 'Approved hosting'],
-  submitted: ['accent', 'Received the party'],
+export const HOST_STEP: Record<HostStep | 'waiting' | 'unknown', [StatusKind, string]> = {
+  waiting: ['pending', 'Waiting'],
+  approved: ['solid', 'Approved hosting'],
+  submitted: ['solid', 'Received the party'],
   hosted: ['ok', 'Hosts the party'],
-  failed: ['error', 'Failed'],
-  unknown: ['muted', 'Not visible from this browser'],
+  failed: ['failed', 'Failed'],
+  unknown: ['pending', 'Not visible from this browser'],
 }
 
-function statusOf(proposal: Proposal, owner: Owner): [Tone, string] {
-  if (isInvalid(proposal)) return ['error', 'Invalid']
-  if (!isComplete(proposal)) return ['warn', 'Collecting signatures']
+function statusOf(proposal: Proposal, owner: Owner): [StatusKind, string] {
+  if (isInvalid(proposal)) return ['failed', 'Invalid']
+  if (!isComplete(proposal)) return ['pending', 'Collecting signatures']
   if (hostedByOwnNode(proposal, owner)) return ['ok', 'Your node hosts the party']
-  if (proposal.plan.hosts.some((h) => hostStep(proposal, h, owner) === 'failed')) return ['error', 'Failed']
-  return ['accent', 'Creating']
+  if (proposal.plan.hosts.some((h) => hostStep(proposal, h, owner) === 'failed')) return ['failed', 'Failed']
+  return ['solid', 'Creating']
 }
 
 /** A proposal past its deadline that is no valid party shows only that, and Close. */
@@ -85,13 +98,13 @@ function ExpiredCard({ proposal, owner }: { proposal: Proposal; owner: Owner }) 
         <h3>
           <PartyId value={proposal.plan.partyId} />
         </h3>
-        {isInvalid(proposal) ? <Badge tone="error">Invalid</Badge> : <Badge tone="muted">Expired</Badge>}
+        {isInvalid(proposal) ? <Status kind="failed">Invalid</Status> : <Status kind="stopped">Expired</Status>}
       </div>
       {isInvalid(proposal) ? (
-        <p className="error">
+        <Notice kind="failed">
           The contract says that every owner signed, but not every signature verifies in this browser. The deadline
           passed on {deadline}. Close the proposal to free its party id.
-        </p>
+        </Notice>
       ) : (
         <p className="muted">The deadline passed on {deadline} before every owner signed.</p>
       )}
@@ -130,7 +143,7 @@ function ProposalCard({
   const ownFailed = hostStep(proposal, ownNode, owner) === 'failed'
   const hosted = hostedByOwnNode(proposal, owner)
   const current = hosted ? 4 : !complete ? 1 : !ownNodeReached(proposal, owner) ? 2 : 3
-  const [tone, label] = statusOf(proposal, owner)
+  const [kind, label] = statusOf(proposal, owner)
 
   return (
     <article className="card">
@@ -138,9 +151,7 @@ function ProposalCard({
         <h3>
           <PartyId value={plan.partyId} />
         </h3>
-        <span className="badges">
-          <Badge tone={tone}>{label}</Badge>
-        </span>
+        <Status kind={kind}>{label}</Status>
       </div>
       <Stepper
         steps={[
@@ -225,11 +236,11 @@ function ProposalCard({
                 </td>
                 <td>
                   {!signature ? (
-                    <Badge tone="muted">Waiting</Badge>
+                    <Status kind="pending">Waiting</Status>
                   ) : isValidSignature(o.publicKey, onboarding.combinedHash, signature.signature) ? (
-                    <Badge tone="ok">Verified in the browser</Badge>
+                    <Status kind="ok">Verified in the browser</Status>
                   ) : (
-                    <Badge tone="error">Does not verify</Badge>
+                    <Status kind="failed">Does not verify</Status>
                   )}
                 </td>
               </tr>
@@ -238,16 +249,16 @@ function ProposalCard({
         </tbody>
       </table>
       {isInvalid(proposal) && (
-        <p className="error">
+        <Notice kind="failed">
           The contract says that every owner signed, but not every signature verifies in this browser. Do not use this
           party.
-        </p>
+        </Notice>
       )}
       {open && otherNode && !signed && (
-        <p className="error">
+        <Notice kind="failed">
           This proposal names <Uid value={ownNode} /> as your node, but your node is <Uid value={owner.participantId} />.
           Do not sign it. Reject it, or ask the proposer to withdraw it.
-        </p>
+        </Notice>
       )}
       {complete && <HostResults proposal={proposal} owner={owner} ownNode={ownNode} />}
       {(open || complete) && (
@@ -327,18 +338,20 @@ function HostResults({ proposal, owner, ownNode }: { proposal: Proposal; owner: 
         <tbody>
           {plan.hosts.map((participant) => {
             const step = hostStep(proposal, participant, owner)
-            const [tone, label] = HOST_STEP[step]
+            const [kind, label] = HOST_STEP[step]
             const covalidator = roleOf(plan, participant) === 'covalidator'
             return (
               <tr key={participant}>
                 <td title={participant}>
                   <Person name={nameOf(participant)} />
                 </td>
-                <td>{covalidator ? 'Covalidator' : participant === ownNode ? 'Owner, your node' : 'Owner'}</td>
-                <td>
-                  <Badge tone={tone}>{label}</Badge>
+                <td className="short">
+                  {covalidator ? 'Covalidator' : participant === ownNode ? 'Owner, your node' : 'Owner'}
                 </td>
-                <td className={`detail ${step === 'failed' ? 'error' : 'muted'}`}>
+                <td>
+                  <Status kind={kind}>{label}</Status>
+                </td>
+                <td className="detail muted">
                   {hostDetail(proposal, participant)}
                   {step === 'waiting' && participant === ownNode && 'Your tab sends the party to your node by itself.'}
                   {covalidator && (step === 'waiting' || step === 'failed') && (

@@ -1,6 +1,6 @@
 import { useEffect, useState, useSyncExternalStore } from 'react'
 
-import { Badge, EmptyState, ErrorText, Hex, PartyId, Section, useAction } from '../ui'
+import { EmptyState, ErrorText, Hex, Notice, PartyId, Section, Status, useAction } from '../ui'
 import { DappName, WalletConnectGate } from '../walletconnect/components'
 import type { PendingTransaction } from '../walletconnect/controller'
 import { summarizeCommand } from '../walletconnect/transactions'
@@ -29,11 +29,11 @@ export function DappRequests({ wc }: { wc: WalletConnect | null }) {
         <>
           <Section title="Transactions to review">
             {wc.controller.cannotPropose ? (
-              <p className="warning">
+              <Notice kind="warning">
                 {wc.controller.cannotPropose} A connected dApp asks your party to submit each transaction below.
                 Proposing is off, so none of them runs. Reject a transaction to tell the dApp at once. Otherwise the
                 request expires.
-              </p>
+              </Notice>
             ) : (
               <p className="hint">
                 A connected dApp asks your party to submit each transaction below. Read it before you approve.
@@ -42,7 +42,7 @@ export function DappRequests({ wc }: { wc: WalletConnect | null }) {
               </p>
             )}
             {state.transactions.length === 0 && (
-              <EmptyState icon="check">No transaction waits for your review.</EmptyState>
+              <EmptyState icon="request">No transaction waits for your review.</EmptyState>
             )}
             {state.transactions.map((tx) => (
               <TransactionReview key={tx.id} tx={tx} wc={wc} />
@@ -66,15 +66,13 @@ function TransactionReview({ tx, wc }: { tx: PendingTransaction; wc: WalletConne
         <h3>
           <DappName dapp={request.dapp} />
         </h3>
-        <span className="badges">
-          {tx.expiresAt === null ? (
-            <Badge tone="muted">No expiry</Badge>
-          ) : (
-            <Badge tone={expired ? 'error' : 'warn'}>
-              {expired ? 'Expired' : `The dApp waits ${timeLeft(tx.expiresAt, now)}`}
-            </Badge>
-          )}
-        </span>
+        {tx.expiresAt === null ? (
+          <Status kind="pending">No expiry</Status>
+        ) : (
+          <Status kind={expired ? 'failed' : 'warning'}>
+            {expired ? 'Expired' : `The dApp waits ${timeLeft(tx.expiresAt, now)}`}
+          </Status>
+        )}
       </div>
       <dl>
         <dt>Acts as</dt>

@@ -3,7 +3,7 @@ import { useState } from 'react'
 import { isComplete, proposalsOf } from '../onboarding'
 import { useSnapshot } from '../proposalStore'
 import type { Owner } from '../session'
-import { Badge, EmptyState, ErrorText, PartyId, Section, useAction } from '../ui'
+import { EmptyState, ErrorText, Notice, PartyId, Section, Status, useAction, type StatusKind } from '../ui'
 import { DappName, WalletConnectGate, WalletKitNotice } from '../walletconnect/components'
 import type { ConnectionProposal } from '../walletconnect/controller'
 import { methodKind } from '../walletconnect/protocol'
@@ -20,7 +20,7 @@ export function ConnectedDapps({ owner, wc }: { owner: Owner; wc: WalletConnect 
       {wc && (
         <>
           <Pair wc={wc} />
-          {state.notice && <p className="warning">{state.notice}</p>}
+          {state.notice && <Notice kind="warning">{state.notice}</Notice>}
           {state.proposals.map((proposal) => (
             <ConnectionReview key={proposal.id} proposal={proposal} parties={parties} wc={wc} />
           ))}
@@ -70,10 +70,10 @@ function Pair({ wc }: { wc: WalletConnect }) {
   )
 }
 
-const VERIFY: Record<string, ['ok' | 'warn' | 'error', string]> = {
+const VERIFY: Record<string, [StatusKind, string]> = {
   VALID: ['ok', 'Domain verified by WalletConnect'],
-  INVALID: ['error', 'Domain does not match the dApp'],
-  UNKNOWN: ['warn', 'Domain not verified'],
+  INVALID: ['failed', 'Domain does not match the dApp'],
+  UNKNOWN: ['warning', 'Domain not verified'],
 }
 
 /** One connection request, and the owner's choice of party. `parties` are the owner's parties. */
@@ -100,8 +100,8 @@ export function ConnectionReview({
   const party = chosen
   const [error, run] = useAction()
   const { dapp, verified, ask } = proposal
-  const [tone, label] = verified?.isScam
-    ? (['error', 'Known scam domain'] as const)
+  const [kind, label] = verified?.isScam
+    ? (['failed', 'Known scam domain'] as const)
     : VERIFY[verified?.validation ?? 'UNKNOWN']
 
   return (
@@ -110,10 +110,8 @@ export function ConnectionReview({
         <h3>
           <DappName dapp={dapp} />
         </h3>
-        <span className="badges">
-          <span title={verified?.origin ? `Verified origin: ${verified.origin}` : undefined}>
-            <Badge tone={tone}>{label}</Badge>
-          </span>
+        <span title={verified?.origin ? `Verified origin: ${verified.origin}` : undefined}>
+          <Status kind={kind}>{label}</Status>
         </span>
       </div>
       {dapp.description && <p>{dapp.description}</p>}
@@ -141,10 +139,10 @@ export function ConnectionReview({
         dApp gets the party only there.
       </p>
       {chosen === null && !lost && (
-        <p className="warning">You have no party yet. A party exists once every owner has signed its proposal.</p>
+        <Notice kind="warning">You have no party yet. A party exists once every owner has signed its proposal.</Notice>
       )}
       {chosen === null && lost && (
-        <p className="warning">The party that you chose left your parties. Choose a party again to approve.</p>
+        <Notice kind="warning">The party that you chose left your parties. Choose a party again to approve.</Notice>
       )}
       {party && (
         <p className="hint">
@@ -153,9 +151,9 @@ export function ConnectionReview({
         </p>
       )}
       {wc.controller.cannotPropose && (
-        <p className="warning">
+        <Notice kind="warning">
           {wc.controller.cannotPropose} So no transaction that this dApp asks for runs. It can still read as the party.
-        </p>
+        </Notice>
       )}
       <h3>Methods the dApp asks for</h3>
       <div className="chips">

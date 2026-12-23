@@ -14,6 +14,7 @@ import { createRoot } from 'react-dom/client'
 import { App } from './App'
 import { loadChecks } from './checks'
 import './style.css'
+import { ErrorText } from './ui'
 
 const root = createRoot(document.getElementById('root')!)
 
@@ -26,5 +27,5 @@ loadChecks().then(
         <App />
       </StrictMode>,
     ),
-  (error: unknown) => root.render(<p className="error">Could not load the WebAssembly checks: {String(error)}</p>),
+  (error: unknown) => root.render(<ErrorText error={`Could not load the WebAssembly checks: ${String(error)}`} />),
 )

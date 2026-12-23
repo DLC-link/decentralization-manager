@@ -16,7 +16,7 @@ import {
   type PartyAssets as Assets,
   type TransferOffer,
 } from '../tokenStandard'
-import { Badge, EmptyState, ErrorText, Person, Section, useAction } from '../ui'
+import { EmptyState, ErrorText, Notice, Person, Section, Status, useAction } from '../ui'
 
 const message = (error: unknown) => (error instanceof Error ? error.message : String(error))
 const instrumentKey = ({ admin, id }: InstrumentId) => `${id} ${admin}`
@@ -65,8 +65,8 @@ export function PartyAssets({ owner, partyId }: { owner: Owner; partyId: string 
           The party's Token Standard holdings, read through your wallet. A locked holding backs an offer that waits for
           its receiver, or a transfer in progress.
         </p>
-        {error && <p className="warning">{error}</p>}
-        {incomplete && <p className="warning">{incomplete}</p>}
+        {error && <Notice kind="warning">{error}</Notice>}
+        {incomplete && <Notice kind="warning">{incomplete}</Notice>}
         {assets && assets.balances.length === 0 && (
           <EmptyState icon="wallet">The party holds no tokens yet.</EmptyState>
         )}
@@ -155,9 +155,7 @@ function Offers({
         <tbody>
           {incoming.map((offer) => (
             <tr key={offer.contractId}>
-              <td>
-                <Badge tone="accent">To the party</Badge>
-              </td>
+              <td>To the party</td>
               <td>
                 <Person name={partyHint(offer.sender)} title={offer.sender} />
               </td>
@@ -171,9 +169,7 @@ function Offers({
           ))}
           {outgoing.map((offer) => (
             <tr key={offer.contractId}>
-              <td>
-                <Badge tone="muted">From the party</Badge>
-              </td>
+              <td>From the party</td>
               <td>
                 <Person name={partyHint(offer.receiver)} title={offer.receiver} />
               </td>
@@ -182,7 +178,7 @@ function Offers({
               <td>{new Date(offer.executeBefore).toLocaleString()}</td>
               {offer.expired ? (
                 <td>
-                  <Badge tone="warn">Expired</Badge>
+                  <Status kind="warning">Expired</Status>
                 </td>
               ) : (
                 <td className="muted">Waits for the receiver</td>
@@ -291,7 +287,9 @@ function SendForm({ owner, partyId, balances }: { owner: Owner; partyId: string;
         </button>
       </div>
       {!selected && (
-        <p className="warning">The party no longer holds the instrument that you chose. Choose the instrument again.</p>
+        <Notice kind="warning">
+          The party no longer holds the instrument that you chose. Choose the instrument again.
+        </Notice>
       )}
       {proposed && <p className="muted">Proposed. The request waits for the other owners below.</p>}
       <ErrorText error={error} />
