@@ -212,12 +212,14 @@ function Connections({ wc }: { wc: WalletConnect }) {
           <tbody>
             {connections.map((c) => (
               <tr key={c.topic}>
-                <td>
+                <td data-label="dApp">
                   <DappName dapp={c.dapp} />
                 </td>
-                <td>{c.party ? <PartyId value={c.party} /> : <span className="muted">none</span>}</td>
-                <td>{c.chain}</td>
-                <td>{new Date(c.expiresAt).toLocaleString()}</td>
+                <td data-label="Party">
+                  {c.party ? <PartyId value={c.party} /> : <span className="muted">none</span>}
+                </td>
+                <td data-label="Network">{c.chain}</td>
+                <td data-label="Expires">{new Date(c.expiresAt).toLocaleString()}</td>
                 <td>
                   <button className="ghost" onClick={() => run(() => wc.controller.disconnect(c.topic))}>
                     Disconnect

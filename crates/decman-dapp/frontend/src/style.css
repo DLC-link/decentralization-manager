@@ -648,6 +648,7 @@ td .status {
 }
 
 .page {
+  container: page / inline-size;
   max-width: 980px;
   padding: 24px var(--pad) 48px;
 }
@@ -991,16 +992,52 @@ td.short {
   section {
     padding: 16px;
   }
+}
 
-  /* A wide table scrolls by itself, so it never pushes the page sideways.
-     Its columns keep a width to read, rather than wrap a letter at a time. */
-  table {
+/* A narrow page has no room for columns, on a phone or beside the sidebar.
+   Each row becomes a block, and each cell shows its column's name above its
+   value. */
+@container page (max-width: 720px) {
+  table,
+  tbody,
+  tr,
+  td {
     display: block;
-    overflow-x: auto;
   }
 
-  th,
-  td {
-    min-width: 112px;
+  table {
+    border-top: 1px solid var(--ink);
+  }
+
+  thead {
+    display: none;
+  }
+
+  tr {
+    padding: 8px 0;
+    border-bottom: 1px solid var(--hairline);
+  }
+
+  td,
+  .host-results td.detail {
+    width: auto;
+    height: auto;
+    padding: 4px 0;
+    border: 0;
+  }
+
+  td:empty {
+    display: none;
+  }
+
+  td[data-label]::before {
+    content: attr(data-label);
+    display: block;
+    margin-bottom: 2px;
+    font-family: var(--font-mono);
+    font-size: 11px;
+    font-weight: 500;
+    letter-spacing: 0.08em;
+    text-transform: uppercase;
   }
 }

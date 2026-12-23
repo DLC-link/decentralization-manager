@@ -102,9 +102,9 @@ function Balances({ balances }: { balances: Balance[] }) {
         {balances.map((b) => (
           <tr key={instrumentKey(b.instrumentId)}>
             <Instrument instrumentId={b.instrumentId} />
-            <td>{b.unlocked}</td>
-            <td>{b.locked}</td>
-            <td>{b.holdings}</td>
+            <td data-label="Unlocked">{b.unlocked}</td>
+            <td data-label="Locked">{b.locked}</td>
+            <td data-label="Holdings">{b.holdings}</td>
           </tr>
         ))}
       </tbody>
@@ -116,8 +116,8 @@ function Balances({ balances }: { balances: Balance[] }) {
 function Instrument({ instrumentId }: { instrumentId: InstrumentId }) {
   return (
     <>
-      <td>{instrumentId.id}</td>
-      <td title={instrumentId.admin}>{partyHint(instrumentId.admin)}</td>
+      <td data-label="Instrument">{instrumentId.id}</td>
+      <td data-label="Admin" title={instrumentId.admin}>{partyHint(instrumentId.admin)}</td>
     </>
   )
 }
@@ -155,13 +155,13 @@ function Offers({
         <tbody>
           {incoming.map((offer) => (
             <tr key={offer.contractId}>
-              <td>To the party</td>
-              <td>
+              <td data-label="Direction">To the party</td>
+              <td data-label="Other party">
                 <Person name={partyHint(offer.sender)} title={offer.sender} />
               </td>
-              <td>{showAmount(offer.amount)}</td>
+              <td data-label="Amount">{showAmount(offer.amount)}</td>
               <Instrument instrumentId={offer.instrumentId} />
-              <td>{new Date(offer.executeBefore).toLocaleString()}</td>
+              <td data-label="Accept before">{new Date(offer.executeBefore).toLocaleString()}</td>
               <td>
                 <AcceptButton owner={owner} partyId={partyId} offer={offer} />
               </td>
@@ -169,13 +169,13 @@ function Offers({
           ))}
           {outgoing.map((offer) => (
             <tr key={offer.contractId}>
-              <td>From the party</td>
-              <td>
+              <td data-label="Direction">From the party</td>
+              <td data-label="Other party">
                 <Person name={partyHint(offer.receiver)} title={offer.receiver} />
               </td>
-              <td>{showAmount(offer.amount)}</td>
+              <td data-label="Amount">{showAmount(offer.amount)}</td>
               <Instrument instrumentId={offer.instrumentId} />
-              <td>{new Date(offer.executeBefore).toLocaleString()}</td>
+              <td data-label="Accept before">{new Date(offer.executeBefore).toLocaleString()}</td>
               {offer.expired ? (
                 <td>
                   <Status kind="warning">Expired</Status>

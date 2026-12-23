@@ -219,8 +219,8 @@ function ProposalCard({
           <tbody>
             {onboarding.transactions.map((transaction) => (
               <tr key={transaction.hash}>
-                <td>{transaction.mapping}</td>
-                <td>
+                <td data-label="Creates">{transaction.mapping}</td>
+                <td data-label="Hash">
                   <Hex value={transaction.hash} />
                 </td>
               </tr>
@@ -242,13 +242,13 @@ function ProposalCard({
             const name = partyHint(o.partyId)
             return (
               <tr key={o.publicKey}>
-                <td>
+                <td data-label="Owner">
                   <Person name={isYou(o, owner) ? `${name} (you)` : name} title={o.partyId} />
                 </td>
-                <td>
+                <td data-label="Node">
                   <Uid value={o.participant} />
                 </td>
-                <td>
+                <td data-label="Signature">
                   {!signature ? (
                     <Status kind="pending">Waiting</Status>
                   ) : isValidSignature(o.publicKey, onboarding.combinedHash, signature.signature) ? (
@@ -369,16 +369,16 @@ function HostResults({ proposal, owner, ownNode }: { proposal: Proposal; owner: 
             const covalidator = roleOf(plan, participant) === 'covalidator'
             return (
               <tr key={participant}>
-                <td title={participant}>
+                <td data-label="Host" title={participant}>
                   <Person name={nameOf(participant)} />
                 </td>
-                <td className="short">
+                <td data-label="Role" className="short">
                   {covalidator ? 'Covalidator' : participant === ownNode ? 'Owner, your node' : 'Owner'}
                 </td>
-                <td>
+                <td data-label="Result">
                   <Status kind={kind}>{label}</Status>
                 </td>
-                <td className="detail muted">
+                <td data-label="Participant's answer" className="detail muted">
                   {hostDetail(proposal, participant)}
                   {step === 'waiting' && participant === ownNode && 'Your tab sends the party to your node by itself.'}
                   {covalidator && (step === 'waiting' || step === 'failed') && (

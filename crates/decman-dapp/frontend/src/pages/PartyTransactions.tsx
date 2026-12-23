@@ -100,11 +100,11 @@ export function PartyTransactions({ owner, partyId }: { owner: Owner; partyId: s
             <tbody>
               {ran.map(([requestId, run]) => (
                 <tr key={requestId}>
-                  <td title={requestId}>{requestText(run.description).summary ?? requestId}</td>
-                  <td>
+                  <td data-label="Request" title={requestId}>{requestText(run.description).summary ?? requestId}</td>
+                  <td data-label="Update id">
                     <Hex value={run.updateId} />
                   </td>
-                  <td>{new Date(run.at).toLocaleString()}</td>
+                  <td data-label="Ran">{new Date(run.at).toLocaleString()}</td>
                 </tr>
               ))}
             </tbody>
@@ -190,10 +190,10 @@ function RequestCard({ request, owner, hosted }: { request: TransactionRequest; 
             const signature = request.signatures.find((s) => s.publicKey === o.publicKey)
             return (
               <tr key={o.publicKey}>
-                <td>
+                <td data-label="Owner">
                   <Person name={o.publicKey === owner.publicKey ? `${name} (you)` : name} title={o.partyId} />
                 </td>
-                <td>
+                <td data-label="Signature">
                   {request.rejections.includes(o.partyId) ? (
                     <Status kind="failed">Rejected</Status>
                   ) : !signature ? (

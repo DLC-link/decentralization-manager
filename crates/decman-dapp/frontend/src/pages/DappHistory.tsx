@@ -69,18 +69,18 @@ function Entries({ wc }: { wc: WalletConnect }) {
               const [kind, label] = STATUS[e.status]
               return (
                 <tr key={e.id}>
-                  <td className="short">{new Date(e.at).toLocaleString(undefined, WHEN)}</td>
-                  <td className="short" title={e.dapp.url}>
+                  <td data-label="When" className="short">{new Date(e.at).toLocaleString(undefined, WHEN)}</td>
+                  <td data-label="dApp" className="short" title={e.dapp.url}>
                     {e.dapp.name || 'Unnamed dApp'}
                   </td>
-                  <td className="short" title={e.party ?? undefined}>
+                  <td data-label="Party" className="short" title={e.party ?? undefined}>
                     {e.party ? partyHint(e.party) : <span className="muted">none</span>}
                   </td>
-                  <td>
+                  <td data-label="What">
                     {e.summary}
                     {e.method && e.method !== e.summary && <div className="muted">{e.method}</div>}
                   </td>
-                  <td>
+                  <td data-label="Outcome">
                     <Status kind={kind}>{label}</Status>
                     {e.updateId && (
                       <div className="muted">
@@ -89,7 +89,7 @@ function Entries({ wc }: { wc: WalletConnect }) {
                     )}
                     {e.detail && <div className="muted">{e.detail}</div>}
                   </td>
-                  <td className="short" title={e.reported ? REPORTED[e.reported][1] : undefined}>
+                  <td data-label="dApp told" className="short" title={e.reported ? REPORTED[e.reported][1] : undefined}>
                     {e.reported ? REPORTED[e.reported][0] : ''}
                   </td>
                 </tr>

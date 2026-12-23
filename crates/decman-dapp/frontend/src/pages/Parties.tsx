@@ -102,13 +102,13 @@ function Overview({ owner, party }: { owner: Owner; party: Proposal }) {
         <tbody>
           {plan.owners.map((o) => (
             <tr key={o.publicKey}>
-              <td>
+              <td data-label="Owner">
                 <Person name={partyHint(o.partyId)} title={o.partyId} />
               </td>
-              <td>
+              <td data-label="Key fingerprint">
                 <Hex value={o.namespace} />
               </td>
-              <td>
+              <td data-label="Node">
                 <Uid value={o.participant} />
               </td>
             </tr>
@@ -131,14 +131,14 @@ function Overview({ owner, party }: { owner: Owner; party: Proposal }) {
             const [kind, label] = HOST_STEP[hostStep(party, participant, owner)]
             return (
               <tr key={participant}>
-                <td>
+                <td data-label="Participant">
                   <Uid value={participant} />
                 </td>
-                <td className="short">{ownerHost ? 'Owner' : 'Covalidator'}</td>
-                <td>
+                <td data-label="Role" className="short">{ownerHost ? 'Owner' : 'Covalidator'}</td>
+                <td data-label="Hosting">
                   <Status kind={kind}>{label}</Status>
                 </td>
-                <td>
+                <td data-label="Hosting approval">
                   {ownerHost
                     ? "Its own consent, sent through an owner's wallet."
                     : "Sent by the dApp. This stands in for the covalidator's DecMan approval."}
