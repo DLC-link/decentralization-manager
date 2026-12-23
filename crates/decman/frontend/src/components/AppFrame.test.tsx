@@ -37,7 +37,6 @@ const renderFrame = () =>
             error={null}
             setError={() => {}}
             showingDetail={false}
-            showSearchBar={false}
             filter={{
               partyFilter: "",
               setPartyFilter: () => {},

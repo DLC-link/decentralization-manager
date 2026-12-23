@@ -15,7 +15,6 @@ import {
   ToggleButton,
   ToggleButtonGroup,
   Tooltip,
-  useTheme,
 } from "@mui/material";
 import RefreshIcon from "@mui/icons-material/Refresh";
 import ExpandMoreIcon from "@mui/icons-material/ExpandMore";
@@ -24,7 +23,9 @@ import ContentCopyIcon from "@mui/icons-material/ContentCopy";
 import { JSONTree } from "react-json-tree";
 import { API_BASE, PAGE_SIZE } from "../constants";
 import { getJson } from "../api";
+import { brand } from "../brand";
 import { cardTableSx, zebraRow } from "../styles";
+import { StatusLabel } from "./StatusMark";
 import { CopyableText } from "./CopyableText";
 import { CursorPagination } from "./Pagination";
 import type {
@@ -155,7 +156,7 @@ const eventTypeColor = (
     case "confirm":
       return "info";
     case "execute":
-      return "success";
+      return "primary";
     case "expire":
       return "warning";
     case "cancel":
@@ -166,31 +167,25 @@ const eventTypeColor = (
   }
 };
 
-const useJsonTreeTheme = () => {
-  const theme = useTheme();
-  const dark = theme.palette.mode === "dark";
-  return useMemo(
-    () => ({
-      scheme: "custom",
-      base00: "transparent",
-      base01: dark ? "#424242" : "#e0e0e0",
-      base02: dark ? "#424242" : "#e0e0e0",
-      base03: dark ? "#bdbdbd" : "#9e9e9e",
-      base04: dark ? "#bdbdbd" : "#9e9e9e",
-      base05: dark ? "#e0e0e0" : "#212121",
-      base06: dark ? "#e0e0e0" : "#212121",
-      base07: dark ? "#e0e0e0" : "#212121",
-      base08: dark ? "#ef5350" : "#d32f2f",
-      base09: dark ? "#ff9100" : "#e65100",
-      base0A: dark ? "#ffee58" : "#f9a825",
-      base0B: dark ? "#66bb6a" : "#2e7d32",
-      base0C: dark ? "#4dd0e1" : "#00838f",
-      base0D: dark ? "#42a5f5" : "#1565c0",
-      base0E: dark ? "#ce93d8" : "#9c27b0",
-      base0F: dark ? "#ff9100" : "#e65100",
-    }),
-    [dark],
-  );
+// base16 slots: 00-07 run from background to text, 08-0F are the value types.
+const JSON_TREE_THEME = {
+  scheme: "bitsafe",
+  base00: "transparent",
+  base01: brand.hairline,
+  base02: brand.hairline,
+  base03: brand.ink,
+  base04: brand.ink,
+  base05: brand.ink,
+  base06: brand.ink,
+  base07: brand.ink,
+  base08: brand.ink,
+  base09: brand.ink,
+  base0A: brand.ink,
+  base0B: brand.ink,
+  base0C: brand.ink,
+  base0D: brand.ink,
+  base0E: brand.ink,
+  base0F: brand.ink,
 };
 
 const CopyButton = ({
@@ -228,7 +223,6 @@ export const GovernanceAuditTrail = ({
   onLoadingChange,
   localOnly = false,
 }: GovernanceAuditTrailProps) => {
-  const jsonTreeTheme = useJsonTreeTheme();
   const initialMode: AuditMode = localOnly ? "local" : "governance";
   const [mode, setMode] = useState<AuditMode>(initialMode);
   const modeRef = useRef<AuditMode>(initialMode);
@@ -491,8 +485,8 @@ export const GovernanceAuditTrail = ({
               top: 0,
               left: 0,
               right: 0,
-              height: 16,
-              background: "linear-gradient(to bottom, rgba(0,0,0,0.08), transparent)",
+              height: "1px",
+              bgcolor: "text.primary",
               pointerEvents: "none",
               opacity: canScrollUp ? 1 : 0,
               transition: "opacity 0.2s",
@@ -584,11 +578,9 @@ export const GovernanceAuditTrail = ({
                         sx={{ py: 1, fontSize: "0.8rem", whiteSpace: "nowrap" }}
                       >
                         {row.metaTone ? (
-                          <Chip
+                          <StatusLabel
+                            kind={row.metaTone === "success" ? "ok" : "failed"}
                             label={row.meta}
-                            size="small"
-                            color={row.metaTone}
-                            variant="outlined"
                           />
                         ) : (
                           row.meta
@@ -633,7 +625,6 @@ export const GovernanceAuditTrail = ({
                                 mt: 1,
                                 p: 1.5,
                                 bgcolor: "action.hover",
-                                borderRadius: 1,
                                 overflowX: "auto",
                                 overflowY: "auto",
                                 maxHeight: 300,
@@ -646,7 +637,7 @@ export const GovernanceAuditTrail = ({
                               </Box>
                               <JSONTree
                                 data={row.details}
-                                theme={jsonTreeTheme}
+                                theme={JSON_TREE_THEME}
                                 invertTheme={false}
                                 hideRoot
                                 shouldExpandNodeInitially={(_keyPath, _data, level) => level < 2}
@@ -680,8 +671,8 @@ export const GovernanceAuditTrail = ({
               bottom: 0,
               left: 0,
               right: 0,
-              height: 16,
-              background: "linear-gradient(to top, rgba(0,0,0,0.08), transparent)",
+              height: "1px",
+              bgcolor: "text.primary",
               pointerEvents: "none",
               opacity: canScrollDown ? 1 : 0,
               transition: "opacity 0.2s",

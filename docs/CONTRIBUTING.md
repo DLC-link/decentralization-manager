@@ -150,8 +150,8 @@ Every node's UI reads [`version-policy.json`](../version-policy.json) from
 - The version-bump PR sets `latest` to the new `crates/decman/Cargo.toml`
   version. A frontend test fails the PR if the two differ.
 - Raise `minimum_supported` when a release breaks older nodes. Nodes below it
-  show an orange banner that the operator cannot dismiss.
-- Nodes between `minimum_supported` and `latest` show a yellow banner that the
+  show a black banner that the operator cannot dismiss.
+- Nodes between `minimum_supported` and `latest` show a light grey banner that the
   operator can dismiss until the next release.
 
 ## Submitting a pull request

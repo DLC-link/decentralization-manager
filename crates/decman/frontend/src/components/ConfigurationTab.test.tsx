@@ -43,7 +43,6 @@ describe("ConfigurationTab", () => {
     const calls = stubBackend(body);
     render(
       <ConfigurationTab
-        isLargeScreen
         nodeConfig={nodeConfig}
         nodeHealth={null}
         selfLatency={{ seq: 0 }}

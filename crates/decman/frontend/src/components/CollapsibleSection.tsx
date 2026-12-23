@@ -2,7 +2,7 @@ import type { ReactNode } from "react";
 import { Box, Collapse, Typography } from "@mui/material";
 import ExpandMoreIcon from "@mui/icons-material/ExpandMore";
 import { TextHelp } from "./FieldHelp";
-import { SURFACE2, sectionCardSx } from "../styles";
+import { sectionCardSx } from "../styles";
 
 interface CollapsibleSectionProps {
   title: string;
@@ -17,11 +17,7 @@ interface CollapsibleSectionProps {
   children: ReactNode;
 }
 
-/**
- * Section titles carry more weight than the generic `subtitle2` eyebrow, and sit
- * at full text contrast against the secondary grey of the table head below.
- */
-const sectionTitleSx = { fontWeight: 700, color: "text.primary" };
+const sectionTitleSx = { fontSize: "0.8125rem" };
 
 /**
  * One section of the dashboard: a card whose header is the control that opens
@@ -40,25 +36,19 @@ const CollapsibleSection = ({
 }: CollapsibleSectionProps) => (
   <Box sx={sectionCardSx}>
     <Box
-      sx={(theme) => ({
+      sx={{
         display: "flex",
         alignItems: "center",
         cursor: "pointer",
         px: 2,
-        py: 1.25,
+        py: 1.5,
         // Only while open, so a shut card reads as one quiet strip and an open
         // one gets a header its table sits under.
         borderBottom: expanded ? "1px solid" : "none",
         borderColor: "divider",
-        backgroundColor: expanded ? SURFACE2[theme.palette.mode] : "transparent",
-        "&:hover": {
-          backgroundColor:
-            theme.palette.mode === "light"
-              ? "rgba(0, 0, 0, 0.03)"
-              : "rgba(255, 255, 255, 0.04)",
-        },
-        transition: "background-color 0.2s ease",
-      })}
+        bgcolor: expanded ? "action.hover" : "transparent",
+        "&:hover": { bgcolor: "action.hover" },
+      }}
       onClick={onToggle}
     >
       <ExpandMoreIcon

@@ -1,12 +1,12 @@
 import { Box, IconButton, Pagination, Tooltip, Typography } from "@mui/material";
 import type { SxProps } from "@mui/material";
-import { alpha, type Theme } from "@mui/material/styles";
+import type { Theme } from "@mui/material/styles";
 import ChevronLeftIcon from "@mui/icons-material/ChevronLeft";
 import ChevronRightIcon from "@mui/icons-material/ChevronRight";
 import { PAGE_SIZE } from "../constants";
 
 // Numerics are monospaced so page numbers and ranges don't reflow as digits
-// change width. Uses the design system's mono token (Roboto Mono) so page
+// change width. Uses the design system's mono token so page
 // numbers match the ids and amounts in the rows above.
 const MONO = "var(--font-mono)";
 
@@ -53,13 +53,6 @@ const rangeSx = {
   whiteSpace: "nowrap" as const,
 };
 
-/**
- * Pill styling for the page items.
- *
- * The selected page is an accent *tint* with accent text rather than a solid
- * accent fill: the brand's action orange doesn't clear AA against white at this
- * size, so white-on-orange numerals would be unreadable.
- */
 const paginationSx = {
   "& .MuiPagination-ul": { flexWrap: "nowrap" },
   "& .MuiPaginationItem-root": {
@@ -70,24 +63,15 @@ const paginationSx = {
     height: 30,
     margin: 0,
     marginInline: "2px",
-    borderRadius: "6px",
     color: "text.secondary",
     transition:
       "background-color 150ms ease-out, border-color 150ms ease-out, color 150ms ease-out",
     "&:hover": { backgroundColor: "action.hover" },
   },
   "& .MuiPaginationItem-root.Mui-selected": {
-    backgroundColor: (theme: Theme) =>
-      alpha(theme.palette.primary.main, 0.14),
-    border: 1,
-    borderColor: (theme: Theme) =>
-      alpha(theme.palette.primary.main, 0.4),
-    color: "primary.main",
-    fontWeight: 600,
-    "&:hover": {
-      backgroundColor: (theme: Theme) =>
-        alpha(theme.palette.primary.main, 0.22),
-    },
+    backgroundColor: "primary.main",
+    color: "primary.contrastText",
+    "&:hover": { backgroundColor: "primary.main" },
   },
   "& .MuiPaginationItem-ellipsis": {
     height: 30,
@@ -137,7 +121,6 @@ export const PaginationControls = ({
 const stepSx = {
   width: 30,
   height: 30,
-  borderRadius: "6px",
   border: 1,
   borderColor: "divider",
   color: "text.secondary",

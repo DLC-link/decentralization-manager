@@ -11,6 +11,7 @@ import {
 import HistoryIcon from "@mui/icons-material/History";
 import LinkOffIcon from "@mui/icons-material/LinkOff";
 import { ADMIN_ACCESS } from "../constants";
+import { StatusLabel } from "./StatusMark";
 import { CopyableText } from "./CopyableText";
 import { StopHostingDialog } from "./unhost/StopHostingDialog";
 import { UnhostHistoryDialog } from "./unhost/UnhostHistoryDialog";
@@ -32,7 +33,9 @@ interface ExternalPartyListProps {
 }
 
 // Shared by the legend and the cards so the columns line up.
-const HOSTS_SLOT = 72;
+/** Fits "Onboarding", the longest status. */
+const STATUS_SLOT = 112;
+const HOSTS_SLOT = 48;
 const CONFIRMATIONS_SLOT = 108;
 // Wide enough for "YYYY-MM-DD HH:MM UTC" on one line at the mono fact size.
 const CREATED_SLOT = 160;
@@ -121,7 +124,7 @@ const SnapshotStatus = ({
           color: "text.disabled",
           textAlign: "right",
           px: "16px",
-          pt: 1,
+          pb: 1.5,
         }}
       >
         {formatAge(fetchedAt)}
@@ -137,6 +140,15 @@ const formatCreated = (iso: string | null | undefined) => {
   const date = new Date(iso);
   if (Number.isNaN(date.getTime())) return "—";
   return date.toISOString().replace("T", " ").slice(0, 16) + " UTC";
+};
+
+/** The columns after the party id, spaced evenly and set apart from it. */
+const factColumnsSx = {
+  display: "flex",
+  alignItems: "center",
+  flexShrink: 0,
+  gap: { xs: 2, lg: 4 },
+  pl: { xs: 0, lg: 3 },
 };
 
 export const ExternalPartyList = ({
@@ -235,54 +247,56 @@ export const ExternalPartyList = ({
           >
             Party ID
           </Typography>
-          <Tooltip title="Live means this node holds the party's contracts and confirms for it. Onboarding means it is assigned here but still carries Canton's onboarding marker, so its contracts have not been replicated yet.">
-            <Typography component="span" sx={{ ...legendSx, cursor: "help" }}>
-              Status
-            </Typography>
-          </Tooltip>
-          <Tooltip title="How many participants host this party. Any one of them being down does not take the party down.">
-            <Typography
-              component="span"
-              sx={{
-                ...legendSx,
-                width: HOSTS_SLOT,
-                textAlign: "right",
-                flexShrink: 0,
-                cursor: "help",
-              }}
-            >
-              Hosts
-            </Typography>
-          </Tooltip>
-          <Tooltip title="How many of the hosting participants must confirm a transaction involving this party. Separate from the party's signing threshold — one wallet-held key authorizes, this many hosts confirm.">
-            <Typography
-              component="span"
-              sx={{
-                ...legendSx,
-                width: CONFIRMATIONS_SLOT,
-                textAlign: "right",
-                flexShrink: 0,
-                cursor: "help",
-              }}
-            >
-              Confirmations
-            </Typography>
-          </Tooltip>
-          <Tooltip title="When the hosting mapping became effective in the synchronizer's topology.">
-            <Typography
-              component="span"
-              sx={{
-                ...legendSx,
-                width: CREATED_SLOT,
-                textAlign: "right",
-                flexShrink: 0,
-                cursor: "help",
-              }}
-            >
-              Created
-            </Typography>
-          </Tooltip>
-          <Box sx={{ width: ACTIONS_SLOT, flexShrink: 0 }} aria-hidden />
+          <Box sx={factColumnsSx}>
+            <Tooltip title="Live means this node holds the party's contracts and confirms for it. Onboarding means it is assigned here but still carries Canton's onboarding marker, so its contracts have not been replicated yet.">
+              <Typography
+                component="span"
+                sx={{ ...legendSx, width: STATUS_SLOT, flexShrink: 0, cursor: "help" }}
+              >
+                Status
+              </Typography>
+            </Tooltip>
+            <Tooltip title="How many participants host this party. Any one of them being down does not take the party down.">
+              <Typography
+                component="span"
+                sx={{
+                  ...legendSx,
+                  width: HOSTS_SLOT,
+                  flexShrink: 0,
+                  cursor: "help",
+                }}
+              >
+                Hosts
+              </Typography>
+            </Tooltip>
+            <Tooltip title="How many of the hosting participants must confirm a transaction involving this party. Separate from the party's signing threshold — one wallet-held key authorizes, this many hosts confirm.">
+              <Typography
+                component="span"
+                sx={{
+                  ...legendSx,
+                  width: CONFIRMATIONS_SLOT,
+                  flexShrink: 0,
+                  cursor: "help",
+                }}
+              >
+                Confirmations
+              </Typography>
+            </Tooltip>
+            <Tooltip title="When the hosting mapping became effective in the synchronizer's topology.">
+              <Typography
+                component="span"
+                sx={{
+                  ...legendSx,
+                  width: CREATED_SLOT,
+                  flexShrink: 0,
+                  cursor: "help",
+                }}
+              >
+                Created
+              </Typography>
+            </Tooltip>
+            <Box sx={{ width: ACTIONS_SLOT, flexShrink: 0 }} aria-hidden />
+          </Box>
         </Box>
 
         <Box sx={{ display: "flex", flexDirection: "column", gap: 1 }}>
@@ -294,89 +308,87 @@ export const ExternalPartyList = ({
               dataAttrs={{ "data-testid": "external-party-row" }}
             >
               <PartyIdText partyId={party.party_id} />
-              {/* Live means this node holds the party's contracts and confirms
-                * for it. Onboarding means the party is assigned here but still
-                * carries Canton's onboarding marker, so it holds none of them
-                * and confirms nothing — listing that as a normal row is how an
-                * operator concludes a replication finished when it has not. */}
-              <Chip
-                label={party.onboarding ? "Onboarding" : "Live"}
-                size="small"
-                color={party.onboarding ? "warning" : "success"}
-                variant="outlined"
-                sx={{ flexShrink: 0 }}
-              />
-              <Typography
-                component="span"
-                sx={{
-                  ...factSx,
-                  width: HOSTS_SLOT,
-                  textAlign: "right",
-                  flexShrink: 0,
-                }}
-              >
-                {party.host_count}
-              </Typography>
-              <Typography
-                component="span"
-                sx={{
-                  ...factSx,
-                  width: CONFIRMATIONS_SLOT,
-                  textAlign: "right",
-                  flexShrink: 0,
-                }}
-              >
-                {party.threshold} of {party.host_count}
-              </Typography>
-              <Typography
-                component="span"
-                sx={{
-                  ...factSx,
-                  fontSize: 12,
-                  color: "text.disabled",
-                  width: CREATED_SLOT,
-                  textAlign: "right",
-                  flexShrink: 0,
-                }}
-              >
-                {formatCreated(party.created_at)}
-              </Typography>
-              <Box
-                sx={{
-                  width: ACTIONS_SLOT,
-                  flexShrink: 0,
-                  display: "flex",
-                  justifyContent: "flex-end",
-                  gap: 0.5,
-                }}
-              >
-                <Tooltip title="Unhost history">
-                  <IconButton
-                    size="small"
-                    aria-label={`Unhost history of ${party.party_id}`}
-                    onClick={(e) => {
-                      // The row is an expander; this button must not toggle it.
-                      e.stopPropagation();
-                      setHistory(party.party_id);
-                    }}
-                  >
-                    <HistoryIcon sx={{ fontSize: 18 }} />
-                  </IconButton>
-                </Tooltip>
-                {ADMIN_ACCESS && (
-                  <Tooltip title="Stop hosting">
+              <Box sx={factColumnsSx}>
+                {/* Live means this node holds the party's contracts and confirms
+                  * for it. Onboarding means the party is assigned here but still
+                  * carries Canton's onboarding marker, so it holds none of them
+                  * and confirms nothing — listing that as a normal row is how an
+                  * operator concludes a replication finished when it has not. */}
+                <Box sx={{ width: STATUS_SLOT, flexShrink: 0, display: "flex" }}>
+                  <StatusLabel
+                    kind={party.onboarding ? "warning" : "ok"}
+                    label={party.onboarding ? "Onboarding" : "Live"}
+                  />
+                </Box>
+                <Typography
+                  component="span"
+                  sx={{
+                    ...factSx,
+                    width: HOSTS_SLOT,
+                    flexShrink: 0,
+                  }}
+                >
+                  {party.host_count}
+                </Typography>
+                <Typography
+                  component="span"
+                  sx={{
+                    ...factSx,
+                    width: CONFIRMATIONS_SLOT,
+                    flexShrink: 0,
+                  }}
+                >
+                  {party.threshold} of {party.host_count}
+                </Typography>
+                <Typography
+                  component="span"
+                  sx={{
+                    ...factSx,
+                    fontSize: 12,
+                    color: "text.disabled",
+                    width: CREATED_SLOT,
+                    flexShrink: 0,
+                  }}
+                >
+                  {formatCreated(party.created_at)}
+                </Typography>
+                <Box
+                  sx={{
+                    width: ACTIONS_SLOT,
+                    flexShrink: 0,
+                    display: "flex",
+                    justifyContent: "flex-end",
+                    gap: 0.5,
+                  }}
+                >
+                  <Tooltip title="Unhost history">
                     <IconButton
                       size="small"
-                      aria-label={`Stop hosting ${party.party_id}`}
+                      aria-label={`Unhost history of ${party.party_id}`}
                       onClick={(e) => {
+                        // The row is an expander; this button must not toggle it.
                         e.stopPropagation();
-                        setStopping(party.party_id);
+                        setHistory(party.party_id);
                       }}
                     >
-                      <LinkOffIcon sx={{ fontSize: 18 }} />
+                      <HistoryIcon sx={{ fontSize: 18 }} />
                     </IconButton>
                   </Tooltip>
-                )}
+                  {ADMIN_ACCESS && (
+                    <Tooltip title="Stop hosting">
+                      <IconButton
+                        size="small"
+                        aria-label={`Stop hosting ${party.party_id}`}
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          setStopping(party.party_id);
+                        }}
+                      >
+                        <LinkOffIcon sx={{ fontSize: 18 }} />
+                      </IconButton>
+                    </Tooltip>
+                  )}
+                </Box>
               </Box>
             </RowCard>
           ))}

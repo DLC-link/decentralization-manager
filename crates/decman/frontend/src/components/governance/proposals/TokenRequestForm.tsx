@@ -50,7 +50,7 @@ export const TokenRequestForm = ({ state }: Props) => {
         const requestLabel = isMint ? "MintRequest" : "BurnRequest";
         const requestsLoading = isMint ? mintRequestsLoading : burnRequestsLoading;
         // Mint = tokens created (green), burn = tokens destroyed (red).
-        const accentColor = isMint ? "success.main" : "error.main";
+        const accentColor = isMint ? "text.primary" : "error.main";
         // Selecting a request prefills the matching InstrumentConfiguration
         // so the user doesn't have to re-pick the token by hand.
         const prefillInstrument = (req: TokenRequestInfo) => {

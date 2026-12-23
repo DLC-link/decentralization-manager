@@ -51,17 +51,11 @@ const ContractEditor = ({
     <Accordion
       defaultExpanded={index === 0}
       sx={{
-        borderRadius: 3,
         mb: 1,
-        "&:first-of-type": { borderRadius: 3 },
-        "&:last-of-type": { borderRadius: 3 },
         overflow: "hidden",
       }}
     >
-      <AccordionSummary
-        expandIcon={<ExpandMoreIcon />}
-        sx={{ borderRadius: "12px 12px 0 0" }}
-      >
+      <AccordionSummary expandIcon={<ExpandMoreIcon />}>
         <Box
           sx={{
             display: "flex",

@@ -348,7 +348,16 @@ export const PartyDetail = ({
         </Tooltip>
         <Box sx={{ flex: 1, minWidth: 240 }}>
           <Typography
-            sx={{ fontSize: 24, fontWeight: 600, lineHeight: 1.2 }}
+            component="h1"
+            // A party's name is an identifier, so it keeps its own case.
+            sx={{
+              fontFamily: "var(--font-display)",
+              fontSize: 34,
+              fontWeight: 600,
+              lineHeight: 1.15,
+              color: "primary.main",
+              overflowWrap: "anywhere",
+            }}
             data-testid="party-detail-title"
           >
             {prefix}
@@ -380,11 +389,9 @@ export const PartyDetail = ({
                 key={a.key}
                 variant="outlined"
                 size="small"
-                color="inherit"
                 startIcon={a.icon}
                 onClick={a.onClick}
                 disabled={a.disabled}
-                sx={{ color: "text.secondary", borderColor: "divider" }}
               >
                 {a.label}
               </Button>

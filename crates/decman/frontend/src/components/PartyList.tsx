@@ -1,12 +1,7 @@
-import { Box, Chip, IconButton, Tooltip, Typography } from "@mui/material";
-import type { ChipProps } from "@mui/material";
-import CheckCircleIcon from "@mui/icons-material/CheckCircle";
-import ErrorIcon from "@mui/icons-material/Error";
-import ScienceIcon from "@mui/icons-material/Science";
-import StarIcon from "@mui/icons-material/Star";
-import StarBorderIcon from "@mui/icons-material/StarBorder";
-import VisibilityIcon from "@mui/icons-material/Visibility";
-import VisibilityOffIcon from "@mui/icons-material/VisibilityOff";
+import type { ReactNode } from "react";
+import { Box, IconButton, Tooltip, Typography } from "@mui/material";
+import { HiddenIcon, StarFilledIcon, StarOutlineIcon, TestModeIcon, VisibleIcon } from "./icons";
+import { StatusLabel, StatusMark, type StatusKind } from "./StatusMark";
 import { PartyIdText } from "./PartyIdText";
 import { RowCard } from "./RowCard";
 import { PaginationControls } from "./Pagination";
@@ -14,10 +9,12 @@ import { usePagination } from "../usePagination";
 import {
   AUTH_SLOT,
   STAR_SLOT,
+  TRAILING_SLOTS,
   VISIBILITY_SLOT,
   columnSx,
   fabGutterSx,
   legendSx,
+  slotLegendSx,
 } from "../styles";
 import type {
   DecentralizedParty,
@@ -40,40 +37,47 @@ interface PartyListProps {
   formerParties?: FormerParty[];
 }
 
-const PURGE_CHIP: Record<
-  PurgeStatus,
-  { label: string; color: ChipProps["color"]; variant?: ChipProps["variant"] }
-> = {
-  none: { label: "Removed", color: "warning" },
-  running: { label: "Purging…", color: "info" },
-  failed: { label: "Purge failed", color: "error" },
-  succeeded: { label: "Purged", color: "success", variant: "outlined" },
+const PURGE_LABEL: Record<PurgeStatus, { label: string; kind: StatusKind; live?: boolean }> = {
+  none: { label: "Removed", kind: "warning" },
+  running: { label: "Purging…", kind: "solid", live: true },
+  failed: { label: "Purge failed", kind: "failed" },
+  succeeded: { label: "Purged", kind: "ok" },
 };
 
-const AuthStatusIcon = ({ status }: { status?: PartyAuthStatus }) => {
-  if (!status) return null;
-  switch (status.status.status) {
-    case "authenticated":
-      return (
-        <Tooltip title="Authenticated">
-          <CheckCircleIcon color="success" sx={{ fontSize: 18 }} />
-        </Tooltip>
-      );
-    case "mock":
-      return (
-        <Tooltip title="Test mode (mock authentication)">
-          <ScienceIcon color="warning" sx={{ fontSize: 18 }} />
-        </Tooltip>
-      );
-    case "failed":
-      return (
-        <Tooltip title="Authentication failed">
-          <ErrorIcon color="error" sx={{ fontSize: 18 }} />
-        </Tooltip>
-      );
-    default:
-      return null;
-  }
+const AUTH_STATUS: Partial<
+  Record<PartyAuthStatus["status"]["status"], { label: string; title: string; mark: ReactNode }>
+> = {
+  authenticated: { label: "Verified", title: "Authenticated", mark: <StatusMark kind="ok" /> },
+  mock: {
+    label: "Test",
+    title: "Test mode (mock authentication)",
+    mark: <TestModeIcon sx={{ fontSize: 20 }} />,
+  },
+  failed: { label: "Failed", title: "Authentication failed", mark: <StatusMark kind="failed" /> },
+};
+
+/** The label needs more room than a phone has, so only the mark shows there. */
+const AuthStatusCell = ({ status }: { status?: PartyAuthStatus }) => {
+  const shown = status && AUTH_STATUS[status.status.status];
+  if (!shown) return null;
+  return (
+    <Tooltip title={shown.title}>
+      <Box sx={{ display: "flex", alignItems: "center", gap: 1 }}>
+        {shown.mark}
+        <Typography
+          component="span"
+          sx={{
+            display: { xs: "none", sm: "inline" },
+            fontFamily: "var(--font-mono)",
+            fontSize: 13,
+            fontWeight: 500,
+          }}
+        >
+          {shown.label}
+        </Typography>
+      </Box>
+    </Tooltip>
+  );
 };
 
 export const PartyList = ({
@@ -108,7 +112,7 @@ export const PartyList = ({
           sx={{
             display: "flex",
             alignItems: "center",
-            gap: 2,
+            gap: { xs: 1, sm: 2 },
             px: "16px",
             pb: 1,
           }}
@@ -121,34 +125,19 @@ export const PartyList = ({
           </Typography>
           <Typography
             component="span"
-            sx={{
-              ...legendSx,
-              width: AUTH_SLOT,
-              textAlign: "right",
-              flexShrink: 0,
-            }}
+            sx={{ ...slotLegendSx, width: AUTH_SLOT, textAlign: "left" }}
           >
             Auth
           </Typography>
           <Typography
             component="span"
-            sx={{
-              ...legendSx,
-              width: STAR_SLOT,
-              textAlign: "right",
-              flexShrink: 0,
-            }}
+            sx={{ ...slotLegendSx, width: STAR_SLOT }}
           >
             Star
           </Typography>
           <Typography
             component="span"
-            sx={{
-              ...legendSx,
-              width: VISIBILITY_SLOT,
-              textAlign: "right",
-              flexShrink: 0,
-            }}
+            sx={{ ...slotLegendSx, width: VISIBILITY_SLOT }}
           >
             Visibility
           </Typography>
@@ -165,7 +154,7 @@ export const PartyList = ({
           </Typography>
         )}
 
-        <Box sx={{ display: "flex", flexDirection: "column", gap: 1 }}>
+        <Box sx={{ display: "flex", flexDirection: "column" }}>
           {pageItems.map((party) => {
             const auth = authStatuses.find(
               (a) => a.dec_party_id === party.party_id,
@@ -186,17 +175,17 @@ export const PartyList = ({
                     flexShrink: 0,
                     display: "flex",
                     alignItems: "center",
-                    justifyContent: "flex-end",
+                    justifyContent: "flex-start",
                   }}
                 >
-                  <AuthStatusIcon status={auth} />
+                  <AuthStatusCell status={auth} />
                 </Box>
                 <Box
                   sx={{
                     width: STAR_SLOT,
                     flexShrink: 0,
                     display: "flex",
-                    justifyContent: "flex-end",
+                    justifyContent: "center",
                   }}
                 >
                   <Tooltip title={starred ? "Unstar party" : "Star party"}>
@@ -211,9 +200,9 @@ export const PartyList = ({
                       }}
                     >
                       {starred ? (
-                        <StarIcon sx={{ fontSize: 18, color: "warning.main" }} />
+                        <StarFilledIcon sx={{ fontSize: 18, color: "primary.main" }} />
                       ) : (
-                        <StarBorderIcon sx={{ fontSize: 18 }} />
+                        <StarOutlineIcon sx={{ fontSize: 18 }} />
                       )}
                     </IconButton>
                   </Tooltip>
@@ -223,7 +212,7 @@ export const PartyList = ({
                     width: VISIBILITY_SLOT,
                     flexShrink: 0,
                     display: "flex",
-                    justifyContent: "flex-end",
+                    justifyContent: "center",
                   }}
                 >
                   <Tooltip title={hidden ? "Unhide party" : "Hide party"}>
@@ -236,9 +225,9 @@ export const PartyList = ({
                       }}
                     >
                       {hidden ? (
-                        <VisibilityOffIcon sx={{ fontSize: 18 }} />
+                        <HiddenIcon sx={{ fontSize: 18 }} />
                       ) : (
-                        <VisibilityIcon sx={{ fontSize: 18 }} />
+                        <VisibleIcon sx={{ fontSize: 18 }} />
                       )}
                     </IconButton>
                   </Tooltip>
@@ -257,9 +246,8 @@ export const PartyList = ({
             >
               No longer hosted by this node
             </Typography>
-            <Box sx={{ display: "flex", flexDirection: "column", gap: 1 }}>
+            <Box sx={{ display: "flex", flexDirection: "column" }}>
               {formerParties.map((party) => {
-                const chip = PURGE_CHIP[party.purge_status];
                 return (
                   <RowCard
                     key={party.party_id}
@@ -271,22 +259,15 @@ export const PartyList = ({
                   >
                     <PartyIdText partyId={party.party_id} />
                     <Box sx={{ width: AUTH_SLOT, flexShrink: 0 }} />
-                    {/* Spans the star and visibility columns and the gap
-                      * between them, so the chip ends where they do. */}
                     <Box
                       sx={{
-                        width: STAR_SLOT + 16 + VISIBILITY_SLOT,
+                        width: TRAILING_SLOTS,
                         flexShrink: 0,
                         display: "flex",
                         justifyContent: "flex-end",
                       }}
                     >
-                      <Chip
-                        size="small"
-                        label={chip.label}
-                        color={chip.color}
-                        variant={chip.variant}
-                      />
+                      <StatusLabel {...PURGE_LABEL[party.purge_status]} />
                     </Box>
                     <Box sx={fabGutterSx} aria-hidden />
                   </RowCard>

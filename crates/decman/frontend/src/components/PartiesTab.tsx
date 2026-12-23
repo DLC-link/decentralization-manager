@@ -14,8 +14,7 @@ import {
 import AddIcon from "@mui/icons-material/Add";
 import FilterListIcon from "@mui/icons-material/FilterList";
 import SearchIcon from "@mui/icons-material/Search";
-import VisibilityIcon from "@mui/icons-material/Visibility";
-import VisibilityOffIcon from "@mui/icons-material/VisibilityOff";
+import { HiddenIcon, VisibleIcon } from "./icons";
 import { ADMIN_ACCESS } from "../constants";
 import { participantName } from "../sharedParties";
 import { columnSx } from "../styles";
@@ -120,7 +119,7 @@ export const PartiesTab = ({
     // bar can sit at the bottom of the view on a short page.
     <Box
       sx={{
-        pt: isLargeScreen ? 4 : 0,
+        pt: isLargeScreen ? (showingDetail ? 2 : 1) : 0,
         flex: 1,
         display: "flex",
         flexDirection: "column",
@@ -152,9 +151,7 @@ export const PartiesTab = ({
         />
       ) : (
         <>
-          {isLargeScreen ? (
-            <Box sx={{ height: 48 }} />
-          ) : (
+          {!isLargeScreen && (
             <Box sx={{ mt: 2, mb: 2, px: 2 }}>
               <Box
                 sx={{
@@ -201,7 +198,7 @@ export const PartiesTab = ({
                       color={showHidden ? "primary" : "default"}
                       sx={{ mt: "1px" }}
                     >
-                      {showHidden ? <VisibilityIcon /> : <VisibilityOffIcon />}
+                      {showHidden ? <VisibleIcon /> : <HiddenIcon />}
                     </IconButton>
                   </span>
                 </Tooltip>
@@ -215,7 +212,7 @@ export const PartiesTab = ({
                 </IconButton>
               </Box>
               {refreshingParties && (
-                <LinearProgress sx={{ mt: 1, borderRadius: 1 }} />
+                <LinearProgress sx={{ mt: 1 }} />
               )}
             </Box>
           )}
@@ -223,7 +220,14 @@ export const PartiesTab = ({
           <Tabs
             value={partiesView}
             onChange={(_e, v) => setPartiesView(v)}
-            sx={{ ...columnSx, mb: 1 }}
+            variant="scrollable"
+            scrollButtons={false}
+            sx={{
+              ...columnSx,
+              mb: 1,
+              // The labels start on the same edge as the title and the list.
+              "& .MuiTab-root": { px: 0, mr: 4, minWidth: 0 },
+            }}
           >
             <Tab value="decentralized" label="Decentralized Parties" />
             <Tab value="external" label="External Parties" />
@@ -268,7 +272,7 @@ export const PartiesTab = ({
         </>
       )}
 
-      {ADMIN_ACCESS && !showingDetail && partiesView === "decentralized" && (
+      {ADMIN_ACCESS && !isLargeScreen && !showingDetail && partiesView === "decentralized" && (
         <Tooltip title="Create Party" arrow>
           <Fab
             color="primary"

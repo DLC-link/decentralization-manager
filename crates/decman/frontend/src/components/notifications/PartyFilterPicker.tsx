@@ -128,7 +128,6 @@ export const PartyFilterPicker = ({
                         : [...current, partyId],
                     )
                   }
-                  sx={{ borderRadius: 1 }}
                 >
                   <Checkbox
                     edge="start"

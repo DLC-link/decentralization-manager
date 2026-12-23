@@ -63,10 +63,10 @@ const samePeer = (a: Peer, b: Peer): boolean =>
 
 const kindChip: Record<
   RowKind,
-  { label: string; color: "success" | "warning" | "default" }
+  { label: string; color: "primary" | "default" }
 > = {
-  new: { label: "New", color: "success" },
-  update: { label: "Update", color: "warning" },
+  new: { label: "New", color: "primary" },
+  update: { label: "Update", color: "primary" },
   unchanged: { label: "Unchanged", color: "default" },
 };
 

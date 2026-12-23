@@ -30,9 +30,9 @@ export const StatCard = ({
       component="span"
       sx={{
         fontFamily: "var(--font-mono)",
-        fontSize: "0.65rem",
+        fontSize: "0.75rem",
         fontWeight: 500,
-        letterSpacing: "0.12em",
+        letterSpacing: "0.08em",
         textTransform: "uppercase",
         color: "text.secondary",
         whiteSpace: "nowrap",
@@ -42,12 +42,12 @@ export const StatCard = ({
     </Typography>
   );
   return (
-    <Box sx={{ ...sectionCardSx, px: 2, py: 1.25, minWidth: 128, flex: "1 1 0" }}>
+    <Box sx={{ ...sectionCardSx, px: 2, py: 1.5, minWidth: 128, flex: "1 1 0" }}>
       {helpText ? <TextHelp text={helpText}>{labelNode}</TextHelp> : labelNode}
       <Box sx={{ display: "flex", alignItems: "baseline", gap: 0.75, mt: 0.5 }}>
         <Typography
           component="span"
-          sx={{ fontSize: 22, fontWeight: 600, lineHeight: 1.1 }}
+          sx={{ fontFamily: "var(--font-display)", fontSize: 36, fontWeight: 600, lineHeight: 1.1, color: "primary.main" }}
           data-testid={testId}
         >
           {value}

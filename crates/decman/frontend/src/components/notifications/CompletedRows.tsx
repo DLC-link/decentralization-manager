@@ -1,19 +1,19 @@
 import { Box, Typography } from "@mui/material";
 import { RowCard } from "../RowCard";
 import type { CompletedProposal, ProposalOutcome } from "../../completedProposals";
-import { Pill } from "../viz/ApprovalCard";
+import { StatusLabel, type StatusKind } from "../StatusMark";
 import { workflowKindLabel } from "../../workflowSteps";
 import type { HandledInvitation } from "../../types";
 import { formatRelativeTime, truncatePartyId } from "./format";
 
-const OUTCOME_PILLS: Record<
+const OUTCOME_STATUS: Record<
   ProposalOutcome,
-  { label: string; tone: "success" | "neutral" }
+  { label: string; kind: StatusKind }
 > = {
-  executed: { label: "Executed", tone: "success" },
-  cancelled: { label: "Cancelled", tone: "neutral" },
-  proposed: { label: "You proposed", tone: "neutral" },
-  confirmed: { label: "You confirmed", tone: "neutral" },
+  executed: { label: "Executed", kind: "ok" },
+  cancelled: { label: "Cancelled", kind: "stopped" },
+  proposed: { label: "You proposed", kind: "solid" },
+  confirmed: { label: "You confirmed", kind: "solid" },
 };
 
 /**
@@ -23,7 +23,7 @@ const OUTCOME_PILLS: Record<
  * by another member, or an expiry, does not appear.
  */
 const CompletedProposalRow = ({ proposal }: { proposal: CompletedProposal }) => {
-  const pill = OUTCOME_PILLS[proposal.outcome];
+  const status = OUTCOME_STATUS[proposal.outcome];
   const endedElsewhere =
     proposal.outcome === "proposed" || proposal.outcome === "confirmed";
   return (
@@ -62,8 +62,8 @@ const CompletedProposalRow = ({ proposal }: { proposal: CompletedProposal }) => 
         {truncatePartyId(proposal.partyId)}
         {endedElsewhere && " · no longer pending"}
       </Typography>
-      <Box sx={{ width: 96, flexShrink: 0 }}>
-        <Pill label={pill.label} tone={pill.tone} />
+      <Box sx={{ width: 140, flexShrink: 0 }}>
+        <StatusLabel {...status} />
       </Box>
       <Typography
         sx={{
@@ -79,7 +79,7 @@ const CompletedProposalRow = ({ proposal }: { proposal: CompletedProposal }) => 
         {formatRelativeTime(proposal.ts)}
       </Typography>
       {/* Empty actions column, so the row lines up with workflow rows. */}
-      <Box sx={{ width: 128, flexShrink: 0 }} />
+      <Box sx={{ width: 168, flexShrink: 0 }} />
     </RowCard>
   );
 };
@@ -130,11 +130,11 @@ const HandledInvitationRow = ({ handled }: { handled: HandledInvitation }) => {
         {invitation.prefix ||
           (invitation.dec_party_id ? truncatePartyId(invitation.dec_party_id) : from)}
       </Typography>
-      <Box sx={{ width: 96, flexShrink: 0 }}>
+      <Box sx={{ width: 140, flexShrink: 0 }}>
         {outcome === "accepted" ? (
-          <Pill label="Accepted" tone="success" />
+          <StatusLabel label="Accepted" kind="ok" />
         ) : (
-          <Pill label="Declined" tone="neutral" />
+          <StatusLabel label="Declined" kind="stopped" />
         )}
       </Box>
       <Typography
@@ -151,7 +151,7 @@ const HandledInvitationRow = ({ handled }: { handled: HandledInvitation }) => {
         {formatRelativeTime(handled.handled_at)}
       </Typography>
       {/* Empty actions column, so the row lines up with workflow rows. */}
-      <Box sx={{ width: 128, flexShrink: 0 }} />
+      <Box sx={{ width: 168, flexShrink: 0 }} />
     </RowCard>
   );
 };

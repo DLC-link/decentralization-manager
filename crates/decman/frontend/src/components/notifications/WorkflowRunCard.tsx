@@ -241,7 +241,7 @@ const WorkflowRunCard = ({
                 : fromLine || "")}
           </Typography>
         )}
-        <Box sx={{ width: 96, flexShrink: 0 }}>
+        <Box sx={{ width: 140, flexShrink: 0 }}>
           <StatusPill status={run.status} />
         </Box>
         <Typography
@@ -259,16 +259,16 @@ const WorkflowRunCard = ({
         </Typography>
         <Box
           sx={{
-            width: 128,
+            width: 168,
             flexShrink: 0,
             display: "flex",
             justifyContent: "flex-end",
-            gap: 0.5,
+            gap: 1,
           }}
         >
           {run.status === "failed" && run.role === "Coordinator" && (
             <Button
-              variant="text"
+              variant="outlined"
               size="small"
               onClick={retry}
               disabled={busy}
@@ -278,11 +278,11 @@ const WorkflowRunCard = ({
             </Button>
           )}
           <Button
-            variant="text"
+            variant="outlined"
             size="small"
             onClick={dismiss}
             disabled={busy}
-            sx={{ minWidth: 0, color: "text.secondary" }}
+            sx={{ minWidth: 0 }}
           >
             Dismiss
           </Button>
@@ -445,7 +445,7 @@ const WorkflowRunCard = ({
                   fontFamily: "var(--font-mono)",
                   color: "primary.main",
                   cursor: "pointer",
-                  "&:hover": { textDecoration: "underline" },
+                  textDecoration: "underline",
                 }}
               >
                 {truncatePartyId(run.dec_party_id)}

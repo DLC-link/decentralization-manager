@@ -4,24 +4,10 @@
         <meta charset="UTF-8" />
         <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
         <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-        <title>Decentralized Party Manager</title>
+        <title>Decentralization Manager</title>
         <script>
             // Save hash before Keycloak auth redirects can clear it
             window.__INITIAL_HASH__ = window.location.hash;
-            (function () {
-                const mode = localStorage.getItem("theme-mode");
-                const prefersDark = window.matchMedia(
-                    "(prefers-color-scheme: dark)",
-                ).matches;
-                const isDark =
-                    mode === "dark" ||
-                    (mode === "auto" && prefersDark) ||
-                    !mode; // dark-first: no saved preference defaults to dark
-                if (isDark) {
-                    document.documentElement.style.backgroundColor = "#0f0e0d";
-                    document.documentElement.classList.add("dark");
-                }
-            })();
         </script>
     </head>
     <body>

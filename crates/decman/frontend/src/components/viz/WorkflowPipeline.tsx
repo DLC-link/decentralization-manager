@@ -1,6 +1,6 @@
 import { Fragment, useEffect, useState } from "react";
+import CheckIcon from "@mui/icons-material/Check";
 import { Box, LinearProgress, Tooltip, Typography } from "@mui/material";
-import { alpha, useTheme } from "@mui/material/styles";
 import type { AcsTransferProgress } from "../../types";
 import type { WorkflowStepInfo } from "../../workflowSteps";
 import { pulse, REDUCED } from "./motion";
@@ -63,7 +63,6 @@ export const AcsTransferMeter = ({
 }: {
   progress: AcsTransferProgress;
 }) => {
-  const theme = useTheme();
   const now = useTicking(ACS_TICK_MS);
   const elapsedMs = Math.max(0, progress.updated_at_ms - progress.started_at_ms);
   const bytesPerSecond = elapsedMs > 0 ? (progress.bytes * 1000) / elapsedMs : 0;
@@ -115,8 +114,6 @@ export const AcsTransferMeter = ({
           color={stalled ? "warning" : "primary"}
           sx={{
             height: 4,
-            borderRadius: 2,
-            bgcolor: alpha(theme.palette.text.primary, 0.08),
             [REDUCED]: { "& .MuiLinearProgress-bar": { animation: "none" } },
           }}
         />
@@ -126,8 +123,8 @@ export const AcsTransferMeter = ({
 };
 
 /**
- * Live step pipeline for a running workflow: completed steps render as ✓, the
- * current as a green pulsing dot, the rest as empty circles. `steps` labels the
+ * Live step pipeline for a running workflow, one square per step: lime is
+ * done, pulsing ink is running, an outline has not started. `steps` labels the
  * dots on hover; without it they stay bare, which is what a run whose step list
  * the frontend cannot vouch for falls back to.
  */
@@ -140,7 +137,6 @@ export const WorkflowPipeline = ({
   total: number;
   steps?: WorkflowStepInfo[] | null;
 }) => {
-  const theme = useTheme();
   if (total <= 0) return null;
   const dots = Array.from({ length: total }, (_, i) => i);
   return (
@@ -172,35 +168,25 @@ export const WorkflowPipeline = ({
                 flexShrink: 0,
                 width: 18,
                 height: 18,
-                borderRadius: "50%",
                 display: "grid",
                 placeItems: "center",
-                fontFamily: "var(--font-mono)",
-                fontSize: 10,
-                fontWeight: 700,
-                ...(done && {
-                  bgcolor: alpha(theme.palette.success.main, 0.16),
-                  color: "success.main",
-                  border: `1.5px solid ${theme.palette.success.main}`,
-                }),
+                color: "text.primary",
+                border: "1.5px solid",
+                borderColor: "text.primary",
+                ...(done && { bgcolor: "success.main" }),
                 ...(active && {
-                  bgcolor: "success.main",
+                  bgcolor: "text.primary",
                   animation: `${pulse} 1.4s ease-in-out infinite`,
                   [REDUCED]: { animation: "none" },
                 }),
-                ...(!done &&
-                  !active && {
-                    border: "1.5px solid",
-                    borderColor: "divider",
-                  }),
                 "&:focus-visible": {
                   outline: "2px solid",
                   outlineColor: "primary.main",
-                  outlineOffset: 1,
+                  outlineOffset: 2,
                 },
               }}
             >
-              {done ? "✓" : null}
+              {done ? <CheckIcon sx={{ fontSize: 13 }} /> : null}
             </Box>
           );
           return (
@@ -212,7 +198,7 @@ export const WorkflowPipeline = ({
                     minWidth: 12,
                     height: "1.5px",
                     mx: 0.5,
-                    bgcolor: i <= current ? "success.main" : "divider",
+                    bgcolor: i <= current ? "text.primary" : "divider",
                   }}
                 />
               )}
@@ -226,7 +212,7 @@ export const WorkflowPipeline = ({
                       <Typography sx={{ fontSize: 12 }}>
                         {step.description}
                       </Typography>
-                      <Typography sx={{ fontSize: 11, opacity: 0.7, mt: 0.5 }}>
+                      <Typography sx={{ fontSize: 11, mt: 0.5 }}>
                         {position}
                       </Typography>
                     </>

@@ -74,7 +74,6 @@ export const TextHelp = ({ text, children }: TextHelpProps) => (
       sx={{
         cursor: "help",
         outline: "none",
-        borderRadius: 0.5,
         "&:focus-visible": {
           outline: (theme) => `2px solid ${theme.palette.primary.main}`,
           outlineOffset: 2,

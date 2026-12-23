@@ -628,9 +628,9 @@ browser reads `version-policy.json` from
 `raw.githubusercontent.com/DLC-link/decentralization-manager/main/` once an
 hour. The node itself makes no outbound request.
 
-- A yellow banner means a newer release exists. The operator can dismiss it
+- A light grey banner means a newer release exists. The operator can dismiss it
   until the next release.
-- An orange banner means this node runs below the minimum supported version.
+- A black banner means this node runs below the minimum supported version.
   The operator cannot dismiss it. Upgrade the node to remove it.
 
 A browser that cannot reach GitHub shows no banner. Everything else works as

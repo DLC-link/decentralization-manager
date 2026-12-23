@@ -356,10 +356,6 @@ export const OnboardingDialog = ({
             width: 540,
             maxWidth: "calc(100% - 32px)",
             maxHeight: "min(90vh, 780px)",
-            borderRadius: "12px",
-            border: "1px solid",
-            borderColor: "divider",
-            backgroundImage: "none",
             display: "flex",
             flexDirection: "column",
           },
@@ -368,10 +364,7 @@ export const OnboardingDialog = ({
     >
       {/* Header */}
       <Box sx={{ p: "24px 24px 0" }}>
-        <Typography
-          component="h2"
-          sx={{ fontSize: 22, fontWeight: 500, letterSpacing: "-0.01em" }}
-        >
+        <Typography variant="h5" component="h2" sx={{ color: "primary.main" }}>
           Create a decentralized party
         </Typography>
         <Typography
@@ -535,7 +528,6 @@ export const OnboardingDialog = ({
               minHeight: Math.min(Math.max(visiblePeers.length, 1), 4) * 58 + 8,
               border: "1px solid",
               borderColor: "divider",
-              borderRadius: "8px",
               bgcolor: "background.default",
               overflowY: "auto",
               p: 0.5,
@@ -581,20 +573,11 @@ export const OnboardingDialog = ({
                       alignItems: "center",
                       gap: 1.5,
                       p: "9px 10px",
-                      borderRadius: "6px",
                       cursor: controlsDisabled ? "default" : "pointer",
                       opacity: controlsDisabled ? 0.6 : 1,
-                      bgcolor: sel
-                        ? "rgba(214, 58, 15, 0.08)"
-                        : "transparent",
+                      bgcolor: sel ? "action.selected" : "transparent",
                       transition: "background-color 0.12s ease-out",
-                      "&:hover": controlsDisabled
-                        ? undefined
-                        : {
-                            bgcolor: sel
-                              ? "rgba(214, 58, 15, 0.14)"
-                              : "action.hover",
-                          },
+                      "&:hover": controlsDisabled ? undefined : { bgcolor: "action.hover" },
                     }}
                   >
                     <Box
@@ -602,11 +585,10 @@ export const OnboardingDialog = ({
                         flexShrink: 0,
                         width: 18,
                         height: 18,
-                        borderRadius: "4px",
                         border: "1.5px solid",
                         borderColor: sel ? "var(--accent)" : "text.secondary",
                         bgcolor: sel ? "var(--accent)" : "transparent",
-                        color: "#fff",
+                        color: "primary.contrastText",
                         display: "grid",
                         placeItems: "center",
                         transition: "0.12s ease-out",

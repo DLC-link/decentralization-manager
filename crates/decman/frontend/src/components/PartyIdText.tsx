@@ -32,17 +32,23 @@ export const PartyIdText = ({
 
   return (
     <Box
-      sx={{ display: "flex", alignItems: "center", gap: 1, flex: 1, minWidth: 0 }}
+      sx={{
+        display: "flex",
+        alignItems: "center",
+        gap: 0.5,
+        flex: 1,
+        minWidth: 0,
+        // Keeps the copy button apart from the status in the next column.
+        pr: { xs: 0, sm: 2 },
+      }}
     >
       <Tooltip title={partyId}>
         <Box
           sx={{
             display: "flex",
             alignItems: "baseline",
-            // Takes the whole id column rather than sizing to the text, so the
-            // copy buttons line up down the list instead of following each id
-            // to wherever it happens to end.
-            flex: 1,
+            // Sized to the text, so the copy button follows the id directly.
+            flex: "0 1 auto",
             minWidth: 0,
             fontFamily: "var(--font-mono)",
             fontSize: 14,
@@ -52,9 +58,14 @@ export const PartyIdText = ({
             component="span"
             sx={{
               font: "inherit",
-              fontWeight: 500,
-              color: "text.primary",
+              fontWeight: 700,
+              color: "primary.main",
+              // Shrinks only once the namespace has given up all its room.
               flexShrink: 0,
+              maxWidth: "100%",
+              overflow: "hidden",
+              textOverflow: "ellipsis",
+              whiteSpace: "nowrap",
             }}
           >
             {prefix}
@@ -64,7 +75,6 @@ export const PartyIdText = ({
               component="span"
               sx={{
                 font: "inherit",
-                color: "text.disabled",
                 minWidth: 0,
                 overflow: "hidden",
                 textOverflow: "ellipsis",

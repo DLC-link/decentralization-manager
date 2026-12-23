@@ -1,15 +1,16 @@
 import { useEffect, useState } from "react";
-import { Alert, Box, Button, Chip, Dialog, DialogActions, DialogContent, DialogTitle, LinearProgress, Typography } from "@mui/material";
+import { Alert, Box, Button, Dialog, DialogActions, DialogContent, DialogTitle, LinearProgress, Typography } from "@mui/material";
 import { authenticatedFetch } from "../../api";
+import { StatusLabel, type StatusKind } from "../StatusMark";
 import { CopyableText } from "../CopyableText";
 import type { UnhostAuditEntry, UnhostAuditResponse } from "../../types";
 import { IdList } from "./IdList";
 import { partyPath, errorOf, type DialogProps } from "./shared";
 
-const STATUS_COLOR: Record<string, "success" | "error" | "warning"> = {
-  completed: "success",
-  failed: "error",
-  in_progress: "warning",
+const STATUS_KIND: Record<string, StatusKind> = {
+  completed: "ok",
+  failed: "failed",
+  in_progress: "solid",
 };
 
 /** Unix seconds as a readable UTC date and time. */
@@ -28,7 +29,6 @@ const AuditRow = ({ entry }: { entry: UnhostAuditEntry }) => {
       sx={{
         border: "1px solid",
         borderColor: "divider",
-        borderRadius: "8px",
         p: 1.5,
         display: "flex",
         flexDirection: "column",
@@ -36,11 +36,9 @@ const AuditRow = ({ entry }: { entry: UnhostAuditEntry }) => {
       }}
     >
       <Box sx={{ display: "flex", alignItems: "center", gap: 1, flexWrap: "wrap" }}>
-        <Chip
-          size="small"
-          variant="outlined"
+        <StatusLabel
+          kind={STATUS_KIND[entry.status] ?? "pending"}
           label={entry.status.replace("_", " ")}
-          color={STATUS_COLOR[entry.status] ?? "default"}
         />
         <Typography variant="body2">
           #{entry.id} · {formatSecs(entry.started_at)}

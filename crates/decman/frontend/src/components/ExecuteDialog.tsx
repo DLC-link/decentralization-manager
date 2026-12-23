@@ -172,7 +172,6 @@ const ExecuteForm = ({
                       p: 2,
                       border: 1,
                       borderColor: "divider",
-                      borderRadius: 1,
                     }}
                   >
                     <Box
@@ -269,7 +268,6 @@ const ExecuteForm = ({
         <Button
           onClick={() => onExecute(disclosedContracts)}
           variant="contained"
-          color="success"
           disabled={loading}
         >
           {loading ? <CircularProgress size={20} color="inherit" /> : "Execute"}

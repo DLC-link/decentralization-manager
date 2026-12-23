@@ -308,7 +308,7 @@ export const CouponDelegationForms = ({ state }: Props) => {
                       return (
                         <Typography
                           variant="caption"
-                          color={err ? "error.main" : "success.main"}
+                          color="text.primary"
                         >
                           {err ??
                             `Sums to exactly 1.0${

@@ -22,7 +22,7 @@ import {
 import ArrowBackIcon from "@mui/icons-material/ArrowBack";
 import DeleteSweepIcon from "@mui/icons-material/DeleteSweep";
 import ExpandMoreIcon from "@mui/icons-material/ExpandMore";
-import VisibilityOffIcon from "@mui/icons-material/VisibilityOff";
+import { HiddenIcon } from "./icons";
 import { CopyableText } from "./CopyableText";
 import { GovernanceAuditTrail } from "./GovernanceAuditTrail";
 import { StatCard } from "./StatCard";
@@ -287,7 +287,16 @@ export const FormerPartyDetail = ({
         </Tooltip>
         <Box sx={{ flex: 1, minWidth: 240 }}>
           <Typography
-            sx={{ fontSize: 24, fontWeight: 600, lineHeight: 1.2 }}
+            component="h1"
+            // A party's name is an identifier, so it keeps its own case.
+            sx={{
+              fontFamily: "var(--font-display)",
+              fontSize: 34,
+              fontWeight: 600,
+              lineHeight: 1.15,
+              color: "primary.main",
+              overflowWrap: "anywhere",
+            }}
             data-testid="former-party-title"
           >
             {prefix}
@@ -310,7 +319,7 @@ export const FormerPartyDetail = ({
                 dismissing ? (
                   <CircularProgress size={16} />
                 ) : (
-                  <VisibilityOffIcon fontSize="small" />
+                  <HiddenIcon fontSize="small" />
                 )
               }
               onClick={handleDismiss}
@@ -387,7 +396,6 @@ export const FormerPartyDetail = ({
               sx={{
                 border: 1,
                 borderColor: "error.main",
-                borderRadius: 1,
                 p: 2,
                 display: "flex",
                 flexDirection: "column",

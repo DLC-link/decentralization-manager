@@ -9,15 +9,12 @@ import {
   Tooltip,
   type ChipProps,
 } from "@mui/material";
-import CancelIcon from "@mui/icons-material/Cancel";
-import CheckCircleIcon from "@mui/icons-material/CheckCircle";
-import ErrorIcon from "@mui/icons-material/Error";
 import HelpOutlineIcon from "@mui/icons-material/HelpOutlineOutlined";
-import ScienceIcon from "@mui/icons-material/Science";
-import WarningIcon from "@mui/icons-material/Warning";
+import { TestModeIcon } from "./icons";
 import RefreshIcon from "@mui/icons-material/Refresh";
 import SettingsIcon from "@mui/icons-material/Settings";
 import VpnKeyIcon from "@mui/icons-material/VpnKey";
+import { StatusLabel, StatusMark } from "./StatusMark";
 import { CopyableText } from "./CopyableText";
 import { GrantRightsDialog } from "./GrantRightsDialog";
 import { API_BASE } from "../constants";
@@ -42,8 +39,8 @@ const membershipChip: Record<
     tooltip?: string;
   }
 > = {
-  member: { label: "Member", color: "success", icon: <CheckCircleIcon /> },
-  not_member: { label: "Not a member", color: "warning", icon: <WarningIcon /> },
+  member: { label: "Member", color: "success", icon: <StatusMark kind="ok" size={14} /> },
+  not_member: { label: "Not a member", color: "warning", icon: <StatusMark kind="warning" size={14} /> },
   unknown: {
     label: "Unknown",
     color: "default",
@@ -70,7 +67,7 @@ export const getAuthStatusIcon = (
   if (!authStatus) {
     return (
       <Tooltip title="Not authenticated">
-        <CancelIcon color="error" fontSize="small" />
+        <StatusMark kind="failed" />
       </Tooltip>
     );
   }
@@ -79,7 +76,7 @@ export const getAuthStatusIcon = (
       if (membership === "not_member") {
         return (
           <Tooltip title="Authenticated, but the member party is not a governance member">
-            <WarningIcon color="warning" fontSize="small" />
+            <StatusMark kind="warning" />
           </Tooltip>
         );
       }
@@ -92,25 +89,25 @@ export const getAuthStatusIcon = (
       }
       return (
         <Tooltip title="Authenticated">
-          <CheckCircleIcon color="success" fontSize="small" />
+          <StatusMark kind="ok" />
         </Tooltip>
       );
     case "mock":
       return (
         <Tooltip title="Test mode (mock authentication)">
-          <ScienceIcon color="warning" fontSize="small" />
+          <TestModeIcon fontSize="small" />
         </Tooltip>
       );
     case "failed":
       return (
         <Tooltip title="Authentication failed">
-          <ErrorIcon color="error" fontSize="small" />
+          <StatusMark kind="failed" />
         </Tooltip>
       );
     case "notconfigured":
       return (
         <Tooltip title="Not authenticated">
-          <CancelIcon color="error" fontSize="small" />
+          <StatusMark kind="failed" />
         </Tooltip>
       );
   }
@@ -218,11 +215,11 @@ export const AuthSection = ({
             User Rights
             {isRightsValid(authStatus.rights) ? (
               <Tooltip title="All required rights granted">
-                <CheckCircleIcon color="success" fontSize="small" sx={{ ml: 1, verticalAlign: "middle" }} />
+                <StatusMark kind="ok" sx={{ ml: 1 }} />
               </Tooltip>
             ) : (
               <Tooltip title="Missing required rights">
-                <WarningIcon color="warning" fontSize="small" sx={{ ml: 1, verticalAlign: "middle" }} />
+                <StatusMark kind="warning" sx={{ ml: 1 }} />
               </Tooltip>
             )}
           </Typography>
@@ -231,47 +228,15 @@ export const AuthSection = ({
               <Typography variant="body2" color="text.secondary" sx={{ minWidth: 100 }}>
                 Dec Party:
               </Typography>
-              <Chip
-                label="actAs"
-                size="small"
-                variant="outlined"
-                sx={{
-                  borderColor: authStatus.rights.dec_party_act_as ? "success.main" : "grey.400",
-                  color: authStatus.rights.dec_party_act_as ? "success.main" : "grey.500",
-                }}
-              />
-              <Chip
-                label="readAs"
-                size="small"
-                variant="outlined"
-                sx={{
-                  borderColor: authStatus.rights.dec_party_read_as ? "success.main" : "grey.400",
-                  color: authStatus.rights.dec_party_read_as ? "success.main" : "grey.500",
-                }}
-              />
+              <StatusLabel label="actAs" kind={authStatus.rights.dec_party_act_as ? "ok" : "failed"} />
+              <StatusLabel label="readAs" kind={authStatus.rights.dec_party_read_as ? "ok" : "failed"} />
             </Box>
             <Box sx={{ display: "flex", alignItems: "center", gap: 1 }}>
               <Typography variant="body2" color="text.secondary" sx={{ minWidth: 100 }}>
                 Member Party:
               </Typography>
-              <Chip
-                label="actAs"
-                size="small"
-                variant="outlined"
-                sx={{
-                  borderColor: authStatus.rights.member_party_act_as ? "success.main" : "grey.400",
-                  color: authStatus.rights.member_party_act_as ? "success.main" : "grey.500",
-                }}
-              />
-              <Chip
-                label="readAs"
-                size="small"
-                variant="outlined"
-                sx={{
-                  borderColor: authStatus.rights.member_party_read_as ? "success.main" : "grey.400",
-                  color: authStatus.rights.member_party_read_as ? "success.main" : "grey.500",
-                }}
-              />
+              <StatusLabel label="actAs" kind={authStatus.rights.member_party_act_as ? "ok" : "failed"} />
+              <StatusLabel label="readAs" kind={authStatus.rights.member_party_read_as ? "ok" : "failed"} />
             </Box>
           </Box>
         </Box>

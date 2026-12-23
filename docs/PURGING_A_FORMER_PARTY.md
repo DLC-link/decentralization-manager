@@ -95,7 +95,7 @@ Each of these succeeds again once the purge has ended.
 ## Run it in the UI
 
 1. Open **Parties**. The former parties are at the bottom, under **No longer
-   hosted by this node**. Each one has an orange border and a **Removed** chip.
+   hosted by this node**. Each one has a black border and a **Removed** label.
 2. Click the former party.
 3. Open **Advanced**. The **Danger zone** card holds the **Purge** button.
 4. Click **Purge**. The dialog counts the contracts that the purge deletes and

@@ -6,6 +6,7 @@ import {
   columnSx,
   fabGutterSx,
   legendSx,
+  slotLegendSx,
 } from "../styles";
 import { RowCard } from "./RowCard";
 
@@ -17,38 +18,33 @@ import { RowCard } from "./RowCard";
 export const LoadingSkeleton = () => (
   <Box sx={{ pt: 1, ...columnSx }}>
     <Box
-      sx={{ display: "flex", alignItems: "center", gap: 2, px: "16px", pb: 1 }}
+      sx={{ display: "flex", alignItems: "center", gap: { xs: 1, sm: 2 }, px: "16px", pb: 1 }}
     >
       <Box component="span" sx={{ ...legendSx, flex: 1, minWidth: 0 }}>
         Party ID
       </Box>
       <Box
         component="span"
-        sx={{ ...legendSx, width: AUTH_SLOT, textAlign: "right", flexShrink: 0 }}
+        sx={{ ...slotLegendSx, width: AUTH_SLOT, textAlign: "left" }}
       >
         Auth
       </Box>
       <Box
         component="span"
-        sx={{ ...legendSx, width: STAR_SLOT, textAlign: "right", flexShrink: 0 }}
+        sx={{ ...slotLegendSx, width: STAR_SLOT }}
       >
         Star
       </Box>
       <Box
         component="span"
-        sx={{
-          ...legendSx,
-          width: VISIBILITY_SLOT,
-          textAlign: "right",
-          flexShrink: 0,
-        }}
+        sx={{ ...slotLegendSx, width: VISIBILITY_SLOT }}
       >
         Visibility
       </Box>
       <Box sx={fabGutterSx} aria-hidden />
     </Box>
 
-    <Box sx={{ display: "flex", flexDirection: "column", gap: 1 }}>
+    <Box sx={{ display: "flex", flexDirection: "column" }}>
       {Array.from({ length: 12 }).map((_, i) => (
         <RowCard key={i}>
           {/* Varied widths so the placeholder reads as a list of ids rather
@@ -62,7 +58,7 @@ export const LoadingSkeleton = () => (
               width: AUTH_SLOT,
               flexShrink: 0,
               display: "flex",
-              justifyContent: "flex-end",
+              justifyContent: "flex-start",
               minHeight: 30,
               alignItems: "center",
             }}
@@ -74,7 +70,7 @@ export const LoadingSkeleton = () => (
               width: STAR_SLOT,
               flexShrink: 0,
               display: "flex",
-              justifyContent: "flex-end",
+              justifyContent: "center",
             }}
           >
             <Skeleton variant="circular" width={18} height={18} />
@@ -84,7 +80,7 @@ export const LoadingSkeleton = () => (
               width: VISIBILITY_SLOT,
               flexShrink: 0,
               display: "flex",
-              justifyContent: "flex-end",
+              justifyContent: "center",
             }}
           >
             <Skeleton variant="circular" width={18} height={18} />

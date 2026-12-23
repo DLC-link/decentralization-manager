@@ -21,7 +21,6 @@ import DeleteIcon from "@mui/icons-material/Delete";
 import AddIcon from "@mui/icons-material/Add";
 import SaveIcon from "@mui/icons-material/Save";
 import CancelIcon from "@mui/icons-material/Cancel";
-import PersonIcon from "@mui/icons-material/Person";
 import ContentCopyIcon from "@mui/icons-material/ContentCopy";
 import ContentPasteIcon from "@mui/icons-material/ContentPaste";
 import DownloadIcon from "@mui/icons-material/Download";
@@ -35,7 +34,7 @@ import { StatusDot } from "./StatusDot";
 import { SharedPartiesChip } from "./SharedPartiesChip";
 import { useSharedPartyCounts } from "../usePeerLinks";
 import { workflowKindLabel } from "../workflowSteps";
-import { peerStatusTooltip, peerVersionLabel } from "../peerStatus";
+import { CONNECTION_LABEL, peerStatusTooltip, peerVersionLabel } from "../peerStatus";
 import { cantonIdName } from "../cantonId";
 import { PeersCsvDialog, type PeersCsvMode } from "./PeersCsvDialog";
 import { parsePeersCsv, peerToCsvRow } from "../peerCsv";
@@ -386,7 +385,7 @@ export const NetworkConfigAccordion = ({
   return (
     <Box>
       <Box sx={{ display: "flex", justifyContent: "space-between", alignItems: "center", px: "var(--content-pad)", py: 2 }}>
-            <Typography variant="subtitle1">Peers:</Typography>
+            <Typography variant="h6" component="h2">Peers</Typography>
             <Box sx={{ display: "flex", gap: 1 }}>
               {selfEntry && (
                 <Button
@@ -458,7 +457,7 @@ export const NetworkConfigAccordion = ({
             >
               <TableHead>
                 <TableRow>
-                  <TableCell sx={{ py: 1, width: 50 }}>Status</TableCell>
+                  <TableCell sx={{ py: 1, width: 170 }}>Status</TableCell>
                   <TableCell sx={{ py: 1, whiteSpace: "nowrap" }}>Name</TableCell>
                   <TableCell sx={{ py: 1, whiteSpace: "nowrap" }}>Address</TableCell>
                   <TableCell sx={{ py: 1, whiteSpace: "nowrap" }}>Public Key</TableCell>
@@ -473,9 +472,10 @@ export const NetworkConfigAccordion = ({
                   sx={{ bgcolor: "action.selected" }}
                 >
                   <TableCell sx={{ py: 1 }}>
-                    <Tooltip title="This is your node" arrow>
-                      <PersonIcon sx={{ fontSize: 14, color: "primary.main" }} />
-                    </Tooltip>
+                    <Box sx={{ display: "flex", alignItems: "center", gap: 1, whiteSpace: "nowrap" }}>
+                      <StatusDot status="CurrentNode" title="This is your node" />
+                      {CONNECTION_LABEL.CurrentNode}
+                    </Box>
                   </TableCell>
                   <TableCell sx={{ py: 1, whiteSpace: "nowrap" }}>
                     <Typography
@@ -531,7 +531,10 @@ export const NetworkConfigAccordion = ({
                     sx={zebraRow(idx)}
                   >
                     <TableCell sx={{ py: 1 }}>
-                      <StatusDot status={st?.status} title={peerStatusTooltip(st, selfWireVersion)} />
+                      <Box sx={{ display: "flex", alignItems: "center", gap: 1, whiteSpace: "nowrap" }}>
+                        <StatusDot status={st?.status} title={peerStatusTooltip(st, selfWireVersion)} />
+                        {st?.status ? CONNECTION_LABEL[st.status] : "Unknown"}
+                      </Box>
                     </TableCell>
                     <TableCell sx={{ py: 1, whiteSpace: "nowrap" }}>
                       {p.name || truncateParticipantId(p.participant_id)}
